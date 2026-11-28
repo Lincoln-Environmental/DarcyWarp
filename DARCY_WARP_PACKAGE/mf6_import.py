@@ -833,6 +833,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     progress("Translating static grid and properties")
     model = import_simulation(simulation)
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
+    has_transient = any(transient for transient, lengths in model.periods)
     progress("Imported model", name=model.name, shape=model.shape,
              cells=int(np.prod(model.shape)), active=int(model.active.sum()),
              convertible=int(model.cell_type.sum()), spacing=(model.dx, model.dy),
@@ -943,13 +944,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
                 assembly_seconds = solver._layered_operator_assembly_seconds if rebuild else 0.
-                model_assignment_seconds += operator_seconds - assembly_seconds
+                boundary_update_seconds = 0.
+                if has_transient and kper > 0:
+                    boundary_update_seconds = operator_seconds - assembly_seconds
+                model_assignment_seconds += operator_seconds - assembly_seconds - boundary_update_seconds
                 progress("Operator ready", seconds=operator_seconds)
                 pertim = 0.0
                 for kstp, dt in enumerate(lengths):
                     assignment_started = perf_counter()
                     solver.update_initial_head(previous)
-                    model_assignment_seconds += perf_counter() - assignment_started
+                    assignment_seconds = perf_counter() - assignment_started
+                    state_update_seconds = 0.
+                    if has_transient and steps:
+                        state_update_seconds = assignment_seconds
+                    else:
+                        model_assignment_seconds += assignment_seconds
+                    if kstp == 0:
+                        state_update_seconds += boundary_update_seconds
                     controls = dict(options, unconfined=bool(model.cell_type.any()),
                                     npf_cell_type=model.cell_type, return_info=True)
                     if transient:
@@ -973,11 +984,21 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     timing = {}
                     if "numerical_solution_seconds" in info:
                         step_assembly = assembly_seconds if kstp == 0 else 0.
+                        setup_seconds = step_assembly + state_update_seconds
                         timing = dict(operator_assembly_seconds=step_assembly,
-                            numerical_setup_seconds=step_assembly + info["numerical_setup_seconds"],
-                            numerical_solution_seconds=step_assembly + info["numerical_solution_seconds"],
+                            numerical_setup_seconds=setup_seconds + info["numerical_setup_seconds"],
+                            numerical_solution_seconds=setup_seconds + info["numerical_solution_seconds"],
                             solution_retrieval_seconds=info["solution_retrieval_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
+                    if has_transient:
+                        multigrid = info.get("multigrid", {})
+                        timing.update(state_update_seconds=state_update_seconds,
+                                      workspace_reused=info.get("workspace_reused"),
+                                      hierarchy_reused=multigrid.get("hierarchy_reused"),
+                                      hierarchy_setup_seconds=multigrid.get("construction_seconds"),
+                                      hierarchy_coefficients_refreshed=multigrid.get("coefficients_refreshed"),
+                                      hierarchy_graph_captures=multigrid.get("graph_captures"),
+                                      hierarchy_graph_replays=multigrid.get("graph_replays"))
                     progress("Step accepted" if info["converged"] else "Step FAILED",
                              reason=info.get("stop_reason"),
                              outer=info.get("outer_iterations"),
@@ -1060,7 +1081,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       sources=_numeric_summary(info.get("source_budgets")),
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
-                    previous = head.copy()
+                    if has_transient:
+                        state_started = perf_counter()
+                        previous = head.copy()
+                        retention_seconds = perf_counter() - state_started
+                        if "numerical_solution_seconds" in steps[-1]:
+                            steps[-1]["numerical_solution_seconds"] += retention_seconds
+                            steps[-1]["solution_retrieval_seconds"] += retention_seconds
+                    else:
+                        previous = head.copy()
     output_started = perf_counter()
     partial_path.rename(head_path)
     output_seconds += perf_counter() - output_started

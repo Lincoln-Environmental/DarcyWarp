@@ -123,6 +123,12 @@ def test_import_run(tmp_path, solver_device):
     output = tmp_path / "dw"
     report = run_mf6_model(workspace, output, device=solver_device)
     assert report["accepted_steps"] == 4
+    for step in report["steps"]:
+        assert step["state_update_seconds"] >= 0.
+        assert step["numerical_solution_seconds"] >= step["numerical_setup_seconds"]
+        assert isinstance(step["workspace_reused"], bool)
+        assert isinstance(step["hierarchy_reused"], bool)
+        assert step["hierarchy_setup_seconds"] >= 0.
     heads = flopy.utils.HeadFile(report["head_file"], precision="double")
     try:
         np.testing.assert_allclose(heads.get_times(), [1, 2, 4, 5])

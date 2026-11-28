@@ -1,0 +1,62 @@
+# Transient MODFLOW 6 qualification
+
+The benchmark compares the original groundwater models at every fixed backward Euler timestep. It preserves DIS geometry, IC heads, NPF and STO inputs, package stresses and TDIS. Leading steady periods are solved independently by both solvers and appear in the same per-step audit. The output retains the supplied and realized time grids, independent local and global water balances, and head differences up to the unchanged 5 mm maximum and 0.1 mm RMS gates. The comparison converts feet to metres before testing the gates.
+
+## Sources and compatibility
+
+| Corpus | Pinned source | Transient workspaces | Importer-compatible |
+| --- | --- | ---: | ---: |
+| MODFLOW 6 test models | [96a6d4f](https://github.com/MODFLOW-ORG/modflow6-testmodels/tree/96a6d4fe015967972b051d311d34679224bc6d75) | 74 | 4 |
+| MODFLOW 6 large test models | [9984fd5](https://github.com/MODFLOW-ORG/modflow6-largetestmodels/tree/9984fd5a7f1a6f45b5a07eb6e7efc139e41ebb2e) | 17 | 1 |
+| Official example input release | [0d0a8c0](https://github.com/MODFLOW-ORG/modflow6-examples/tree/0d0a8c08d4b9b97c01eba93d6d6385fb9f22418b) | 61 | 1 |
+| Local USGS archives | Long Island and Middle Humboldt | 5 | 0 |
+
+The per-model inventory records dimensions, active cells, grid and package options, conductivities, storage, starting conditions, time grid and compatibility. [Transient corpus inventory](../benchmark_results/mf6_transient_20261129/inventory.csv)
+
+The example-release SHA-256 is
+`cf40b4b900aa6ba19fbd108f0857b192ed90c8bed2a9ebdb7642565c1b9cc406`.
+The separate examples source checkout is `4815391c01e2b11c0eff1e57a9bc4bc5453484f1`.
+The release supplies assembled original workspaces. [Official examples release](https://github.com/MODFLOW-ORG/modflow6-examples/releases/tag/current)
+
+The Long Island archive contains 25 layers, 348 rows, 1,309 columns, 3,724,166 active cells and 181 timesteps spanning 5,478.1 days. Its WEL package specifies `AUTO_FLOW_REDUCE 0.1`, which makes extraction dependent on head in the bottom tenth of a convertible cell. DarcyWarp currently lacks that law. The archive SHA-256 is `66bc4192b2284cf8f246cd78a7bcf073844dba9ddd1de22fcad700fba5f2e5f0`. [USGS Long Island model](https://www.usgs.gov/data/modflow-6-model-used-simulate-groundwater-flow-long-island-new-york-regional-aquifer-system)
+
+The four Middle Humboldt workspaces use six layers, 428 rows and 329 columns with 249,996 active cells. The capture and uncertainty cases have 155 timesteps, the calibration case has 661 and the forecast case has 761. They require HFB, EVT and SFR, as well as time-series inputs and boundary auxiliary options. The archive SHA-256 is `e41e185857730f24a43a34da52444280cfbe2c65249d28de9537ada54ade20b8`. [USGS Middle Humboldt model](https://doi.org/10.5066/P9UPZJJH)
+
+The official FHB cases use TS6 and the STO storage-coefficient option. The two test-model FHB variants also declare perched conductance. The tidal example uses time series, time-varying auxiliary multipliers, EVT and alternative NPF vertical conductance options. All remain listed with their original packages. The inventory includes the same compatibility checks for DISV/DISU, model exchanges, variable grid spacing, rotated anisotropy, XT3D, vertical pass-through, alternative storage options and adaptive timestepping.
+
+## Equations and independent checks
+
+For area \(A\), thickness \(T\), bottom \(b\) and MF6 quadratic saturation fraction \(s(h)\), the default convertible storage volume up to a datum constant is
+
+\[
+V(h) = A T s(h)\left[S_s\left(h-b-\tfrac12T s(h)\right)+S_y\right].
+\]
+
+DarcyWarp and MF6 default STO both take the backward difference \([V(h_n)-V(h_{n-1})]/\Delta t\). When a convertible cell is fully saturated, further head change contributes only elastic storage. For a confined cell the elastic term is \(A T S_s(h_n-h_{n-1})/\Delta t\) and specific yield has no effect. The nonlinear tangent differentiates the same volume, including the derivative of the saturation fraction. The current physical head and the previous accepted head enter separately. Prescribed-head rows have no STO exchange. This correspondence follows from MF6 `SsTerms`, `SyTerms` and the Newton derivatives in `sto_fn`. [MF6 6.6.2 storage utilities](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/ModelUtilities/GwfStorageUtils.f90) · [MF6 6.6.2 STO package](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/GroundWaterFlow/gwf-sto.f90)
+
+The audit reconstructs currents from saved heads and original stress inputs with an independent NumPy/SciPy evaluator. It aligns each native structured face with both directions in `FLOW-JA-FACE`. It retains DarcyWarp and native separate previous heads when calculating storage and drawdown. Each step records cellwise absolute and signed water-balance errors, independent acceptance, package exchanges, head percentiles, wet/dry agreement and RMS and maximum head errors. Global balance accumulates signed residuals in volume units using each accepted \(\Delta t\). The native CBC preserves individual package entries and separate STO-SS and STO-SY records. The comparison sums duplicate entries at each cell and reports the storage totals after combining elastic and yield contributions.
+
+## Running the benchmark
+
+Keep all model inputs and generated files in external directories. Run the script from the repository root using the external source directories and a fresh output directory. For example
+
+```sh
+python -m working_tests.benchmark_transient_mf6 inventory \
+  --source tests=/data/modflow6-testmodels/mf6 \
+  --source large=/data/modflow6-largetestmodels \
+  --source examples=/data/mf6examples \
+  --source local=/data/usgs-transient \
+  --output /data/transient-benchmark
+```
+
+Use `reference`, `darcywarp`, `qualify` and `report` to run stages individually. Use `all` for the compatible corpus and repeat `--case` to select workspaces by their inventory identifiers. Pass `--executable` to select the native build and `--device cuda:0` for the CUDA solver. Unspecified length units use the explicit `--unspecified-length-m` setting, which defaults to metres. The authored Crinkle workspace leaves DIS length units unspecified, so its physical error report records the metre interpretation.
+
+The native workspace copy enables heads, budgets and saturation at every step and adds iteration receipts. The reference outer and inner head closures default to \(10^{-8}\) and \(10^{-9}\) m, preserving an already tighter archive setting. The strict residual default is \(10^{-7}\) m³ per model time unit. A failure retains the partial outputs and stage error. Use a fresh output directory for a separate tighter reference to retain the earlier evidence.
+
+The DarcyWarp numerical interval includes solver setup, operator assembly, transfers, state carried between timesteps, iterations, and retrieval of converged heads. Construction and translation, binary outputs and independent qualification use separate intervals. Workspace and hierarchy reuse, coefficient refreshes and graph activity are measured per step. The native `Prepare solve` interval includes model advance work. `Prepare time step` combines dynamic input reading with additional time preparation. The recorded native numerical interval uses the patched setup scopes, `Prepare solve` and `Solve`. The comparison reports the resulting measured scope ratio and leaves dynamic input preparation separate. A stock CPU-time profiler cannot supply numerical wall-clock ratios. [MF6 wall-clock instrumentation](../working_tests/mf6_662_wall_profile.patch)
+
+Run one model per process when collecting peak memory. The report records process RSS high water and the Warp device pool high water. The latter measures the solver allocator and leaves driver and graph allocations outside that particular metric. Five representative observation traces are sampled across the active-grid index range, and the report includes head and drawdown traces, a layerwise maximum error array, a map of the worst layer error by column and the cumulative water-balance curve.
+
+## Initial verification
+
+The independently rerun `tests/test001e_noUZF_3lay` case passed all 50 timesteps on CPU. Maximum head difference was \(3.29\times10^{-9}\) m, maximum step RMS was \(1.29\times10^{-9}\) m, and wet/dry agreement held at every step. The cumulative signed DarcyWarp water-balance residual was \(9.90\times10^{-5}\) m³. Recomputing the native storage rates from the saved MF6 heads agreed with its budget within \(6.65\times10^{-12}\) m³/day. The validated comparison script and CPU regression establish the initial evidence while the CUDA cases await the steady-state regression.
