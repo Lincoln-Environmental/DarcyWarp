@@ -1327,6 +1327,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if progress_callback is not None:
                 progress_callback("Refining accepted heads", previous_correction_m=displacement)
         shift = 0.
+        full_step = False
         if initial_shift:
             ratio = current['physical_rms']/max(initial_physical_rms,physical_tolerance)
             if (not physical_balance_unscaled and ratio > 1e-10
@@ -1622,10 +1623,24 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     history[-1]['active_set_recovery'] = recovery_seeds
                     continue
             if reason!='krylov_budget':
-                reason = ('linear_stagnation' if attempts and all(
+                linear_stalled = attempts and all(
                     attempt.get('rejected') == 'inadequate_linear_progress'
                     or attempt.get('stopping') == 'zero_row_nonzero_rhs'
-                    for attempt in attempts) else 'line_search_failed')
+                    for attempt in attempts)
+                if (linear_stalled and not physical_balance_unscaled and not workspace.transient
+                        and workspace._component_layout_static and method == 'fgmres'
+                        and npf_preconditioner == 'kcycle'):
+                    # Retry the same confined equations in flow units when
+                    # diagonal scaling stalls on a long-range balance mode.
+                    workspace.scale.fill_(1.)
+                    current = workspace.evaluate(trial=False, linearize=True)
+                    forcing_previous = current['scaled_l2']
+                    physical_balance_unscaled = True
+                    history[-1]['physical_krylov_retry'] = True
+                    if progress_callback is not None:
+                        progress_callback("Retrying confined FGMRES in physical flow units")
+                    continue
+                reason = 'linear_stagnation' if linear_stalled else 'line_search_failed'
             break
     restored_recovery_checkpoint = (recovery_checkpoint is not None
         and checkpoint_rms < current['physical_rms']
@@ -1717,6 +1732,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         nonlinear_residual_evaluations=workspace.residual_evaluations,candidate_evaluations=workspace.candidate_evaluations,
         nonlinear_backtracks=backtracks,fallback_count=fallbacks,outer_history=history,
         stalled_linear_solves=stalled_linear_solves,
+        physical_krylov_retry=any(row.get('physical_krylov_retry', False) for row in history),
         saturated_preconditioner_retries=saturated_preconditioner_retries,
         diagonal_preconditioner_retries=diagonal_preconditioner_retries,
         dry_projection_used=dry_projection_used,

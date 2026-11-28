@@ -195,6 +195,31 @@ def test_transient_line_search_recovers_with_physical_flow_descent(solver_device
     assert search["metrics"]["physical_rms"] == .25
 
 
+def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, monkeypatch):
+    """Retry the same confined equation when scaled linear directions stall."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
+
+    original_solve = RestartedFGMRES3D.solve
+    scales = []
+
+    def stall_scaled(workspace, **controls):
+        used, residual, target = original_solve(workspace, **controls)
+        if not workspace.owner.transient:
+            scaled = bool(np.any(workspace.owner.scale.numpy() != 1.))
+            scales.append(scaled)
+            if scaled:
+                workspace.last_info["stopping"] = "stagnation"
+                return used, workspace.last_info["initial_residual"], target
+        return used, residual, target
+
+    monkeypatch.setattr(RestartedFGMRES3D, "solve", stall_scaled)
+    archive = tmp_path / "mf6"
+    make_simulation(archive)
+    report = run_mf6_model(archive, tmp_path / "dw", device=solver_device, verbose=False)
+    assert scales[0] and not scales[-1]
+    assert report["steps"][0]["physical_acceptance"]["independent_accepted"]
+
+
 def test_importer_solves_balanced_floating_component(tmp_path, solver_device):
     """The public MF6 solver solves a balanced, hydraulically floating island."""
     workspace = tmp_path / "floating_mf6"

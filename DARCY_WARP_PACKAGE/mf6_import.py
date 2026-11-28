@@ -999,7 +999,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     recovery = {name: info[name] for name in (
                         "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
                         "sparse_recovery_solves", "local_regularised_updates",
-                        "corrected_recovery_updates", "restored_recovery_checkpoint") if name in info}
+                        "corrected_recovery_updates", "restored_recovery_checkpoint",
+                        "physical_krylov_retry") if name in info}
                     timing = {}
                     if "numerical_solution_seconds" in info:
                         step_assembly = assembly_seconds if kstp == 0 else 0.

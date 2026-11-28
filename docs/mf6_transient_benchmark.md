@@ -63,7 +63,7 @@ Run one model per process when collecting peak memory. The report records proces
 
 ## Initial verification
 
-The independently rerun `tests/test001e_noUZF_3lay` case passed all 50 timesteps on CPU. Maximum head difference was \(3.29\times10^{-9}\) m, maximum step RMS was \(1.29\times10^{-9}\) m, and wet/dry agreement held at every step. The cumulative signed DarcyWarp water-balance residual was \(9.90\times10^{-5}\) m³. Recomputing the native storage rates from the saved MF6 heads agreed with its budget within \(6.65\times10^{-12}\) m³/day. The validated comparison script and CPU regression establish the initial evidence while the CUDA cases await the steady-state regression.
+The independently rerun `tests/test001e_noUZF_3lay` case passed all 50 timesteps on Warp CPU against native MF6 on one CPU core. Maximum head difference was \(3.29\times10^{-9}\) m, maximum step RMS was \(1.29\times10^{-9}\) m, and wet/dry agreement held at every step. The cumulative signed DarcyWarp water-balance residual was \(9.90\times10^{-5}\) m³. Recomputing the native storage rates from the saved MF6 heads agreed with its budget within \(6.65\times10^{-12}\) m³/day.
 
 The MF6 6.6.2 build with per-timestep timings recorded 50 matched preparation and iteration intervals. Their respective sums were 0.000052070 s and 0.003932603 s, consistent with the unrounded aggregates. The 50-step head comparison passed again against the saved CPU DarcyWarp heads. This fixture verifies the timer and comparison path.
 
@@ -71,6 +71,33 @@ The MF6 6.6.2 build with per-timestep timings recorded 50 matched preparation an
 
 Crinkle starts with a steady equilibrium. The importer previously enabled its steady continuation only when the entire simulation was steady. From the supplied Crinkle heads, the first Newton correction reached 643 m and the joint merit rejected every trial despite a drop in flow RMS. Applying the same conductance-scaled continuation during leading steady periods accepted the equilibrium in 93 updates. Subsequent transient steps retained zero continuation shift.
 
-Crinkle later stalled at period 5, step 19. The final full Newton trial lowered flow RMS from 4.37 to 0.093 m³/day while the head-equivalent RMS increased from 5.40 to 10.69 mm as the wetting state changed. The joint search rejected it and took steps with fractions near (2	imes10^{-6}). From the saved rejected heads and the same previous accepted step, a physical-flow search converged in six updates and matched the native head field within 36 nm. The existing transient search now retains the best measured physical decrease when the joint search fails, ahead of its bounded recovery. It evaluates the accepted residual with the unchanged physical laws and gates. The complete CUDA simulation passed all 181 timesteps from the supplied heads with a maximum head difference of 4.85 µm.
+Crinkle later stalled at period 5, step 19. The final full Newton trial lowered flow RMS from 4.37 to 0.093 m³/day while the head-equivalent RMS increased from 5.40 to 10.69 mm as the wetting state changed. The joint search rejected it and took steps with fractions near 2 × 10⁻⁶. From the saved rejected heads and the same previous accepted step, a physical-flow search converged in six updates and matched the native head field within 36 nm. The existing transient search now retains the best measured physical decrease when the joint search fails, ahead of its bounded recovery. It evaluates the accepted residual with the unchanged physical laws and gates. The complete CUDA simulation passed all 181 timesteps from the supplied heads with a maximum head difference of 4.85 µm.
 
-The two NWT problem 2 variants matched heads within 10 and 25 nm. Their raw wet/dry diagnostics differed on 381 and 409 cell-timesteps. The largest effective saturated depth on the disagreeing side was (8.1	imes10^{-23}) ft, too small to change the represented bottom elevation. The audit retains the raw signs and rejects any sign disagreement with a distinguishable saturated depth. Both variants passed head parity, local physical balance, storage and package budgets at every timestep.
+The two NWT problem 2 variants matched heads within 10 and 25 nm. Their raw wet/dry diagnostics differed on 381 and 409 cell-timesteps. The largest effective saturated depth on the disagreeing side was 8.1 × 10⁻²³ ft, too small to change the represented bottom elevation. The audit retains the raw signs and rejects any sign disagreement with a distinguishable saturated depth. Both variants passed head parity, local physical balance, storage and package budgets at every timestep.
+
+The large confined shared-start run passed all ten transient steps and initially stalled on the final steady equation. Rebuilding the workspace at the rejected heads reproduced flow RMS of 1.23 × 10⁻⁶ m³/day and relative imbalance of 4.96 × 10⁻⁵, without an accepted update. Measuring the Krylov residual in flow units on the same heads accepted the equation in two updates with 462 FGMRES iterations. Relative imbalance reached 2.97 × 10⁻⁹ and the maximum MF6 head difference was 10.2 nm. Conductivity spans a factor of about 1.43 × 10⁷ in the model. The production path uses the same flow weighting only when the scaled confined steady FGMRES directions stall. The shared-start rerun used this retry and passed all eleven steps. The original twelve-step run passed again with the same last-step 14 Newton updates and 923 Krylov iterations. It never triggered the retry.
+
+## Qualified CUDA simulations
+
+All six compatible official workspaces passed every original-input step, for **591 of 591 timesteps**. Both post-initialization experiments passed, covering another 191 steps from identical starting heads. Crinkle's maximum difference after steady initialization was 4.79 µm with the shared head field and 4.85 µm in the original run. Its independently solved leading steady stage agreed within 39 nm.
+
+| Original workspace | Active cells | Layers | Steps | Maximum head error (µm) | DarcyWarp numerical (s) | MF6 measured numerical (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Three-layer column | 30 | 3 | 50 | 0.00329 | 0.784 | 0.00408 |
+| Crinkle | 12,800 | 4 | 181 | 4.848 | 18.290 | 19.058 |
+| Water-table recession | 22,801 | 1 | 288 | 0.00992 | 10.701 | 5.786 |
+| NWT problem 2 | 22,400 | 14 | 30 | 0.00997 | 2.418 | 3.315 |
+| Official NWT example 2a | 22,400 | 14 | 30 | 0.02424 | 2.420 | 5.523 |
+| Large confined | 582,025 | 1 | 12 | 0.01015 | 15.306 | 81.088 |
+
+The large confined measurements give a timing-scope ratio of 5.30. The end-to-end times were 17.31 s for DarcyWarp and 82.52 s for MF6. MF6 was faster on the 30-cell column and the recession case. The per-model CSV records the measured timestep distributions, closure, solver setup and output, iteration counts, paired ratios, CPU RSS, GPU allocator peak and simulated years per wall second.
+
+The RTX 4070 Ti SUPER had 16,376 MiB of device memory and ran with driver 595.99.02 and Warp 1.17.0. The host had an Intel Core Ultra 9 285K, 24 logical CPUs and 125.3 GiB of RAM. The benchmark assigned one logical core to native MF6 and ran one CUDA solve at a time. The instrumented native build reported MF6 6.6.2 and GNU Fortran 16.2.0. Its executable SHA-256 is `fdfe00c19a6210f4b9e81e43793a7189b5fa3fc9246c32cc877a1698324e0062`.
+
+Crinkle reused its workspace on 180 of 181 steps and built the hierarchy once. The large confined run reused its workspace on 11 of 12 steps, refreshed coefficients ten times and built the hierarchy twice at the steady solves. Its Warp allocator peak was 687 MiB. Separate 200 ms driver samples in the final confined reruns reached 922 MiB including CUDA overhead. The plots use the allocator scope consistently across all six cases.
+
+The non-regional regression suite recorded 135 passes and one skip on CPU, and 136 passes on CUDA. Both runs deselected seven separately marked regional tests. The full Zell qualification is recorded separately against all 74 saved MF6 references.
+
+The head and drawdown plots, per-timestep JSON, water-balance curves, discrepancy maps and measured runtime and memory scaling plots are retained with the external runs. On the benchmark host the original-input results are under `/tmp/darcywarp_transient_run_04` and the shared-start results are under `/tmp/darcywarp_transient_shared_run_02`.
+
+[Original-input qualification and performance](../benchmark_results/mf6_transient_20261129/qualification.csv) · [Shared-start qualification](../benchmark_results/mf6_transient_20261129/shared_start.csv) · [Zell regression qualification](../benchmark_results/usgs_full_suite_dem_4036cb8_cached_01/qualification_summary.md)
