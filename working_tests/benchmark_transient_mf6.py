@@ -21,6 +21,7 @@ from DARCY_WARP_PACKAGE.mf6_import import (
 )
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import stable_rms, stable_sum
+from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
 from working_tests.benchmark_regional_mf6 import comparison_gate, describe, run_native_workspace
 
 
@@ -542,6 +543,22 @@ def face_divergence(*, reference, flux):
     return (outgoing - incoming).reshape(shape)
 
 
+def representable_wet_cells(*, head, marker, convertible, case):
+    """Identify saturated thickness distinguishable from zero at the bottom.
+
+    :param head: Endpoint heads in the model's coordinate system.
+    :param marker: Cells with a native no-head marker.
+    :param convertible: Active convertible cell mask.
+    :param case: Model geometry and the MF6 saturation law's cell types.
+    """
+    bottom = case.bottoms
+    thickness = case.thicknesses
+    saturation, unused = quadratic_saturation_derivative(
+        head=np.where(marker, bottom, head), bottom=bottom, thickness=thickness,
+        cell_type=case.cell_types)
+    return convertible & ~marker & (bottom + saturation * thickness > bottom)
+
+
 def head_step_metrics(*, initial, previous, native_previous, head, native, case, metres_per_unit, head_gate_m,
                       head_rms_gate_m, spatial_max):
     """Compare physical heads, dry state, and drawdown at one matched step.
@@ -562,9 +579,18 @@ def head_step_metrics(*, initial, previous, native_previous, head, native, case,
     darcywarp_marker = active & invalid_head_values(head=head)
     comparable = active & ~native_marker & ~darcywarp_marker
     convertible = active & (case.cell_types != 0)
-    dry = convertible & (darcywarp_marker | (head <= case.bottoms))
-    native_dry = convertible & (native_marker | (native <= case.bottoms))
-    unmatched = int(np.count_nonzero(dry != native_dry))
+    raw_dry = convertible & (darcywarp_marker | (head <= case.bottoms))
+    raw_native_dry = convertible & (native_marker | (native <= case.bottoms))
+    raw_mismatch = int(np.count_nonzero(raw_dry != raw_native_dry))
+    # NPF's quadratic rounding zone maps a few ulps in head near the bottom
+    # to a much smaller effective saturated depth. If that depth rounds
+    # back to the bottom elevation, preserve the raw dry-sign discrepancy
+    # but treat the wetting state as unresolved at that coordinate.
+    wet = representable_wet_cells(head=head, marker=darcywarp_marker,
+                                  convertible=convertible, case=case)
+    native_wet = representable_wet_cells(head=native, marker=native_marker,
+                                         convertible=convertible, case=case)
+    unmatched = int(np.count_nonzero((raw_dry != raw_native_dry) & (wet | native_wet)))
     marker_errors = int(np.count_nonzero((native_marker | darcywarp_marker) & ~convertible))
     difference = (head[comparable] - native[comparable]) * metres_per_unit
     drawdown = ((initial[comparable] - head[comparable])
@@ -581,8 +607,9 @@ def head_step_metrics(*, initial, previous, native_previous, head, native, case,
               and head_error["max_abs"] <= head_gate_m and head_error["rms"] <= head_rms_gate_m)
     return dict(head_m=head_error, drawdown_m=describe(values=drawdown),
                 recovery_m=describe(values=recovery),
-                comparable_cells=int(comparable.sum()), darcywarp_dry_cells=int(dry.sum()),
-                native_dry_cells=int(native_dry.sum()), drying_disagreements=unmatched,
+                comparable_cells=int(comparable.sum()), darcywarp_dry_cells=int(raw_dry.sum()),
+                native_dry_cells=int(raw_native_dry.sum()), drying_disagreements=unmatched,
+                raw_drying_disagreements=raw_mismatch,
                 native_active_markers=int(native_marker.sum()),
                 darcywarp_active_markers=int(darcywarp_marker.sum()),
                 cells_over_head_gate=int(over.sum()),
@@ -915,6 +942,7 @@ def report_corpus(*, output, records, selected):
             local_physical_acceptance_failures=sum(not step["physical_acceptance"] for step in steps),
             global_water_balance_failures=sum(not step["global_balance_passed"] for step in steps),
             max_drying_disagreements=max(step["accuracy"]["drying_disagreements"] for step in steps),
+            max_raw_drying_disagreements=max(step["accuracy"]["raw_drying_disagreements"] for step in steps),
             max_relative_imbalance=max(step["relative_cell_imbalance"] for step in steps),
             darcywarp_cumulative_balance_m3=steps[-1]["darcywarp_cumulative_residual_m3"],
             native_cumulative_balance_m3=steps[-1]["native_cumulative_residual_m3"],

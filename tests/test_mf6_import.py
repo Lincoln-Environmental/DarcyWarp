@@ -17,17 +17,19 @@ from DARCY_WARP_PACKAGE.mf6_import import (
 )
 
 
-def make_simulation(workspace, *, xt3d=False, nonuniform=False):
+def make_simulation(workspace, *, xt3d=False, nonuniform=False, convertible=False):
     """Create a native structured model with mixed stress-period behaviour.
 
     :param workspace: MF6 workspace path.
     :param xt3d: Enable an unsupported option.
     :param nonuniform: Construct an unsupported variable-spacing grid.
+    :param convertible: Enable matched convertible NPF and STO in the grid.
     """
     sim = flopy.mf6.MFSimulation(sim_name="import", sim_ws=str(workspace))
     flopy.mf6.ModflowTdis(sim, time_units="DAYS", nper=3,
         perioddata=[(1.0, 1, 1.0), (3.0, 2, 2.0), (1.0, 1, 1.0)])
-    gwf = flopy.mf6.ModflowGwf(sim, modelname="aquifer", save_flows=True)
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="aquifer", save_flows=True,
+                               newtonoptions="UNDER_RELAXATION" if convertible else None)
     flopy.mf6.ModflowIms(sim, complexity="COMPLEX", outer_dvclose=1e-10,
                         inner_dvclose=1e-12, rcloserecord=[1e-10, "STRICT"],
                         linear_acceleration="BICGSTAB")
@@ -35,9 +37,9 @@ def make_simulation(workspace, *, xt3d=False, nonuniform=False):
         botm=[5.0, 0.0], delr=[10, 10, 11, 10, 10] if nonuniform else 10.0,
         delc=20.0, length_units="METERS")
     flopy.mf6.ModflowGwfic(gwf, strt=9.0)
-    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=2.0, k33=0.5,
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=int(convertible), k=2.0, k33=0.5,
                           xt3doptions=True if xt3d else None)
-    flopy.mf6.ModflowGwfsto(gwf, iconvert=0, ss=0.001, sy=0.0,
+    flopy.mf6.ModflowGwfsto(gwf, iconvert=int(convertible), ss=0.001, sy=0.0,
                           steady_state={0: True}, transient={1: True})
     flopy.mf6.ModflowGwfchd(gwf, stress_period_data={
         0: [((k, j, 0), 9.0) for k in range(2) for j in range(3)]})
@@ -136,6 +138,61 @@ def test_import_run(tmp_path, solver_device):
         np.testing.assert_allclose(heads.get_alldata()[:, :, :, 0], 9.0)
     finally:
         heads.close()
+
+
+def test_convertible_mixed_import_uses_continuation_only_during_steady_steps(tmp_path, solver_device):
+    """The leading steady equation needs the ordinary steady continuation."""
+    workspace = tmp_path / "mf6"
+    make_simulation(workspace, convertible=True)
+    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device, verbose=False)
+    assert report["steps"][0]["steady_continuation_shift"] > 0.
+    assert all(step["steady_continuation_shift"] == 0. for step in report["steps"][1:])
+
+
+def test_transient_audit_distinguishes_representable_wetting():
+    """Report bottom-roundoff signs and still reject a resolvable dry/wet mismatch."""
+    from types import SimpleNamespace
+    from working_tests.benchmark_transient_mf6 import head_step_metrics
+
+    bottom = np.full((1, 1, 2), 32.)
+    case = SimpleNamespace(active=np.ones_like(bottom, dtype=bool),
+                           cell_types=np.ones_like(bottom, dtype=int),
+                           bottoms=bottom, thicknesses=np.full_like(bottom, 10.))
+    native = bottom.copy()
+    head = bottom.copy()
+    head[0, 0, 0] = np.nextafter(32., np.inf)
+    head[0, 0, 1] += 1.e-5
+    metrics = head_step_metrics(initial=bottom, previous=bottom, native_previous=bottom,
+        head=head, native=native, case=case, metres_per_unit=1., head_gate_m=.005,
+        head_rms_gate_m=.0001, spatial_max=np.zeros_like(bottom))
+    assert metrics["raw_drying_disagreements"] == 2
+    assert metrics["drying_disagreements"] == 1
+    assert not metrics["passed"]
+
+
+def test_transient_line_search_recovers_with_physical_flow_descent(solver_device):
+    """A wetting step may lower flow error while head normalization rises."""
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls, search_direction
+
+    alphas = []
+
+    def candidate(*, alpha):
+        alphas.append(alpha)
+        return dict(finite=True, physical_rms=1.-.75*alpha,
+                    acceptance_head_residual_rms=2., relative_cell_imbalance=.1, gross_throughput=1.)
+
+    current = dict(finite=True, physical_rms=1., acceptance_head_residual_rms=1.)
+    workspace = SimpleNamespace(device=solver_device, n=1, transient=True, candidate=candidate,
+        maximum=wp.zeros(shape=1, dtype=wp.float64, device=solver_device),
+        delta=wp.array(data=np.ones(1), dtype=wp.float64, device=solver_device))
+    controls = NPF662NewtonControls(line_search_steps=3)
+    search = search_direction(workspace=workspace, current=current, controls=controls)
+    assert search["accepted"]
+    assert search["mode"] == "transient_physical_descent"
+    assert search["alpha"] == alphas[-1] == 1.
+    assert search["metrics"]["physical_rms"] == .25
 
 
 def test_importer_solves_balanced_floating_component(tmp_path, solver_device):

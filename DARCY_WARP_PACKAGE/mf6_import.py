@@ -661,6 +661,22 @@ def _regional_anchored_cell_head_tolerance(*, model):
     return None
 
 
+def _steady_continuation_scale(*, model):
+    """Compute the regional steady shift and length scales.
+
+    :param model: Imported DIS model with convertible active cells.
+    :return: Initial numerical shift and median convertible thickness.
+    """
+    selected = model.active & (model.cell_type != 0)
+    thickness = (model.interfaces[:-1] - model.interfaces[1:])[selected]
+    # Vertical stiffness is handled by the line smoother. The horizontal
+    # scale uses thickness and both face width-to-distance ratios.
+    cx = model.kx[selected] * thickness * (model.dy / model.dx)
+    cy = model.ky[selected] * thickness * (model.dx / model.dy)
+    typical_conductance = float(np.median(0.5 * cx + 0.5 * cy))
+    return 0.08 * typical_conductance, float(np.median(thickness))
+
+
 def _import_solver_options(*, model, device, precision, solver_options):
     """Read the same checked-in controls as the production qualification.
 
@@ -710,18 +726,9 @@ def _import_solver_options(*, model, device, precision, solver_options):
     if options.get("npf_newton_controls") is None:
         newton = NPF662NewtonControls(**saved["newton"])
         if steady_convertible:
-            # Conductance, rather than K alone, sets the dimensional shift.
-            # The vertical line smoother handles vertical stiffness; use
-            # horizontal full-thickness half-cell scales in both directions.
-            # This reduces to the regional median K*b on a square isotropic
-            # single-layer grid. Use convertible cells in mixed-type models.
-            selected = model.active & (model.cell_type != 0)
-            thickness = (model.interfaces[:-1] - model.interfaces[1:])[selected]
-            cx = model.kx[selected] * thickness * (model.dy / model.dx)
-            cy = model.ky[selected] * thickness * (model.dx / model.dy)
-            typical_conductance = float(np.median(0.5 * cx + 0.5 * cy))
-            newton = replace(newton, steady_initial_shift=0.08 * typical_conductance,
-                             max_head_change_m=5. * float(np.median(thickness)), inner_forcing=0.01)
+            shift, thickness = _steady_continuation_scale(model=model)
+            newton = replace(newton, steady_initial_shift=shift,
+                             max_head_change_m=5. * thickness, inner_forcing=0.01)
         options["npf_newton_controls"] = newton
     return profile, options
 
@@ -854,8 +861,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         initially_saturated=int(np.count_nonzero(convertible & (model.initial >= model.interfaces[:-1]))),
     )
     progress("Initial hydraulic state", **initial_diagnostics)
+    explicit_newton = options.get("npf_newton_controls") is not None
     profile, options = _import_solver_options(model=model, device=device,
                                               precision=precision, solver_options=options)
+    leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
+                           if transient), 0)
+    steady_newton = options["npf_newton_controls"]
+    if leading_steady and convertible.any() and not explicit_newton:
+        shift, _ = _steady_continuation_scale(model=model)
+        # A leading steady period poses the same unconfined equilibrium
+        # problem as a standalone steady run. The subsequent STO solve
+        # retains its own initial head, shift and nonlinear controls.
+        steady_newton = replace(steady_newton, steady_initial_shift=shift)
     resolved = _serialisable_controls(options)
     resolved["mf6_newton_under_relaxation"] = model.newton_under_relaxation
     progress("Benchmark profile", file=profile, precision=precision)
@@ -968,6 +985,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                         head_prev=previous, ss=model.ss, sy=model.sy)
                     else:
                         controls.update(transient=False)
+                        if kper < leading_steady:
+                            controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
                     if verbose:
                         controls["progress_callback"] = progress
@@ -993,6 +1012,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,
+                                      steady_continuation_shift=controls["npf_newton_controls"].steady_initial_shift,
                                       workspace_reused=info.get("workspace_reused"),
                                       hierarchy_reused=multigrid.get("hierarchy_reused"),
                                       hierarchy_setup_seconds=multigrid.get("construction_seconds"),

@@ -927,6 +927,9 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     first=min(1.,controls.max_head_change_m/max(maximum,np.finfo(float).tiny))
     old=residual_merit(candidate=current,current=current)
     continuation = controls.steady_initial_shift > 0.
+    best_flow_alpha = None
+    best_flow_rms = current['physical_rms']
+    flow_scale = max(best_flow_rms, physical_tolerance)
     rows=[];best=None;best_value=np.inf
     for attempt in range(controls.line_search_steps):
         alpha=first*2.**(-attempt)
@@ -955,6 +958,20 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
                 mode = 'physical_descent_after_transition_correction'
             return dict(accepted=True,alpha=alpha,mode=mode,
                         metrics=trial,trials=rows,raw_max=maximum)
+        if workspace.transient and not polishing and trial['finite']:
+            flow_rms = trial['physical_rms']
+            if flow_rms < best_flow_rms and (flow_rms / flow_scale)**2 < 1. - 1.e-4 * alpha:
+                best_flow_alpha = alpha
+                best_flow_rms = flow_rms
+    if best_flow_alpha is not None:
+        # A storage or wetting transition can reduce the volume imbalance
+        # while changing the diagonal used to express it as a head error.
+        # Keep the joint search first. Prefer a measured flow decrease to
+        # a bounded increase in the joint merit after that search fails.
+        trial = workspace.candidate(alpha=best_flow_alpha)
+        if trial['finite'] and trial['physical_rms'] < current['physical_rms']:
+            return dict(accepted=True, alpha=best_flow_alpha, mode='transient_physical_descent',
+                        metrics=trial, trials=rows, raw_max=maximum)
     if not continuation and best is not None and best_value<=controls.recovery_growth**2*old:
         alpha,unused=best
         trial=workspace.candidate(alpha=alpha)
