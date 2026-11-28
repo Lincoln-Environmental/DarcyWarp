@@ -95,6 +95,7 @@ def darcywarp_ensemble(*, archives, output, device, cores):
 
     output.mkdir(parents=True, exist_ok=False)
     os.sched_setaffinity(0, cores)
+    revision = subprocess.check_output(args=["git", "rev-parse", "HEAD"], text=True).strip()
     ensemble_started = perf_counter()
     solved = 0
     for archive in archives:
@@ -116,6 +117,7 @@ def darcywarp_ensemble(*, archives, output, device, cores):
         print("Finished DarcyWarp", archive.name, "seconds", seconds, failure, flush=True)
     seconds = perf_counter() - ensemble_started
     write_record(path=output / "ensemble.json", record=dict(device=device, cores=list(cores),
+        revision=revision,
         models=len(archives), solved=solved, wall_seconds=seconds, models_per_minute=60.*solved/seconds))
 
 
@@ -151,22 +153,29 @@ def compare_tight(*, archive, output, references, tolerances):
     return None
 
 
-def qualify_case(*, archive, suite, references, tolerances):
+def qualify_case(*, archive, suite, native_root, references, tolerances):
     """Read the measured phases and audit the completed numerical endpoints."""
     name = archive.name
     output = suite / "darcywarp_qualification" / name
-    native = suite / "native_parallel" / name
+    native = native_root / name
     dw = json.loads((output / "run.json").read_text())
     serial = suite / "native_serial" / name / "native_run.json"
-    parallel = native / "native_run.json"
+    native_receipt = native / "native_run.json"
     result = dict(model=name, status="failed", failure=dw["failure"],
                   darcywarp_wall_seconds=dw["seconds"])
     if serial.is_file():
         result["native"] = json.loads(serial.read_text())
-    if parallel.is_file():
-        result["native_parallel_seconds"] = json.loads(parallel.read_text())["seconds"]
+    if native_receipt.is_file():
+        native_record = json.loads(native_receipt.read_text())
+        result["native_reference_seconds"] = native_record["seconds"]
+        result["native_reference_version"] = native_record["version"]
+        result["native_reference"] = str(native)
+        if native_root == suite / "native_parallel":
+            result["native_parallel_seconds"] = native_record["seconds"]
     started = perf_counter()
     try:
+        if not native_receipt.is_file():
+            raise RuntimeError(f"No completed native MF6 run for {name}")
         audit(archive=archive, directory=native, output=output, device="cpu",
               write_maps=False, **tolerances)
         if not dw["failure"]:
@@ -229,6 +238,7 @@ if __name__ == "__main__":
     parser.add_argument("suite", type=Path)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--executable", type=Path, default=Path("/bin/modflow/mf6"))
+    parser.add_argument("--native-reference", type=Path)
     parser.add_argument("--tight-root", type=Path, action="append", default=[])
     args = parser.parse_args()
 
@@ -251,7 +261,12 @@ if __name__ == "__main__":
         darcywarp_ensemble(archives=archives, output=args.suite / args.phase,
                            device=device, cores=darcywarp_cores)
     else:
-        results = [qualify_case(archive=archive, suite=args.suite, references=references, tolerances=tolerances)
+        measured_native = args.suite / "native_parallel"
+        native_root = args.native_reference
+        if native_root is None:
+            native_root = measured_native if (measured_native / "ensemble.json").is_file() else previous / "native"
+        results = [qualify_case(archive=archive, suite=args.suite, native_root=native_root,
+                               references=references, tolerances=tolerances)
                    for archive in archives]
         rows = consolidate(results=results, output=args.suite / "darcywarp_qualification")
         report_ensemble(suite=args.suite, results=rows, percentiles=percentiles)

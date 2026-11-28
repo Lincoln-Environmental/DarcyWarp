@@ -136,6 +136,7 @@ def consolidate(*, results, output):
     columns = [
         "model", "status", "layers", "rows", "columns", "total_cells", "active_cells",
         "native_version", "native_seconds", "native_parallel_seconds",
+        "native_reference", "native_reference_seconds", "native_reference_version",
         "paired_end_to_end_speedup", "paired_numerical_speedup", "darcywarp_import_seconds",
         *[f"native_{field}_{clock}_seconds" for field in NATIVE_PROFILE_SCOPES.values()
           for clock in ("cpu", "wall")],
@@ -148,6 +149,8 @@ def consolidate(*, results, output):
         "operator_seconds", "reference_setup_seconds", "solver_setup_seconds",
         "solver_seconds", "darcywarp_wall_seconds", "end_to_end_seconds", "peak_gpu_mib",
         "newton_iterations", "krylov_iterations", "head_rmse_m", "head_max_abs_m",
+        "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
+        "local_regularised_updates", "restored_recovery_checkpoint",
         "head_rmse_raw_m", "head_max_abs_raw_m", "head_mae_m", "head_bias_m",
         "head_p01_m", "head_p50_m", "head_p95_m", "head_p99_m",
         "head_p01_raw_m", "head_p50_raw_m", "head_p95_raw_m", "head_p99_raw_m",
@@ -170,6 +173,8 @@ def consolidate(*, results, output):
         row.update(native_version=native.get("version", ""),
                    native_seconds=native.get("seconds", ""),
                    native_parallel_seconds=result.get("native_parallel_seconds", ""))
+        for field in ("native_reference", "native_reference_seconds", "native_reference_version"):
+            row[field] = result.get(field, "")
         if result["status"] == "passed" and native.get("seconds") and result.get("darcywarp_wall_seconds"):
             row["paired_end_to_end_speedup"] = native["seconds"] / result["darcywarp_wall_seconds"]
         for key, value in native.get("profile", {}).items():
@@ -219,6 +224,13 @@ def consolidate(*, results, output):
                        solver_setup_seconds=failed_step.get("solver_setup_seconds", ""),
                        solver_seconds=failed_step.get("solve_seconds", ""))
         timed_steps = [*steps, failed_step] if failed_step else steps
+        for field in ("head_refinements", "sparse_recovery_attempts",
+                      "sparse_recovery_updates", "local_regularised_updates"):
+            if timed_steps and all(field in step for step in timed_steps):
+                row[field] = sum(step[field] for step in timed_steps)
+        if timed_steps and all("restored_recovery_checkpoint" in step for step in timed_steps):
+            row["restored_recovery_checkpoint"] = any(
+                step["restored_recovery_checkpoint"] for step in timed_steps)
         for field in ("operator_assembly_seconds", "numerical_setup_seconds",
                       "numerical_solution_seconds", "solution_retrieval_seconds",
                       "independent_acceptance_seconds"):
