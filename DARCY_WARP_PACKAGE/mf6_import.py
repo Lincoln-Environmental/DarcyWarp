@@ -966,6 +966,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                              device_native=controls.get("npf_device_native", False))
                     head, info = solver.solve(**controls)
                     metrics = info.get("device_final_metrics", {})
+                    recovery = {name: info[name] for name in (
+                        "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
+                        "sparse_recovery_solves", "local_regularised_updates",
+                        "corrected_recovery_updates", "restored_recovery_checkpoint") if name in info}
                     timing = {}
                     if "numerical_solution_seconds" in info:
                         step_assembly = assembly_seconds if kstp == 0 else 0.
@@ -1013,7 +1017,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                     info.get("balanced_nullspace_datum", [])),
                                 effective_solver_settings=info.get("effective_solver_settings"),
                                 solver_setup_seconds=info.get("setup_seconds"),
-                                solve_seconds=info.get("seconds"), **timing),
+                                solve_seconds=info.get("seconds"), **timing, **recovery),
                             model_construction_seconds=import_seconds + model_assignment_seconds,
                             run_seconds=perf_counter()-started)
                         report_path.write_text(json.dumps(_serialisable_controls(failed),
@@ -1055,7 +1059,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       budget=_numeric_summary(info.get("budget")),
                                       sources=_numeric_summary(info.get("source_budgets")),
                                       drn=_numeric_summary(info.get("drn_budget")),
-                                      riv=_numeric_summary(info.get("riv_budget")), **timing))
+                                      riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     previous = head.copy()
     output_started = perf_counter()
     partial_path.rename(head_path)

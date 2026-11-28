@@ -150,7 +150,8 @@ def consolidate(*, results, output):
         "solver_seconds", "darcywarp_wall_seconds", "end_to_end_seconds", "peak_gpu_mib",
         "newton_iterations", "krylov_iterations", "head_rmse_m", "head_max_abs_m",
         "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
-        "local_regularised_updates", "restored_recovery_checkpoint",
+        "sparse_recovery_solves", "local_regularised_updates", "corrected_recovery_updates",
+        "restored_recovery_checkpoint",
         "head_rmse_raw_m", "head_max_abs_raw_m", "head_mae_m", "head_bias_m",
         "head_p01_m", "head_p50_m", "head_p95_m", "head_p99_m",
         "head_p01_raw_m", "head_p50_raw_m", "head_p95_raw_m", "head_p99_raw_m",
@@ -225,7 +226,8 @@ def consolidate(*, results, output):
                        solver_seconds=failed_step.get("solve_seconds", ""))
         timed_steps = [*steps, failed_step] if failed_step else steps
         for field in ("head_refinements", "sparse_recovery_attempts",
-                      "sparse_recovery_updates", "local_regularised_updates"):
+                      "sparse_recovery_updates", "sparse_recovery_solves",
+                      "local_regularised_updates", "corrected_recovery_updates"):
             if timed_steps and all(field in step for step in timed_steps):
                 row[field] = sum(step[field] for step in timed_steps)
         if timed_steps and all("restored_recovery_checkpoint" in step for step in timed_steps):

@@ -1,7 +1,7 @@
 """Run the DEM-start USGS ensemble in isolated timing and qualification phases."""
 
 from argparse import ArgumentParser
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from hashlib import file_digest
 import json
 import os
@@ -157,6 +157,9 @@ def qualify_case(*, archive, suite, native_root, references, tolerances):
     """Read the measured phases and audit the completed numerical endpoints."""
     name = archive.name
     output = suite / "darcywarp_qualification" / name
+    receipt = output / "case_status.json"
+    if receipt.is_file():
+        return json.loads(receipt.read_text())
     native = native_root / name
     dw = json.loads((output / "run.json").read_text())
     serial = suite / "native_serial" / name / "native_run.json"
@@ -191,7 +194,8 @@ def qualify_case(*, archive, suite, native_root, references, tolerances):
     except (RuntimeError, FileNotFoundError) as error:
         result["failure"] = str(error)
     result["qualification_seconds"] = perf_counter() - started
-    write_record(path=output / "case_status.json", record=result)
+    write_record(path=receipt, record=result)
+    print("Qualified", name, result["status"], flush=True)
     return result
 
 
@@ -265,8 +269,11 @@ if __name__ == "__main__":
         native_root = args.native_reference
         if native_root is None:
             native_root = measured_native if (measured_native / "ensemble.json").is_file() else previous / "native"
-        results = [qualify_case(archive=archive, suite=args.suite, native_root=native_root,
-                               references=references, tolerances=tolerances)
-                   for archive in archives]
+        os.sched_setaffinity(0, native_cores)
+        with ProcessPoolExecutor(max_workers=len(native_cores)) as pool:
+            jobs = [pool.submit(qualify_case, archive=archive, suite=args.suite,
+                                native_root=native_root, references=references, tolerances=tolerances)
+                    for archive in archives]
+            results = [job.result() for job in jobs]
         rows = consolidate(results=results, output=args.suite / "darcywarp_qualification")
         report_ensemble(suite=args.suite, results=rows, percentiles=percentiles)

@@ -74,3 +74,5 @@ The [MF6 elapsed-time patch](../working_tests/mf6_662_wall_profile.patch) applie
 The timed native runs use the archived IMS settings. The endpoint audit can use separate tight native references when the archived endpoint misses a head gate. Reference refinement times have their own field.
 
 The audit can read completed native outputs through `--native-reference`. Without a new native ensemble, it defaults to the recorded DEM-start references and lists their process times separately. Paired numerical speedups require measured numerical wall times for both solvers.
+
+The DEM holdout runs trace the fallback and refinement changes through the original archived DEM heads, the rejected trial states and the final independent audits. [DEM-start recovery evidence](../benchmark_results/usgs_dem_development_9999b41/qualification_summary.md)

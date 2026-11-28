@@ -525,6 +525,49 @@ def test_failed_import_writes_solver_diagnostics(tmp_path, solver_device):
     assert not (output / "darcywarp.hds").exists()
 
 
+def test_short_uphill_fallback_preserves_accepted_state(solver_device):
+    """Head-change closure must not commit a trial that worsens water balance."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import (
+        NPF662NewtonControls, NPF662Workspace, search_direction,
+    )
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    head = np.full((1, 1, 2), .003)
+    active = np.ones_like(head, dtype=bool)
+    interfaces = np.broadcast_to(np.array([1., 0.])[:, None, None], (2, 1, 2)).copy()
+    conductivity = np.ones_like(head)
+    with WarpDarcySolver3D(nx=2, ny=1, nz=1, dx=1., dy=1., device=solver_device,
+                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle") as solver:
+        solver.build_from_layers(z_interfaces=interfaces, kx_field=conductivity,
+            ky_field=conductivity, kz_field=conductivity, active=active, initial_head=head,
+            bc_mask=np.zeros_like(active), bc_values=np.zeros_like(head),
+            ghb_conductance=conductivity, ghb_head=np.full_like(head, .001))
+        case = case_from_model(model=solver, top=0., cell_type=1)
+        reference = NPF662Reference(case=case)
+        workspace = NPF662Workspace(model=solver, case=case, reference=reference,
+                                    restart=2, krylov_budget=0)
+        try:
+            workspace.reuse_trial_state = True
+            workspace.damp_drying = True
+            workspace.backtracking = (20, 1.05, .1, .1)
+            controls = NPF662NewtonControls(steady_initial_shift=1.)
+            current = workspace.evaluate(trial=False, linearize=True)
+            accepted_fields = {
+                name: getattr(workspace, name).numpy().copy()
+                for name in ("head", "q", "c", "dl", "dr", "rhs", "residual", "ghb_operator")
+            }
+            workspace.delta.assign(np.array([.009, .009]))
+            trial = search_direction(workspace=workspace, current=current, controls=controls)
+            assert not trial["accepted"]
+            assert trial["trials"][-1]["metrics"]["physical_rms"] > 1.05 * current["physical_rms"]
+            for name, values in accepted_fields.items():
+                np.testing.assert_array_equal(getattr(workspace, name).numpy(), values)
+        finally:
+            workspace.close()
+
+
 def test_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solver_device):
     directory = tmp_path / "source"
     simulation = flopy.mf6.MFSimulation(sim_name="pumped", sim_ws=directory)

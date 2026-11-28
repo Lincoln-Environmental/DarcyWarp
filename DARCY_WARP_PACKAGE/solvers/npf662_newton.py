@@ -912,7 +912,8 @@ def residual_merit(*,candidate,current):
     return max(flow, head)**2
 
 
-def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relative_tolerance=1e-8):
+def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relative_tolerance=1e-8,
+                     polishing=False):
     if controls.steady_initial_shift > 0. and not workspace.transient:
         wp.launch(kernel=kernels.hold_disconnected_dry_head, dim=workspace.n, device=workspace.device,
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
@@ -941,7 +942,14 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
             threshold = 1. - 1e-4 * alpha
         rows.append(dict(alpha=alpha,merit=value if np.isfinite(value) else None,metrics=trial))
         if value<best_value:best=(alpha,trial);best_value=value
-        if device_accepted(metrics=trial,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance) or value<threshold:
+        physically_accepted = device_accepted(metrics=trial, physical_tolerance=physical_tolerance,
+                                              relative_tolerance=relative_tolerance)
+        descends = value < threshold
+        if polishing:
+            accepted = physically_accepted and descends
+        else:
+            accepted = physically_accepted or descends
+        if accepted:
             mode = 'physical_descent' if continuation else 'dual_descent'
             if trial_corrected:
                 mode = 'physical_descent_after_transition_correction'
@@ -951,7 +959,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         alpha,unused=best
         trial=workspace.candidate(alpha=alpha)
         return dict(accepted=True,alpha=alpha,mode='bounded_recovery',metrics=trial,trials=rows,raw_max=maximum)
-    if continuation and getattr(workspace, 'backtracking', None) is not None:
+    if continuation and not polishing and getattr(workspace, 'backtracking', None) is not None:
         # MF6 6.6.2 sln_backtracking_xupdate interpolates the already
         # bottom-relaxed displacement. get_backtracking_flag stops before
         # the next reduction would take its maximum below DVCLOSE.
@@ -975,10 +983,155 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
             rows.append(dict(alpha=alpha, merit=ratio**2 if np.isfinite(ratio) else None, metrics=trial))
             if displacement == 0.:
                 break
-            if trial['finite'] and (ratio <= tolerance or reduction * displacement < head_limit):
+            if trial['finite'] and ratio <= tolerance:
                 return dict(accepted=True, alpha=alpha, mode='ims_backtracking',
                             metrics=trial, trials=rows, raw_max=maximum)
+            # DVCLOSE ends this search. It does not justify accepting an
+            # unbalanced trial when the flow test has failed.
+            if reduction * displacement < head_limit:
+                if trial['finite']:
+                    return dict(accepted=False, alpha=alpha, mode='rejected_ims_trial',
+                                metrics=trial, trials=rows, raw_max=maximum)
+                break
     return dict(accepted=False,alpha=0.,mode='rejected',metrics=current,trials=rows,raw_max=maximum)
+
+
+def assign_sparse_correction(*, workspace, matrix, residual, cells):
+    """Solve and load the checked sparse correction for the selected rows.
+
+    :param workspace: Accepted workspace owning the device correction buffer.
+    :param matrix: Current steady Jacobian, optionally regularised for recovery.
+    :param residual: Unmodified physical residual for the selected rows.
+    :param cells: Full-grid IDs of the rows in the correction system.
+    :return: Linear diagnostic record. A successful correction is in delta.
+    """
+    from scipy.sparse.linalg import MatrixRankWarning
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import (
+        ReferenceLinearControls, solve_reference_correction,
+    )
+
+    workspace.sparse_recovery_solves += 1
+    try:
+        correction, checks = solve_reference_correction(
+            matrix=matrix, rhs=residual, controls=ReferenceLinearControls(), grid_ordering=True)
+    except (MatrixRankWarning, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
+        return dict(linear_accepted=False, stopping=f'{type(error).__name__}: {error}')
+    if checks['linear_accepted']:
+        delta = np.zeros(workspace.n)
+        delta[cells] = correction
+        workspace.delta.assign(delta)
+    return checks
+
+
+def reference_recovery_step(*, workspace, reference, current, controls,
+                            physical_tolerance, relative_tolerance):
+    """Check a sparse recovery against the physical nonlinear line search.
+
+    :param workspace: Accepted steady state and separate device trial storage.
+    :param reference: Existing independent sparse NPF operator.
+    :param current: Physical metrics at the accepted heads.
+    :param controls: Current Newton correction and search controls.
+    :param physical_tolerance: Absolute physical flow tolerance.
+    :param relative_tolerance: Relative physical flow tolerance.
+    :return: Diagnostic record with a descending candidate in workspace.trial
+        when the recorded search succeeds.
+    """
+    from scipy.sparse import diags
+
+    head = workspace.head.numpy()
+    free = reference.free.ravel()
+    jacobian = reference.jacobian(head=head.reshape(workspace.shape))[free][:, free].tocsr()
+    residual = workspace.residual.numpy()[free]
+    enabled = jacobian.diagonal() > 0.
+    if not np.any(enabled) or np.any(residual[~enabled] != 0.):
+        return dict(linear_accepted=False, stopping='zero_diagonal')
+    matrix = jacobian[enabled][:, enabled]
+    cells = np.flatnonzero(free)[enabled]
+    rhs = residual[enabled]
+    record = assign_sparse_correction(workspace=workspace, matrix=matrix, residual=rhs, cells=cells)
+    if not record['linear_accepted']:
+        return record
+    search = search_direction(workspace=workspace, current=current, controls=controls,
+        physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+    search = dict(search, accepted=search['accepted']
+        and search['metrics']['physical_rms'] < current['physical_rms'])
+    record['search'] = search
+    if not search['trials']:
+        return record
+    full_fraction = search['trials'][0]['alpha']
+    if search['accepted'] and search['alpha'] >= full_fraction * workspace.backtracking[2]:
+        return record
+
+    # Strong damping means the linear direction did not predict the trial
+    # fluxes. Infer a local correction restraint from that measured error.
+    # The ratio has conductance units and contributes only to the next solve.
+    saved_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+    forecast = workspace.candidate(alpha=full_fraction)
+    if forecast['finite']:
+        displacement = workspace.trial.numpy()[cells] - head[cells]
+        actual = workspace.trial_residual.numpy()[cells]
+        predicted = rhs - matrix @ displacement
+        defect = np.abs(actual - predicted)
+        restraint = np.divide(defect, np.abs(displacement), out=np.zeros_like(defect),
+                              where=displacement != 0.)
+        if np.any(restraint > 0.) and np.all(np.isfinite(restraint)):
+            regularised = assign_sparse_correction(workspace=workspace,
+                matrix=matrix + diags(restraint, format='csr'), residual=rhs, cells=cells)
+            record['local_regularisation'] = regularised
+            if regularised['linear_accepted']:
+                corrected = search_direction(workspace=workspace, current=current, controls=controls,
+                    physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+                regularised['search'] = corrected
+                if (corrected['accepted'] and corrected['metrics']['physical_rms']
+                        < min(current['physical_rms'], search['metrics']['physical_rms'])):
+                    record['search'] = corrected
+                    return record
+    if saved_trial is not None:
+        wp.copy(dest=workspace.trial, src=saved_trial)
+        search['metrics'] = workspace.evaluate(trial=True)
+    return record
+
+
+def correct_rejected_recovery(*, workspace, reference, current, controls,
+                              physical_tolerance, relative_tolerance):
+    """Use an uphill trial as a temporary guess and check the composite change.
+
+    :param workspace: Committed heads and the rejected head guess in trial.
+    :param reference: Existing sparse NPF operator for checked corrections.
+    :param current: Physical metrics at the committed heads.
+    :param controls: Newton controls, including the stagnation window.
+    :param physical_tolerance: Absolute physical flow tolerance.
+    :param relative_tolerance: Relative physical flow tolerance.
+    :return: Accepted composite search record, or None. The committed state
+        is restored before returning. A successful candidate remains in trial.
+    """
+    checkpoint = wp.clone(src=workspace.head)
+    improved = None
+    candidate = None
+    try:
+        probe = workspace.accept_trial(metrics=workspace.evaluate(trial=True))
+        for unused in range(max(1, controls.linear_stagnation_restarts)):
+            recovery = reference_recovery_step(workspace=workspace, reference=reference,
+                current=probe, controls=controls, physical_tolerance=physical_tolerance,
+                relative_tolerance=relative_tolerance)
+            search = recovery.get('search')
+            if not search or not search['accepted']:
+                break
+            next_metrics = search['metrics']
+            if next_metrics['physical_rms'] < current['physical_rms']:
+                candidate = wp.clone(src=workspace.trial)
+                improved = dict(search, mode='corrected_ims_trial')
+                break
+            probe = workspace.accept_trial(metrics=next_metrics)
+    finally:
+        wp.copy(dest=workspace.head, src=checkpoint)
+        workspace.evaluate(trial=False, linearize=True)
+    if candidate is not None:
+        wp.copy(dest=workspace.trial, src=candidate)
+        improved['metrics'] = workspace.evaluate(trial=True)
+        displacement = candidate.numpy() - checkpoint.numpy()
+        improved.update(alpha=1., raw_max=float(np.max(np.abs(displacement))))
+    return improved
 
 
 def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,controls,
@@ -1133,15 +1286,36 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     saturated_preconditioner_retries = 0
     diagonal_preconditioner_retries = 0
     recovery_head = None
+    recovery_checkpoint = None
+    checkpoint_rms = np.inf
+    head_refinements = 0
+    sparse_recovery_attempts = 0
+    sparse_recovery_updates = 0
+    local_regularised_updates = 0
+    corrected_recovery_updates = 0
+    workspace.sparse_recovery_solves = 0
     for outer in range(max_outer):
-        if device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance):reason='converged';break
+        polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
+                                    relative_tolerance=relative_tolerance)
+        if polishing:
+            previous_attempts = history[-1]['attempts'] if history and history[-1]['accepted'] else []
+            last_search = previous_attempts[-1]['search'] if previous_attempts else {}
+            displacement = last_search.get('alpha', 0.) * last_search.get('raw_max', 0.)
+            # A small backward flow error can coexist with a finite head
+            # correction in a weakly restrained patch. Confirm the endpoint
+            # at half the 5 mm regional head comparison scale when possible.
+            if workspace.backtracking is None or displacement <= 0.0025:
+                reason = 'converged'
+                break
+            if progress_callback is not None:
+                progress_callback("Refining accepted heads", previous_correction_m=displacement)
         shift = 0.
         if initial_shift:
             ratio = current['physical_rms']/max(initial_physical_rms,physical_tolerance)
             if (not physical_balance_unscaled and ratio > 1e-10
                     and current['relative_cell_imbalance'] > relative_tolerance):
                 shift = initial_shift * min(ratio, 1.)
-            if shift == 0. and current['relative_cell_imbalance'] <= relative_tolerance:
+            if not polishing and shift == 0. and current['relative_cell_imbalance'] <= relative_tolerance:
                 projected = workspace.dry_projection(head_tolerance=1e-6)
                 if device_accepted(metrics=projected,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance):
                     # A dry projection changes a numerical head guess, not
@@ -1206,6 +1380,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         retry_newton = False
         directions = [(1, 'selected'), (1, 'saturated_retry'),
                       (1, 'diagonal_retry'), (0, 'selected'), (2, 'selected')]
+        if polishing:
+            directions = directions[:1]
         for mode, pc_choice in directions:
             if pc_choice != 'selected':
                 if not retry_newton or method != 'fgmres' or npf_preconditioner != 'kcycle':
@@ -1235,7 +1411,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     retry_newton = False
                 continue
             if mode==2:saturated+=1
-            if mode == 1 and physical_balance_unscaled and full_step:
+            if polishing or (mode == 1 and physical_balance_unscaled and full_step):
                 # Full steps in the refinement phase can spend the existing
                 # per-outer budget on cell balance instead of reserving work
                 # for Picard and saturated fallback directions.
@@ -1305,18 +1481,19 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                       preconditioner=pc_label, relative_reduction=reduction)
                 continue
             search=search_direction(workspace=workspace,current=current,controls=controls,
-                physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
+                physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
+                polishing=polishing)
             backtracks+=max(len(search['trials'])-1,0)
             attempts.append(dict(direction=direction,preconditioner=pc_label,krylov=int(used),remaining=remaining,
                 achieved_scaled_l2=float(error),requested_scaled_l2=float(target),target_reached=bool(error<=target),
                 stopping=stopping,relative_reduction=float(reduction),search=search))
-            if (initial_shift and search['accepted']
-                    and search['metrics']['physical_rms'] > current['physical_rms']
-                    and (recovery_attempt is not None or (remaining > 0 and mode != 2))
-                    and not device_accepted(metrics=search['metrics'], physical_tolerance=physical_tolerance,
-                                            relative_tolerance=relative_tolerance)):
-                # IMS can accept a growing flow residual on its head-change
-                # exit. Try the remaining directions before using that exit.
+            bounded_uphill = (workspace.backtracking is not None and search['accepted']
+                and search['metrics']['physical_rms'] > current['physical_rms']
+                and not device_accepted(metrics=search['metrics'], physical_tolerance=physical_tolerance,
+                                        relative_tolerance=relative_tolerance))
+            if bounded_uphill or search['mode'] == 'rejected_ims_trial':
+                # Keep the best bounded recovery available while testing
+                # directions that may reduce the physical residual.
                 if (recovery_attempt is None or search['metrics']['physical_rms']
                         < recovery_attempt['search']['metrics']['physical_rms']):
                     if recovery_head is None:
@@ -1336,7 +1513,49 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if search['accepted']:
                 current=workspace.accept_trial(metrics=search['metrics'])
                 accepted=True;break
-        if not accepted and recovery_attempt is not None:
+        if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
+            sparse_recovery_attempts += 1
+            recovery = reference_recovery_step(workspace=workspace, reference=reference,
+                current=current, controls=controls, physical_tolerance=physical_tolerance,
+                relative_tolerance=relative_tolerance)
+            record = dict(direction='checked_sparse_newton', krylov=0, remaining=remaining, **recovery)
+            search = record.get('search')
+            if (recovery_attempt is not None and not recovery_attempt['search']['accepted']
+                    and (not search or not search['accepted'] or search['metrics']['physical_rms']
+                         >= (1. - controls.linear_minimum_reduction) * current['physical_rms'])):
+                descending = wp.clone(src=workspace.trial) if search and search['accepted'] else None
+                wp.copy(dest=workspace.trial, src=recovery_head)
+                corrected = correct_rejected_recovery(workspace=workspace, reference=reference,
+                    current=current, controls=controls, physical_tolerance=physical_tolerance,
+                    relative_tolerance=relative_tolerance)
+                if corrected is not None and (descending is None or corrected['metrics']['physical_rms']
+                                               < search['metrics']['physical_rms']):
+                    record.update(direction=recovery_attempt['direction'], search=corrected)
+                    search = corrected
+                elif descending is not None:
+                    wp.copy(dest=workspace.trial, src=descending)
+                    search['metrics'] = workspace.evaluate(trial=True)
+            if search is not None:
+                backtracks += max(len(search['trials']) - 1, 0)
+                accepted = search['accepted']
+                if accepted:
+                    current = workspace.accept_trial(metrics=search['metrics'])
+                    sparse_recovery_updates += 1
+                    if search is recovery.get('local_regularisation', {}).get('search'):
+                        local_regularised_updates += 1
+                    if search['mode'] == 'corrected_ims_trial':
+                        corrected_recovery_updates += 1
+            attempts.append(record)
+            if progress_callback is not None:
+                progress_callback("Checked sparse recovery", accepted=accepted,
+                                  physical_rms=current['physical_rms'],
+                                  local_regularised_updates=local_regularised_updates)
+        if not accepted and recovery_attempt is not None and recovery_attempt['search']['accepted']:
+            if current['physical_rms'] < checkpoint_rms:
+                if recovery_checkpoint is None:
+                    recovery_checkpoint = wp.empty_like(workspace.head)
+                wp.copy(dest=recovery_checkpoint, src=workspace.head)
+                checkpoint_rms = current['physical_rms']
             wp.copy(dest=workspace.trial, src=recovery_head)
             recovery_metrics = workspace.evaluate(trial=True)
             current = workspace.accept_trial(metrics=recovery_metrics)
@@ -1346,6 +1565,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if progress_callback is not None:
                 progress_callback("Accepted deferred backtracking step", direction=recovery_attempt['direction'],
                                   physical_rms=recovery_metrics['physical_rms'], remaining=remaining)
+        if polishing:
+            if not accepted:
+                # The already acceptable device state is still current.
+                reason = 'converged'
+                break
+            head_refinements += 1
         history.append(dict(outer=outer+1,accepted=accepted,krylov=krylov_budget-remaining,attempts=attempts,
                             metrics=current,inner_forcing=forcing,linear_shift=shift))
         if progress_callback is not None:
@@ -1385,6 +1610,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     or attempt.get('stopping') == 'zero_row_nonzero_rhs'
                     for attempt in attempts) else 'line_search_failed')
             break
+    restored_recovery_checkpoint = (recovery_checkpoint is not None
+        and checkpoint_rms < current['physical_rms']
+        and not device_accepted(metrics=current, physical_tolerance=physical_tolerance,
+                                relative_tolerance=relative_tolerance))
+    if restored_recovery_checkpoint:
+        # Reassemble fluxes, saturation-dependent derivatives, and package
+        # terms from the checkpoint heads instead of carrying trial buffers.
+        wp.copy(dest=workspace.trial, src=recovery_checkpoint)
+        current = workspace.accept_trial(metrics=workspace.evaluate(trial=True))
     workspace.mode.fill_(1)
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
@@ -1522,6 +1756,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     result.update(accepted_updates=sum(row['accepted'] for row in history),
         rejected_updates=sum(not row['accepted'] for row in history),
         rejected_direction_attempts=sum(not attempt.get('search', {}).get('accepted', False) for row in history for attempt in row['attempts']))
+    result['restored_recovery_checkpoint'] = restored_recovery_checkpoint
+    result['head_refinements'] = head_refinements
+    result['sparse_recovery_attempts'] = sparse_recovery_attempts
+    result['sparse_recovery_updates'] = sparse_recovery_updates
+    result['sparse_recovery_solves'] = workspace.sparse_recovery_solves
+    result['local_regularised_updates'] = local_regularised_updates
+    result['corrected_recovery_updates'] = corrected_recovery_updates
     if method=='gmres':
         result.update(krylov_restart_blocks=getattr(workspace.krylov, 'restart_blocks', 0)-blocks_start,
             preconditioner_applications=int(workspace.preconditioner_counter.numpy()[0]), preconditioner_cycles=0,

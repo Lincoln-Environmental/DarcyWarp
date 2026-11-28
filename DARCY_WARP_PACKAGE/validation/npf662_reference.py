@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import splu, spsolve
 from DARCY_WARP_PACKAGE.validation.head_checks import inspect_heads
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
     balanced_nullspace_components, exact_zero_equation_rows, final_tolerances,
@@ -33,12 +33,15 @@ class ReferenceLinearControls:
             raise ValueError('refinement_steps must be a nonnegative integer')
 
 
-def solve_reference_correction(*, matrix, rhs, controls):
+def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False):
     """Equilibrated SciPy solve, checked in the original physical equations.
 
     Extended-precision residual evaluation makes iterative refinement useful
     without sharing any production coefficients or Warp kernels. Both forcing
     and componentwise backward error must pass before nonlinear line search.
+
+    :param grid_ordering: Use a minimum-degree factor ordering for the
+        structured, column-diagonally-dominant recovery Jacobian.
     """
     controls.validate()
     matrix = matrix.tocsr()
@@ -60,11 +63,18 @@ def solve_reference_correction(*, matrix, rhs, controls):
     correction = np.zeros_like(rhs, dtype=float)
     residual = extended_rhs.copy()
     records = []
+    factor = None
+    if grid_ordering:
+        factor = splu(A=equilibrated, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.)
     for refinement in range(controls.refinement_steps+1):
+        scaled_rhs = np.asarray(residual / row_scale, dtype=float)
         with warnings.catch_warnings():
             warnings.simplefilter('error')
-            increment = spsolve(A=equilibrated, b=np.asarray(residual/row_scale, dtype=float))/column_scale
-        correction += increment
+            if factor is None:
+                increment = spsolve(A=equilibrated, b=scaled_rhs)
+            else:
+                increment = factor.solve(scaled_rhs)
+        correction += increment / column_scale
         residual = extended_rhs-extended@np.asarray(correction, dtype=np.longdouble)
         denominator = abs(extended)@np.abs(np.asarray(correction, dtype=np.longdouble))+np.abs(extended_rhs)
         ratios = np.divide(np.abs(residual), denominator, out=np.zeros_like(residual), where=denominator > 0.)
