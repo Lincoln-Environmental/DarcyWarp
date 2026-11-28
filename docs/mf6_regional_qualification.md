@@ -76,3 +76,5 @@ The timed native runs use the archived IMS settings. The endpoint audit can use 
 The audit can read completed native outputs through `--native-reference`. Without a new native ensemble, it defaults to the recorded DEM-start references and lists their process times separately. Paired numerical speedups require measured numerical wall times for both solvers.
 
 The DEM holdout runs trace the fallback and refinement changes through the original archived DEM heads, the rejected trial states and the final independent audits. [DEM-start recovery evidence](../benchmark_results/usgs_dem_development_9999b41/qualification_summary.md)
+
+The final common-configuration CUDA batch independently qualified all 74 DEM-start models against the saved native references. The record includes numerical and end-to-end timing at their respective boundaries, the 1606 runtime increase and the native timing limitations. [Final Zell qualification](../benchmark_results/usgs_full_suite_dem_4036cb8_cached_01/qualification_summary.md)
