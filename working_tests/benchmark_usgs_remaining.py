@@ -11,7 +11,7 @@ from time import perf_counter, sleep
 
 import numpy as np
 
-from working_tests.benchmark_regional_mf6 import audit, native_run
+from working_tests.benchmark_regional_mf6 import NATIVE_PROFILE_SCOPES, audit, native_run
 
 
 def sample_gpu_memory(*, stop, samples, device_index):
@@ -136,11 +136,11 @@ def consolidate(*, results, output):
     columns = [
         "model", "status", "layers", "rows", "columns", "total_cells", "active_cells",
         "native_version", "native_seconds", "native_parallel_seconds",
-        "paired_end_to_end_speedup", "darcywarp_import_seconds",
-        "native_initialization_cpu_seconds", "native_timestep_preparation_cpu_seconds",
-        "native_solve_preparation_cpu_seconds", "native_nonlinear_iteration_cpu_seconds",
-        "native_matrix_formulation_cpu_seconds", "native_linear_solve_cpu_seconds",
-        "native_solve_finalization_cpu_seconds", "native_output_cpu_seconds",
+        "paired_end_to_end_speedup", "paired_numerical_speedup", "darcywarp_import_seconds",
+        *[f"native_{field}_{clock}_seconds" for field in NATIVE_PROFILE_SCOPES.values()
+          for clock in ("cpu", "wall")],
+        "native_numerical_setup_wall_seconds", "native_numerical_solution_wall_seconds",
+        "native_model_input_wall_seconds",
         "darcywarp_model_construction_seconds", "darcywarp_head_output_seconds",
         "darcywarp_operator_assembly_seconds", "darcywarp_numerical_setup_seconds",
         "darcywarp_numerical_solution_seconds", "darcywarp_solution_retrieval_seconds",
@@ -224,6 +224,10 @@ def consolidate(*, results, output):
                       "independent_acceptance_seconds"):
             if timed_steps and all(field in step for step in timed_steps):
                 row[f"darcywarp_{field}"] = sum(step[field] for step in timed_steps)
+        if (result["status"] == "passed" and row["native_numerical_solution_wall_seconds"]
+                and row["darcywarp_numerical_solution_seconds"]):
+            row["paired_numerical_speedup"] = (row["native_numerical_solution_wall_seconds"] /
+                                               row["darcywarp_numerical_solution_seconds"])
         solution_path = output / result["model"] / "solution.json"
         if solution_path.is_file():
             solution = json.loads(solution_path.read_text())
@@ -270,6 +274,7 @@ def consolidate(*, results, output):
         writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+    return rows
 
 
 if __name__ == "__main__":

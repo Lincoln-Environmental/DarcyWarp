@@ -16,6 +16,22 @@ import numpy as np
 from flopy.mf6.utils import MfGrdFile
 
 
+NATIVE_PROFILE_SCOPES = {
+    "Initialize": "initialization",
+    "Prepare time step": "timestep_preparation",
+    "Initialize sparse system": "sparse_setup",
+    "Assemble saturated NPF faces": "face_assembly",
+    "Allocate linear solver": "linear_allocation",
+    "Allocate nonlinear solver work": "nonlinear_allocation",
+    "Prepare solve": "solve_preparation",
+    "Solve": "nonlinear_iteration",
+    "Formulate": "matrix_formulation",
+    "Linear solve": "linear_solve",
+    "Finalize solve": "solve_finalization",
+    "Write output": "output",
+}
+
+
 def describe(*, values):
     """Return finite-array statistics used by the audit.
 
@@ -76,33 +92,35 @@ def finish_audit(*, output, label, report, maps, active, gates):
 
 
 def native_profile(*, listing):
-    """Read named MF6 6.6.2 profiler scopes in CPU seconds.
+    """Read native profiler scopes from the stock or timed MF6 6.6.2 build.
 
     :param listing: Simulation listing from a run with PROFILE_OPTION DETAIL.
-    :return: CPU times for selected scopes. Formulation and linear solve are
-        nested inside the nonlinear iteration time.
+    :return: Times for the explicitly recorded clock. Formulation and linear solve are
+        nested inside the nonlinear iteration time. The instrumented build
+        labels its elapsed wall times and provides separate setup intervals.
     """
-    scopes = {
-        "Initialize": "initialization_cpu_seconds",
-        "Prepare time step": "timestep_preparation_cpu_seconds",
-        "Prepare solve": "solve_preparation_cpu_seconds",
-        "Solve": "nonlinear_iteration_cpu_seconds",
-        "Formulate": "matrix_formulation_cpu_seconds",
-        "Linear solve": "linear_solve_cpu_seconds",
-        "Finalize solve": "solve_finalization_cpu_seconds",
-        "Write output": "output_cpu_seconds",
-    }
-    text = listing.read_text().partition("Profiler: Call Stack")[2].partition("Profiler: Totals")[0]
+    listing_text = listing.read_text()
+    clock = "wall" if "Profiler clock: monotonic wall seconds" in listing_text else "cpu"
+    text = listing_text.partition("Profiler: Call Stack")[2].partition("Profiler: Totals")[0]
     pattern = r"^\s*\.*\[\s*[\d.]+%\]\s+(.+?):\s+([\d.]+)s\s+\(\d+x\)"
     times = {}
     for match in re.finditer(pattern, text, re.MULTILINE):
         name = re.sub(r" \(\d+\)$", "", match[1].strip())
-        if name in scopes:
-            field = scopes[name]
+        if name in NATIVE_PROFILE_SCOPES:
+            field = f"{NATIVE_PROFILE_SCOPES[name]}_{clock}_seconds"
             times[field] = times.get(field, 0.) + float(match[2])
-    required = ("solve_preparation_cpu_seconds", "nonlinear_iteration_cpu_seconds")
+    required = (f"solve_preparation_{clock}_seconds", f"nonlinear_iteration_{clock}_seconds")
     if any(field not in times for field in required):
         raise ValueError(f"Incomplete MF6 detail profile in {listing}")
+    if clock == "wall":
+        setup_fields = ("sparse_setup_wall_seconds", "face_assembly_wall_seconds",
+                        "linear_allocation_wall_seconds", "nonlinear_allocation_wall_seconds")
+        static_setup = sum(times[field] for field in setup_fields)
+        setup = static_setup + times["solve_preparation_wall_seconds"]
+        times["numerical_setup_wall_seconds"] = setup
+        times["numerical_solution_wall_seconds"] = setup + times["nonlinear_iteration_wall_seconds"]
+        times["model_input_wall_seconds"] = (times["initialization_wall_seconds"] - static_setup
+                                              + times["timestep_preparation_wall_seconds"])
     return times
 
 

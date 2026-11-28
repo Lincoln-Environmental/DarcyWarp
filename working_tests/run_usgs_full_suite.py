@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,10 @@ def native_worker(*, pending, core, executable):
 
 def native_ensemble(*, archives, output, cores, executable):
     """Stage files, then time the actual serial or parallel native workload."""
+    executable = executable.resolve(strict=True)
+    with executable.open("rb") as stream:
+        checksum = file_digest(stream, "sha256").hexdigest()
+    compiler = subprocess.check_output(args=[str(executable), "-c"], text=True).strip()
     output.mkdir(parents=True, exist_ok=False)
     pending = Queue()
     for archive in archives:
@@ -80,6 +85,7 @@ def native_ensemble(*, archives, output, cores, executable):
     seconds = perf_counter() - started
     solved = sum((output / archive.name / "native_run.json").is_file() for archive in archives)
     write_record(path=output / "ensemble.json", record=dict(cores=list(cores),
+        executable=str(executable), compiler=compiler, executable_sha256=checksum,
         models=len(archives), solved=solved, wall_seconds=seconds, models_per_minute=60.*solved/seconds))
 
 
@@ -181,15 +187,13 @@ def qualify_case(*, archive, suite, references, tolerances):
 
 
 def report_ensemble(*, suite, results, percentiles):
-    """Summarise paired end-to-end speeds and measured ensemble wall times."""
+    """Summarise paired wall times and measured ensemble throughput."""
     ensemble = {}
     phases = ("native_serial", "native_parallel", "darcywarp_qualification")
     for phase in phases:
         receipt = suite / phase / "ensemble.json"
         if receipt.is_file():
             ensemble[phase] = json.loads(receipt.read_text())
-    paired = [row["native"]["seconds"] / row["darcywarp_wall_seconds"] for row in results
-              if row["status"] == "passed" and row.get("native")]
     cpu_info = {}
     for line in Path("/proc/cpuinfo").read_text().splitlines():
         name, separator, value = line.partition(":")
@@ -203,10 +207,13 @@ def report_ensemble(*, suite, results, percentiles):
         check=True, text=True, capture_output=True).stdout.splitlines()
     report = dict(qualified=sum(row["status"] == "passed" for row in results),
                   ensemble=ensemble, cpu=cpu_info, gpu=gpu)
-    if paired:
-        report["paired_end_to_end"] = dict(count=len(paired), median=median(paired),
-            geometric_mean=geometric_mean(paired),
-            percentiles=dict(zip(percentiles, np.percentile(paired, percentiles).tolist(), strict=True)))
+    for category in ("end_to_end", "numerical"):
+        paired = [row[f"paired_{category}_speedup"] for row in results
+                  if row[f"paired_{category}_speedup"]]
+        if paired:
+            report[f"paired_{category}"] = dict(count=len(paired), median=median(paired),
+                geometric_mean=geometric_mean(paired),
+                percentiles=dict(zip(percentiles, np.percentile(paired, percentiles).tolist(), strict=True)))
     if all(phase in ensemble for phase in phases):
         dw = ensemble["darcywarp_qualification"]
         if dw["models"] == dw["solved"] and all(
@@ -246,5 +253,5 @@ if __name__ == "__main__":
     else:
         results = [qualify_case(archive=archive, suite=args.suite, references=references, tolerances=tolerances)
                    for archive in archives]
-        consolidate(results=results, output=args.suite / "darcywarp_qualification")
-        report_ensemble(suite=args.suite, results=results, percentiles=percentiles)
+        rows = consolidate(results=results, output=args.suite / "darcywarp_qualification")
+        report_ensemble(suite=args.suite, results=rows, percentiles=percentiles)

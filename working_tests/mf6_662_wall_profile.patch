@@ -1,0 +1,164 @@
+--- a/make/makefile
++++ b/make/makefile
+@@ -365,6 +365,8 @@
+ $(OBJDIR)/Mover.o \
+ $(OBJDIR)/GwfMvrPeriodData.o \
+ $(OBJDIR)/ImsLinearMisc.o \
++$(OBJDIR)/STLStackInt.o \
++$(OBJDIR)/Profiler.o \
+ $(OBJDIR)/gwf-npf.o \
+ $(OBJDIR)/GwfBuyInputData.o \
+ $(OBJDIR)/GweCndOptions.o \
+@@ -419,7 +421,6 @@
+ $(OBJDIR)/gwe-ctp.o \
+ $(OBJDIR)/gwe-cnd.o \
+ $(OBJDIR)/RouterBase.o \
+-$(OBJDIR)/STLStackInt.o \
+ $(OBJDIR)/ImsLinearSolver.o \
+ $(OBJDIR)/ImsLinearBase.o \
+ $(OBJDIR)/DynamicPackageParams.o \
+@@ -447,7 +448,6 @@
+ $(OBJDIR)/gwe.o \
+ $(OBJDIR)/SerialRouter.o \
+ $(OBJDIR)/Timer.o \
+-$(OBJDIR)/Profiler.o \
+ $(OBJDIR)/LinearSolverFactory.o \
+ $(OBJDIR)/ImsLinear.o \
+ $(OBJDIR)/BaseSolution.o \
+--- a/src/Utilities/Performance/Profiler.f90
++++ b/src/Utilities/Performance/Profiler.f90
+@@ -1,4 +1,5 @@
+ module ProfilerModule
++  use iso_fortran_env, only: int64
+   use KindModule, only: I4B, DP, LGP
+   use ConstantsModule, only: DNODATA, DZERO, LENMEMPATH, LINELENGTH
+   use STLStackIntModule
+@@ -66,6 +67,13 @@
+
+ contains
+
++  function wall_clock() result(seconds)
++    real(DP) :: seconds
++    integer(int64) :: tick, rate
++    call system_clock(tick, rate)
++    seconds = real(tick, DP) / real(rate, DP)
++  end function wall_clock
++
+   !< @brief Initialize the CPU timer object
+   !<
+   subroutine initialize(this)
+@@ -149,7 +157,7 @@
+     real(DP) :: start_time
+     type(MeasuredSectionType), pointer :: section
+
+-    call cpu_time(start_time)
++    start_time = wall_clock()
+
+     if (section_id == -1) then
+       ! add section if not exist
+@@ -175,7 +183,7 @@
+     real(DP) :: end_time
+     type(MeasuredSectionType), pointer :: section
+
+-    call cpu_time(end_time)
++    end_time = wall_clock()
+
+     ! nett result (c.f. start(...)) is adding (dt = end_time - start_time)
+     section => this%all_sections(section_id)
+@@ -212,6 +220,7 @@
+     this%max_title_len = this%largest_title_length()
+
+     if (this%pr_option > 1) then
++      write (this%iout, "(1x,a)") "Profiler clock: monotonic wall seconds"
+       ! print timing call stack
+       level = 0
+       write (this%iout, '(/1x,a/)') &
+--- a/src/Solution/NumericalSolution.f90
++++ b/src/Solution/NumericalSolution.f90
+@@ -130,6 +130,9 @@
+     real(DP), pointer :: ptcexp => null() !< PTC exponent
+     !
+     ! -- timer handles
++    integer(I4B) :: tmr_sparse_setup = -1
++    integer(I4B) :: tmr_linear_setup = -1
++    integer(I4B) :: tmr_nonlinear_setup = -1
+     integer(I4B) :: tmr_prep_solve !< timer - prepare solve
+     integer(I4B) :: tmr_solve !< timer - solve
+     integer(I4B) :: tmr_final_solve !< timer - finalize solve
+@@ -438,6 +441,7 @@
+     integer(I4B) :: ncol, irow_start, irow_end
+     integer(I4B) :: mod_offset
+     !
++    call g_prof%start("Initialize sparse system", this%tmr_sparse_setup)
+     ! -- set sol id and determine nr. of equation in this solution
+     do i = 1, this%modellist%Count()
+       mp => GetNumericalModelFromList(this%modellist, i)
+@@ -504,6 +508,7 @@
+     !
+     ! -- Assign connections, fill ia/ja, map connections
+     call this%sln_connect()
++    call g_prof%stop(this%tmr_sparse_setup)
+
+     ! add timers
+     write (this%id_postfix, '(a,i0,a)') " (", this%id, ")"
+@@ -918,12 +923,14 @@
+     ! -- call secondary subroutine to initialize and read linear
+     !    solver parameters IMSLINEAR solver
+     if (this%solver_mode == "IMS") then
++      call g_prof%start("Allocate linear solver", this%tmr_linear_setup)
+       allocate (this%imslinear)
+       WRITE (IOUT, *) '***IMS LINEAR SOLVER WILL BE USED***'
+       call this%imslinear%imslinear_allocate(this%name, IOUT, this%iprims, &
+                                              this%mxiter, this%neq, &
+                                              this%system_matrix, this%rhs, &
+                                              this%x, this%linear_settings)
++      call g_prof%stop(this%tmr_linear_setup)
+       !
+       ! -- petsc linear solver flag
+     else if (this%solver_mode == "PETSC") then
+@@ -1021,6 +1028,7 @@
+       call this%parser%StoreErrorUnit()
+     end if
+     !
++    call g_prof%start("Allocate nonlinear solver work", this%tmr_nonlinear_setup)
+     ! reallocate space for nonlinear arrays and initialize
+     call mem_reallocate(this%hncg, this%mxiter, 'HNCG', this%name)
+     call mem_reallocate(this%lrch, 3, this%mxiter, 'LRCH', this%name)
+@@ -1051,6 +1059,7 @@
+     !
+     ! -- resize convergence report
+     call this%cnvg_summary%reinit(this%nitermax)
++    call g_prof%stop(this%tmr_nonlinear_setup)
+     !
+     ! -- check for numerical solution errors
+     ierr = count_errors()
+--- a/src/Model/GroundWaterFlow/gwf-npf.f90
++++ b/src/Model/GroundWaterFlow/gwf-npf.f90
+@@ -1747,12 +1747,14 @@
+   !<
+   subroutine preprocess_input(this)
+     ! -- modules
++    use ProfilerModule, only: g_prof
+     use ConstantsModule, only: LINELENGTH
+     use SimModule, only: store_error, count_errors, store_error_filename
+     ! -- dummy
+     class(GwfNpfType) :: this !< the instance of the NPF package
+     ! -- local
+     integer(I4B) :: n, m, ii, nn
++    integer(I4B) :: tmr_face_assembly
+     real(DP) :: hyn, hym
+     real(DP) :: satn, topn, botn
+     integer(I4B) :: nextn
+@@ -1895,9 +1897,12 @@
+       ! -- Calculate the saturated conductance for all connections assuming
+       !    that saturation is 1 (except for case where icelltype was entered
+       !    as a negative value and THCKSTRT option in effect)
++      tmr_face_assembly = -1
++      call g_prof%start("Assemble saturated NPF faces", tmr_face_assembly)
+       do n = 1, this%dis%nodes
+         call this%calc_condsat(n, .true.)
+       end do
++      call g_prof%stop(tmr_face_assembly)
+       !
+     end if
+     !
