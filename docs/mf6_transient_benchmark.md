@@ -20,6 +20,8 @@ The release supplies assembled original workspaces. [Official examples release](
 
 The Long Island archive contains 25 layers, 348 rows, 1,309 columns, 3,724,166 active cells and 181 timesteps spanning 5,478.1 days. Its WEL package specifies `AUTO_FLOW_REDUCE 0.1`, which makes extraction dependent on head in the bottom tenth of a convertible cell. DarcyWarp currently lacks that law. The archive SHA-256 is `66bc4192b2284cf8f246cd78a7bcf073844dba9ddd1de22fcad700fba5f2e5f0`. [USGS Long Island model](https://www.usgs.gov/data/modflow-6-model-used-simulate-groundwater-flow-long-island-new-york-regional-aquifer-system)
 
+Evaluating the native well-reduction law at the supplied Long Island IC heads reduces two of the 1,723 withdrawal entries in the first period. It reduces total requested extraction by 246,898 ft³/day at that initial state. [MF6 6.6.2 WEL package](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/GroundWaterFlow/gwf-wel.f90)
+
 The four Middle Humboldt workspaces use six layers, 428 rows and 329 columns with 249,996 active cells. The capture and uncertainty cases have 155 timesteps, the calibration case has 661 and the forecast case has 761. They require HFB, EVT and SFR, as well as time-series inputs and boundary auxiliary options. The archive SHA-256 is `e41e185857730f24a43a34da52444280cfbe2c65249d28de9537ada54ade20b8`. [USGS Middle Humboldt model](https://doi.org/10.5066/P9UPZJJH)
 
 The official FHB cases use TS6 and the STO storage-coefficient option. The two test-model FHB variants also declare perched conductance. The tidal example uses time series, time-varying auxiliary multipliers, EVT and alternative NPF vertical conductance options. All remain listed with their original packages. The inventory includes the same compatibility checks for DISV/DISU, model exchanges, variable grid spacing, rotated anisotropy, XT3D, vertical pass-through, alternative storage options and adaptive timestepping.
@@ -50,6 +52,8 @@ python -m working_tests.benchmark_transient_mf6 inventory \
 ```
 
 Use `reference`, `darcywarp`, `qualify` and `report` to run stages individually. Use `all` for the compatible corpus and repeat `--case` to select workspaces by their inventory identifiers. Pass `--executable` to select the native build and `--device cuda:0` for the CUDA solver. Unspecified length units use the explicit `--unspecified-length-m` setting, which defaults to metres. The authored Crinkle workspace leaves DIS length units unspecified, so its physical error report records the metre interpretation.
+
+`stage-shared-start` reads the completed native steady endpoint and stages it as the common transient IC in a fresh workspace. It removes the leading steady periods, verifies the round-tripped grid, storage, stress and timestep values against the original, and records the time offset. Run the benchmark on that staged workspace as a separate input source. The shared-start experiment isolates transient differences after both models have independently completed the original initialization.
 
 The native workspace copy enables heads, budgets and saturation at every step and adds iteration receipts. The reference outer and inner head closures default to \(10^{-8}\) and \(10^{-9}\) m, preserving an already tighter archive setting. The strict residual default is \(10^{-7}\) m³ per model time unit. A failure retains the partial outputs and stage error. Use a fresh output directory for a separate tighter reference to retain the earlier evidence.
 

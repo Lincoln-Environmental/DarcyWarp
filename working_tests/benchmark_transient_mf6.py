@@ -909,6 +909,11 @@ def report_corpus(*, output, records, selected):
         row.update(status="passed" if audit["passed"] else "failed", active_cells=model["active_cells"],
             timesteps=len(steps), max_head_error_m=max(step["accuracy"]["head_m"]["max_abs"] for step in steps),
             max_step_head_rmse_m=max(step["accuracy"]["head_m"]["rms"] for step in steps),
+            failing_steps=sum(not step["passed"] for step in steps),
+            head_or_dry_state_failures=sum(not step["accuracy"]["passed"] for step in steps),
+            gross_package_budget_failures=sum(not step["flows"]["passed"] for step in steps),
+            local_physical_acceptance_failures=sum(not step["physical_acceptance"] for step in steps),
+            global_water_balance_failures=sum(not step["global_balance_passed"] for step in steps),
             max_drying_disagreements=max(step["accuracy"]["drying_disagreements"] for step in steps),
             max_relative_imbalance=max(step["relative_cell_imbalance"] for step in steps),
             darcywarp_cumulative_balance_m3=steps[-1]["darcywarp_cumulative_residual_m3"],
@@ -977,6 +982,120 @@ def report_corpus(*, output, records, selected):
     return rows
 
 
+def shift_period_blocks(*, path, skipped):
+    """Move authored period blocks onto the post-steady time grid.
+
+    :param path: Copied MF6 boundary, STO or OC package file.
+    :param skipped: Number of leading steady periods omitted from the experiment.
+    """
+    text = path.read_text()
+    expression = re.compile(
+        r"(?ims)^([ \t]*BEGIN[ \t]+PERIOD[ \t]+)(\d+)([^\n]*\n)(.*?)(^[ \t]*END[ \t]+PERIOD\b)[^\n]*\n?")
+    blocks = list(expression.finditer(text))
+    if not blocks:
+        return
+    retained = [block for block in blocks if int(block[2]) > skipped]
+    preceding = [block for block in blocks if int(block[2]) <= skipped]
+    if preceding and (not retained or int(retained[0][2]) > skipped+1):
+        retained.insert(0, preceding[-1])
+    contents = [text[:blocks[0].start()]]
+    for block in retained:
+        period = max(1, int(block[2])-skipped)
+        contents.append(f"{block[1]}{period}{block[3]}{block[4]}{block[5]}\n\n")
+    contents.append(text[blocks[-1].end():])
+    path.write_text("".join(contents))
+
+
+def assert_retained_equations(*, directory, original, initial, skipped):
+    """Require exact original stresses, geometry, time grid and shared heads.
+
+    :param directory: Prepared transient-start input workspace.
+    :param original: Imported original model.
+    :param initial: Identical initial head field for the two solvers.
+    :param skipped: Number of leading steady periods omitted.
+    """
+    staged = import_simulation(simulation=load_mf6_workspace(directory=directory))
+    for field in ("active", "interfaces", "kx", "ky", "kz", "ss", "sy", "cell_type", "dx", "dy"):
+        np.testing.assert_array_equal(getattr(staged, field), getattr(original, field), err_msg=field)
+    np.testing.assert_array_equal(staged.initial[staged.active], initial[staged.active])
+    if staged.newton_under_relaxation != original.newton_under_relaxation:
+        raise ValueError("The staged workspace changed Newton under-relaxation")
+    old = _schedules(model=original)
+    new = _schedules(model=staged)
+    for period, (actual_time, original_time) in enumerate(
+            zip(staged.periods, original.periods[skipped:], strict=True)):
+        np.testing.assert_array_equal(actual_time[1], original_time[1])
+        if actual_time[0] != original_time[0]:
+            raise ValueError("The staged workspace changed a steady/transient period flag")
+        expected = _stress_period(model=original, schedules=old, kper=period+skipped)
+        actual = _stress_period(model=staged, schedules=new, kper=period)
+        for name, value in expected.items():
+            if isinstance(value, (list, tuple)):
+                if actual[name] != value:
+                    raise ValueError(f"{name} entries changed in staged period {period+1}")
+            else:
+                np.testing.assert_array_equal(actual[name], value, err_msg=f"period {period+1} {name}")
+
+
+def stage_shared_start(*, archive, output, heads):
+    """Use the completed native steady endpoint as both transient initial states.
+
+    :param archive: Original complete MF6 input directory.
+    :param output: Unused destination for the matched transient inputs.
+    :param heads: Native HEAD file at all timesteps of the original simulation.
+    """
+    import flopy
+
+    receipt = output / "shared_initial_state.json"
+    if receipt.is_file():
+        return json.loads(receipt.read_text())
+    simulation = load_mf6_workspace(directory=archive)
+    original = import_simulation(simulation=simulation)
+    skipped = next(index for index, (transient, unused) in enumerate(original.periods) if transient)
+    if skipped == 0:
+        raise ValueError("This workspace already starts transient from its supplied initial heads")
+    last_step = len(original.periods[skipped-1][1]) - 1
+    initial = simulation.get_model().get_package("ic").strt.array.copy()
+    with flopy.utils.HeadFile(heads, precision="double") as reader:
+        steady = reader.get_data(kstpkper=(last_step, skipped-1))
+    initial[original.active] = steady[original.active]
+    if np.any(invalid_head_values(head=initial)[original.active]):
+        raise ValueError("The common start contains an invalid active head")
+    shutil.copytree(src=archive, dst=output)
+    groups, unused = groundwater_namefiles(workspace=output)
+    unused, namefile, packages = groups[0]
+    for kind, filename, *unused in packages:
+        path = namefile.parent / filename
+        if kind.upper() == "IC6":
+            field = path.parent / "shared_initial_heads.txt"
+            np.savetxt(field, initial.reshape(-1, initial.shape[-1]), fmt="%.17g")
+            header = path.read_text()
+            begin = re.search(r"(?im)^[ \t]*begin[ \t]+griddata\b", header)
+            path.write_text(header[:begin.start()] + "\nBEGIN GRIDDATA\n  STRT\n"
+                            f"    OPEN/CLOSE {field.name} FACTOR 1\nEND GRIDDATA\n")
+        elif kind.upper() in {"STO6", "OC6", "CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6"}:
+            shift_period_blocks(path=path, skipped=skipped)
+    timing = namefile_records(path=output / "mfsim.nam", block="TIMING")
+    tdis = output / timing[0][1]
+    remaining = simulation.get_package("tdis").perioddata.get_data()[skipped:]
+    set_mf6_keywords(path=tdis, block="DIMENSIONS", entries={"NPER": len(remaining)})
+    periods = "\n".join(f"  {float(length):.17g} {int(steps)} {float(multiplier):.17g}"
+                        for length, steps, multiplier in remaining)
+    text = tdis.read_text()
+    block = re.compile(r"(?ims)^[ \t]*BEGIN[ \t]+PERIODDATA[^\n]*\n.*?^[ \t]*END[ \t]+PERIODDATA[^\n]*")
+    text, count = block.subn(repl="BEGIN PERIODDATA\n"+periods+"\nEND PERIODDATA", string=text)
+    if count != 1:
+        raise ValueError("Expected one original TDIS period data block")
+    tdis.write_text(text)
+    assert_retained_equations(directory=output, original=original, initial=initial, skipped=skipped)
+    result = dict(workspace=str(output), original=str(archive), native_heads=str(heads),
+                  removed_steady_periods=skipped,
+                  time_offset=sum(float(duration) for unused, lengths in original.periods[:skipped]
+                                  for duration in lengths))
+    receipt.write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def run_phase(*, phase, record, args):
     """Execute one benchmark stage for a validated inventory record.
 
@@ -986,6 +1105,9 @@ def run_phase(*, phase, record, args):
     """
     archive = Path(record["workspace"])
     target = args.output / "cases" / record["case"]
+    if phase == "stage-shared-start":
+        return stage_shared_start(archive=archive, output=target / "shared_start_inputs",
+                                  heads=target / "mf6" / "reference.hds")
     factor = metres_per_model_length(units=record["models"][0]["length_units"],
                                      unspecified_length_m=args.unspecified_length_m)
     if phase == "reference":
@@ -1003,7 +1125,8 @@ def run_phase(*, phase, record, args):
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("inventory", "reference", "darcywarp", "qualify", "report", "all"))
+    parser.add_argument("phase", choices=("inventory", "reference", "darcywarp", "qualify",
+                                          "stage-shared-start", "report", "all"))
     parser.add_argument("--source", action="append", required=True, metavar="LABEL=PATH")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--case", action="append", default=[])
@@ -1048,6 +1171,9 @@ if __name__ == "__main__":
                 print(record["case"], "incompatible", record["incompatibilities"], flush=True)
                 failed = True
             continue
+        if args.phase == "stage-shared-start" and 1 in record["models"][0]["transient_periods"]:
+            print(record["case"], "already starts from a common transient IC", flush=True)
+            continue
         phases = ("reference", "darcywarp", "qualify") if args.phase == "all" else (args.phase,)
         for phase in phases:
             try:
@@ -1064,6 +1190,8 @@ if __name__ == "__main__":
             if phase == "qualify":
                 print(record["case"], phase, result["passed"], result["timestep_count"], flush=True)
                 failed |= not result["passed"]
+            elif phase == "stage-shared-start":
+                print(record["case"], phase, result["workspace"], flush=True)
             else:
                 seconds = result["seconds"] if phase == "reference" else result["wall_seconds"]
                 print(record["case"], phase, "elapsed seconds", seconds, flush=True)
