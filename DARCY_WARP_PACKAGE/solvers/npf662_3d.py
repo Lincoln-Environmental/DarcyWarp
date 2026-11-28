@@ -170,6 +170,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         from DARCY_WARP_PACKAGE.solvers.npf662_newton import solve_newton_device,NPF662NewtonControls
         controls=NPF662NewtonControls() if npf_newton_controls is None else npf_newton_controls
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')
+        preparation_seconds = perf_counter() - started
         head,info=solve_newton_device(model=model,case=case,reference=reference,max_outer=max_outer,
             krylov_budget=max_cycles,restart=krylov_restart,controls=controls,
             physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
@@ -177,6 +178,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             npf_krylov_method=npf_krylov_method,device_native=npf_device_native,
             roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info,
             progress_callback=progress_callback)
+        info['numerical_solution_seconds'] += preparation_seconds
+        info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
             device=model.device,precision='float64',
             implementation='device_newton_fgmres' if info['krylov_method']=='FGMRES' else 'device_newton_gmres',session_backend='npf662_newton',

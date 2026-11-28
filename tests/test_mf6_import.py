@@ -491,6 +491,15 @@ def test_import_progress_and_effective_controls(tmp_path, solver_device, capsys)
         assert effective["krylov_budget_per_outer"] == 4000
         assert effective["max_outer"] == 240
         assert effective["convergence"]["relative_cell_imbalance"] == 1e-7
+        assert 0. <= step["operator_assembly_seconds"] <= step["numerical_setup_seconds"]
+        assert step["numerical_solution_seconds"] == pytest.approx(
+            step["numerical_setup_seconds"] + step["solve_seconds"] +
+            step["solution_retrieval_seconds"])
+        assert step["independent_acceptance_seconds"] >= 0.
+        if solver_device == "cpu" or not step["transient"]:
+            assert step["independent_acceptance_seconds"] > 0.
+    assert report["model_construction_seconds"] >= report["import_seconds"]
+    assert report["head_output_seconds"] > 0.
     quiet = run_mf6_model(workspace, tmp_path / "quiet", device=solver_device,
                           verbose=False)
     assert quiet["accepted_steps"] == report["accepted_steps"]

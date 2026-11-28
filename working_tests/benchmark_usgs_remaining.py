@@ -135,7 +135,16 @@ def consolidate(*, results, output):
     """
     columns = [
         "model", "status", "layers", "rows", "columns", "total_cells", "active_cells",
-        "native_version", "native_seconds", "darcywarp_import_seconds",
+        "native_version", "native_seconds", "native_parallel_seconds",
+        "paired_end_to_end_speedup", "darcywarp_import_seconds",
+        "native_initialization_cpu_seconds", "native_timestep_preparation_cpu_seconds",
+        "native_solve_preparation_cpu_seconds", "native_nonlinear_iteration_cpu_seconds",
+        "native_matrix_formulation_cpu_seconds", "native_linear_solve_cpu_seconds",
+        "native_solve_finalization_cpu_seconds", "native_output_cpu_seconds",
+        "darcywarp_model_construction_seconds", "darcywarp_head_output_seconds",
+        "darcywarp_operator_assembly_seconds", "darcywarp_numerical_setup_seconds",
+        "darcywarp_numerical_solution_seconds", "darcywarp_solution_retrieval_seconds",
+        "darcywarp_independent_acceptance_seconds", "qualification_seconds",
         "operator_seconds", "reference_setup_seconds", "solver_setup_seconds",
         "solver_seconds", "darcywarp_wall_seconds", "end_to_end_seconds", "peak_gpu_mib",
         "newton_iterations", "krylov_iterations", "head_rmse_m", "head_max_abs_m",
@@ -159,7 +168,13 @@ def consolidate(*, results, output):
                    failure=result.get("failure", ""))
         native = result.get("native", {})
         row.update(native_version=native.get("version", ""),
-                   native_seconds=native.get("seconds", ""))
+                   native_seconds=native.get("seconds", ""),
+                   native_parallel_seconds=result.get("native_parallel_seconds", ""))
+        if result["status"] == "passed" and native.get("seconds") and result.get("darcywarp_wall_seconds"):
+            row["paired_end_to_end_speedup"] = native["seconds"] / result["darcywarp_wall_seconds"]
+        for key, value in native.get("profile", {}).items():
+            row[f"native_{key}"] = value
+        row["qualification_seconds"] = result.get("qualification_seconds", "")
         report = result.get("darcywarp", {})
         if not report:
             report_path = output / result["model"] / "darcywarp_report.json"
@@ -172,6 +187,8 @@ def consolidate(*, results, output):
                        total_cells=int(np.prod(report["shape"])),
                        active_cells=report.get("active_cells", ""))
             row.update(darcywarp_import_seconds=report.get("import_seconds", ""),
+                       darcywarp_model_construction_seconds=report.get("model_construction_seconds", ""),
+                       darcywarp_head_output_seconds=report.get("head_output_seconds", ""),
                        darcywarp_wall_seconds=result.get(
                            "darcywarp_wall_seconds", report.get("run_seconds", "")),
                        end_to_end_seconds=report.get("run_seconds", ""))
@@ -198,7 +215,15 @@ def consolidate(*, results, output):
         failed_step = report.get("failed_step", {})
         if failed_step:
             row.update(newton_iterations=failed_step.get("outer_iterations", ""),
-                       krylov_iterations=failed_step.get("krylov_iterations", ""))
+                       krylov_iterations=failed_step.get("krylov_iterations", ""),
+                       solver_setup_seconds=failed_step.get("solver_setup_seconds", ""),
+                       solver_seconds=failed_step.get("solve_seconds", ""))
+        timed_steps = [*steps, failed_step] if failed_step else steps
+        for field in ("operator_assembly_seconds", "numerical_setup_seconds",
+                      "numerical_solution_seconds", "solution_retrieval_seconds",
+                      "independent_acceptance_seconds"):
+            if timed_steps and all(field in step for step in timed_steps):
+                row[f"darcywarp_{field}"] = sum(step[field] for step in timed_steps)
         solution_path = output / result["model"] / "solution.json"
         if solution_path.is_file():
             solution = json.loads(solution_path.read_text())

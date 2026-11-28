@@ -75,18 +75,57 @@ def finish_audit(*, output, label, report, maps, active, gates):
                            f"see {output / (label + '.json')}")
 
 
-def native_run(*, archive, directory, executable, save_saturation,
-               ims_dvclose=None):
-    """Run native MF6 in a new workspace and retain the listing and timing.
+def native_profile(*, listing):
+    """Read named MF6 6.6.2 profiler scopes in CPU seconds.
+
+    :param listing: Simulation listing from a run with PROFILE_OPTION DETAIL.
+    :return: CPU times for selected scopes. Formulation and linear solve are
+        nested inside the nonlinear iteration time.
+    """
+    scopes = {
+        "Initialize": "initialization_cpu_seconds",
+        "Prepare time step": "timestep_preparation_cpu_seconds",
+        "Prepare solve": "solve_preparation_cpu_seconds",
+        "Solve": "nonlinear_iteration_cpu_seconds",
+        "Formulate": "matrix_formulation_cpu_seconds",
+        "Linear solve": "linear_solve_cpu_seconds",
+        "Finalize solve": "solve_finalization_cpu_seconds",
+        "Write output": "output_cpu_seconds",
+    }
+    text = listing.read_text().partition("Profiler: Call Stack")[2].partition("Profiler: Totals")[0]
+    pattern = r"^\s*\.*\[\s*[\d.]+%\]\s+(.+?):\s+([\d.]+)s\s+\(\d+x\)"
+    times = {}
+    for match in re.finditer(pattern, text, re.MULTILINE):
+        name = re.sub(r" \(\d+\)$", "", match[1].strip())
+        if name in scopes:
+            field = scopes[name]
+            times[field] = times.get(field, 0.) + float(match[2])
+    required = ("solve_preparation_cpu_seconds", "nonlinear_iteration_cpu_seconds")
+    if any(field not in times for field in required):
+        raise ValueError(f"Incomplete MF6 detail profile in {listing}")
+    return times
+
+
+def prepare_native_workspace(*, archive, directory, save_saturation, ims_dvclose, profile):
+    """Copy inputs and set output options before timing the native process.
 
     :param archive: Untouched MF6 input directory.
     :param directory: New native working directory.
-    :param executable: Absolute path to the native executable.
     :param save_saturation: Insert the NPF output-only SAVE_SATURATION option.
     :param ims_dvclose: Optional tighter outer/inner head closure for a separate
         diagnostic reference run; None preserves the archived IMS settings.
+    :param profile: Record the native CPU profiler scopes in the receipt.
     """
     shutil.copytree(archive, directory)
+    if profile:
+        namefile = directory / "mfsim.nam"
+        text = namefile.read_text()
+        text = re.sub(r"(?im)^[ \t]*profile_option[^\n]*\n", "", text)
+        text, count = re.subn(r"(?im)^([ \t]*begin[ \t]+options[ \t]*)$",
+                              r"\1\n  PROFILE_OPTION DETAIL", text)
+        if count == 0:
+            text = "BEGIN OPTIONS\n  PROFILE_OPTION DETAIL\nEND OPTIONS\n\n" + text
+        namefile.write_text(text)
     if save_saturation:
         npf = next(directory.glob("*.npf"))
         text = npf.read_text()
@@ -99,9 +138,23 @@ def native_run(*, archive, directory, executable, save_saturation,
             text = text.replace("BEGIN NONLINEAR", f"BEGIN NONLINEAR\n  OUTER_DVCLOSE {ims_dvclose}", 1)
             text = text.replace("BEGIN LINEAR", f"BEGIN LINEAR\n  INNER_DVCLOSE {ims_dvclose}", 1)
             ims.write_text(text)
+
+
+def run_native_workspace(*, directory, executable, ims_dvclose, profile, cpu_core=None):
+    """Run an already staged MF6 workspace and retain its timing receipt.
+
+    :param directory: Native workspace prepared for this run.
+    :param executable: Absolute path to the MF6 executable.
+    :param ims_dvclose: Head closure override recorded when the input was staged.
+    :param profile: Read the CPU profiler scopes from the listing.
+    :param cpu_core: Optional Linux logical CPU for this independent run.
+    """
+    command = [str(executable)]
+    if cpu_core is not None:
+        command = ["taskset", "-c", str(cpu_core), *command]
     started = perf_counter()
     with (directory / "native.log").open(mode="w") as stream:
-        process = subprocess.run(args=[str(executable)], cwd=directory, stdout=stream,
+        process = subprocess.run(args=command, cwd=directory, stdout=stream,
                                  stderr=subprocess.STDOUT, check=False)
     elapsed = perf_counter() - started
     log = (directory / "native.log").read_text()
@@ -110,8 +163,19 @@ def native_run(*, archive, directory, executable, save_saturation,
     result = dict(seconds=elapsed, version=subprocess.check_output(
         args=[str(executable), "-v"], text=True).strip(),
         ims_dvclose=ims_dvclose)
+    if profile:
+        result["profile"] = native_profile(listing=directory / "mfsim.lst")
     (directory / "native_run.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
+
+
+def native_run(*, archive, directory, executable, save_saturation,
+               ims_dvclose=None, profile=False):
+    """Run native MF6 from a fresh copy of the archived inputs."""
+    prepare_native_workspace(archive=archive, directory=directory, save_saturation=save_saturation,
+                             ims_dvclose=ims_dvclose, profile=profile)
+    return run_native_workspace(directory=directory, executable=executable,
+                                ims_dvclose=ims_dvclose, profile=profile)
 
 
 def independent_inputs(*, gwf):

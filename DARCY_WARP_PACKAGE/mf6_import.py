@@ -876,9 +876,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     previous_ghb = False
     elapsed = 0.0
     import_seconds = perf_counter() - started
+    model_assignment_seconds = 0.
+    output_seconds = 0.
     steps = []
     excluded_boundaries = []
     with partial_path.open("xb") as stream:
+        model_started = perf_counter()
         with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy,
                                device=device, formulation="mf6_6_6_2_npf",
                                implementation="fast", solver="kcycle") as solver:
@@ -894,6 +897,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     float(_data(ims, "backtracking_reduction_factor", 0.1)),
                     float(_data(ims, "outer_dvclose", 0.1)),
                 )
+            model_assignment_seconds += perf_counter() - model_started
             for kper, (transient, lengths) in enumerate(model.periods):
                 progress("Translating stress period", period=f"{kper + 1}/{len(model.periods)}",
                          mode="transient" if transient else "steady", steps=len(lengths))
@@ -938,10 +942,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     solver.update_riv_entries(forcing["riv_entries"])
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
+                assembly_seconds = solver._layered_operator_assembly_seconds if rebuild else 0.
+                model_assignment_seconds += operator_seconds - assembly_seconds
                 progress("Operator ready", seconds=operator_seconds)
                 pertim = 0.0
                 for kstp, dt in enumerate(lengths):
+                    assignment_started = perf_counter()
                     solver.update_initial_head(previous)
+                    model_assignment_seconds += perf_counter() - assignment_started
                     controls = dict(options, unconfined=bool(model.cell_type.any()),
                                     npf_cell_type=model.cell_type, return_info=True)
                     if transient:
@@ -958,6 +966,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                              device_native=controls.get("npf_device_native", False))
                     head, info = solver.solve(**controls)
                     metrics = info.get("device_final_metrics", {})
+                    timing = {}
+                    if "numerical_solution_seconds" in info:
+                        step_assembly = assembly_seconds if kstp == 0 else 0.
+                        timing = dict(operator_assembly_seconds=step_assembly,
+                            numerical_setup_seconds=step_assembly + info["numerical_setup_seconds"],
+                            numerical_solution_seconds=step_assembly + info["numerical_solution_seconds"],
+                            solution_retrieval_seconds=info["solution_retrieval_seconds"],
+                            independent_acceptance_seconds=info["independent_acceptance_seconds"])
                     progress("Step accepted" if info["converged"] else "Step FAILED",
                              reason=info.get("stop_reason"),
                              outer=info.get("outer_iterations"),
@@ -995,7 +1011,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                     info.get("physical_acceptance")),
                                 balanced_nullspace_datum=_serialisable_controls(
                                     info.get("balanced_nullspace_datum", [])),
-                                effective_solver_settings=info.get("effective_solver_settings")),
+                                effective_solver_settings=info.get("effective_solver_settings"),
+                                solver_setup_seconds=info.get("setup_seconds"),
+                                solve_seconds=info.get("seconds"), **timing),
+                            model_construction_seconds=import_seconds + model_assignment_seconds,
                             run_seconds=perf_counter()-started)
                         report_path.write_text(json.dumps(_serialisable_controls(failed),
                             indent=2, allow_nan=False) + "\n")
@@ -1008,7 +1027,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         raise RuntimeError("Solver returned invalid active heads")
                     pertim += float(dt)
                     elapsed += float(dt)
+                    output_started = perf_counter()
                     _write_heads(stream, head, model.active, kstp + 1, kper + 1, pertim, elapsed)
+                    output_seconds += perf_counter() - output_started
                     steps.append(dict(kstp=kstp + 1, kper=kper + 1, dt=float(dt),
                                       totim=elapsed, transient=transient,
                                       converged=True, seconds=info.get("public_total_seconds"),
@@ -1034,11 +1055,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       budget=_numeric_summary(info.get("budget")),
                                       sources=_numeric_summary(info.get("source_budgets")),
                                       drn=_numeric_summary(info.get("drn_budget")),
-                                      riv=_numeric_summary(info.get("riv_budget"))))
+                                      riv=_numeric_summary(info.get("riv_budget")), **timing))
                     previous = head.copy()
+    output_started = perf_counter()
     partial_path.rename(head_path)
+    output_seconds += perf_counter() - output_started
     report = dict(model=model.name, shape=list(model.shape), device=device,
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
+                  model_construction_seconds=import_seconds + model_assignment_seconds,
+                  head_output_seconds=output_seconds,
                   precision_profile=precision,
                   benchmark_profile=profile, resolved_solver_controls=resolved,
                   initial_hydraulic_state=initial_diagnostics,

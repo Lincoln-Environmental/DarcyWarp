@@ -388,8 +388,10 @@ class WarpDarcySolver3D:
             drn_entries=drn_entries,riv_entries=riv_entries)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
+        assembly_started = perf_counter()
         faces,unused=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
             active=case.active,dx=self.dx,dy=self.dy)
+        self._layered_operator_assembly_seconds = perf_counter() - assembly_started
         session=ThreeDOperatorSession(faces=faces,face_dtype=self._np_dtype,active=case.active,bc_mask=case.fixed,bc_values=case.values,
             rhs=case.source,initial_head=case.initial,dx=self.dx,dy=self.dy,dz=self.dz,z_interfaces=case.z_interfaces,
             ghb_conductance=ghb_conductance,ghb_head=ghb_head,ghb_mask=ghb_mask,

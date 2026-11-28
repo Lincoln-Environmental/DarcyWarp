@@ -1391,7 +1391,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     # Rejected trials have separate flux, derivative and storage buffers.
     if not controls.reuse_trial_state:current=workspace.evaluate(trial=False,linearize=True)
     if wp.get_device(ident=model.device).is_cuda:wp.synchronize_device(device=model.device)
-    seconds=perf_counter()-start
+    iteration_finished = perf_counter()
+    seconds = iteration_finished - start
     if progress_callback is not None:
         progress_callback("Final physical acceptance", seconds=seconds,
                           outer=len(history), krylov=total)
@@ -1419,6 +1420,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 head = workspace.head.numpy().reshape(case.active.shape).copy()
                 datum_refined = True
     device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
+    certificate = workspace.final_certificate() if device_native else None
+    independent_performed = not device_native or not certificate['all_free_cells_storage_anchored']
+    if independent_performed and head is None:
+        head = workspace.head.numpy().reshape(case.active.shape).copy()
+    solution_finished = perf_counter()
     ghb_budget = workspace.boundary_budget()
     chd_budget = workspace.chd_budget()
     current = dict(current, **chd_budget, **ghb_budget,
@@ -1427,13 +1433,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                        ghb_budget['drn_inflow'] + ghb_budget['riv_inflow'],
                    boundary_outflow=chd_budget['chd_outflow'] + ghb_budget['ghb_outflow'] +
                        ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'])
-    certificate=workspace.final_certificate() if device_native else None
-    independent_performed=not device_native or not certificate['all_free_cells_storage_anchored']
+    independent_seconds = 0.
     if independent_performed:
-        if head is None:
-            head=workspace.head.numpy().reshape(case.active.shape).copy()
+        independent_started = perf_counter()
         checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
             **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
+        independent_seconds = perf_counter() - independent_started
         accepted=checks['independent_accepted']
     else:
         accepted=bool(device_passed and certificate['derivatives_and_storage_finite']
@@ -1468,6 +1473,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         independent_audit_performed=independent_performed,device_native=device_native,tiled_reductions=tiled,
         full_saturated_safeguard_solves=saturated,timestep_predictor_used=predictor_used,
         device_final_metrics=current,workspace_reused=reused,seconds=seconds,setup_seconds=setup_seconds,controls=asdict(controls),
+        solution_retrieval_seconds=solution_finished-iteration_finished,
+        numerical_solution_seconds=solution_finished-setup_start,
+        independent_acceptance_seconds=independent_seconds,
         linear_budget_units='Krylov iterations shared across Newton and Picard per outer',
         max_krylov_per_outer=krylov_budget,max_outer=max_outer,krylov_restart=restart,
         scaling=('fixed full-saturated principal diagonal until local balance refinement, then physical residual'
