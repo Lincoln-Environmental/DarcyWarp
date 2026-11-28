@@ -153,7 +153,7 @@ def compare_tight(*, archive, output, references, tolerances):
     return None
 
 
-def qualify_case(*, archive, suite, native_root, references, tolerances):
+def qualify_case(*, archive, suite, native_root, references, tolerances, native_audits=None):
     """Read the measured phases and audit the completed numerical endpoints."""
     name = archive.name
     output = suite / "darcywarp_qualification" / name
@@ -179,8 +179,15 @@ def qualify_case(*, archive, suite, native_root, references, tolerances):
     try:
         if not native_receipt.is_file():
             raise RuntimeError(f"No completed native MF6 run for {name}")
-        audit(archive=archive, directory=native, output=output, device="cpu",
-              write_maps=False, **tolerances)
+        cached_audit = native_audits / name / "native_heads.json" if native_audits else None
+        if cached_audit is not None and cached_audit.is_file() and json.loads(cached_audit.read_text())["gates_passed"]:
+            target = output / "native_heads.json"
+            if not target.is_file():
+                target.symlink_to(cached_audit.resolve())
+            result["native_audit"] = str(cached_audit)
+        else:
+            audit(archive=archive, directory=native, output=output, device="cpu",
+                  write_maps=False, **tolerances)
         if not dw["failure"]:
             try:
                 audit(archive=archive, directory=native, output=output, device="cpu",
@@ -269,10 +276,15 @@ if __name__ == "__main__":
         native_root = args.native_reference
         if native_root is None:
             native_root = measured_native if (measured_native / "ensemble.json").is_file() else previous / "native"
+        native_audits = None
+        if (native_root.resolve() == (previous / "native").resolve()
+                and inputs.resolve() == (previous / "inputs").resolve()):
+            native_audits = previous / "darcywarp_qualification"
         os.sched_setaffinity(0, native_cores)
         with ProcessPoolExecutor(max_workers=len(native_cores)) as pool:
             jobs = [pool.submit(qualify_case, archive=archive, suite=args.suite,
-                                native_root=native_root, references=references, tolerances=tolerances)
+                                native_root=native_root, references=references,
+                                tolerances=tolerances, native_audits=native_audits)
                     for archive in archives]
             results = [job.result() for job in jobs]
         rows = consolidate(results=results, output=args.suite / "darcywarp_qualification")
