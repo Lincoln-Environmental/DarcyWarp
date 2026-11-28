@@ -342,6 +342,22 @@ def retained_head_tolerance(*, path, block, keywords, requested):
     return min([requested, *[value for value in original if value > 0.]])
 
 
+def native_step_clocks(*, listing):
+    """Read measured per-step solver preparation and iteration wall times.
+
+    :param listing: Simulation listing from the optional native timing build.
+    """
+    measurements = []
+    with listing.open() as stream:
+        for line in stream:
+            if not line.startswith("TIMESTEP_NUMERICAL_WALL_SECONDS "):
+                continue
+            unused, period, timestep, preparation, iteration = line.split()
+            measurements.append(dict(kper=int(period), kstp=int(timestep),
+                preparation_seconds=float(preparation), iteration_seconds=float(iteration)))
+    return measurements
+
+
 def reference_run(*, archive, output, executable, units_per_metre,
                   outer_m, inner_m, residual_m3_per_unit_time):
     """Run the supplied physical model with tighter closure and all-step output.
@@ -405,6 +421,7 @@ def reference_run(*, archive, output, executable, units_per_metre,
     result.update(outer_dvclose=outer, inner_dvclose=inner, inner_rclose=residual,
                   cpu_core=cpu_core,
                   executable=str(executable), executable_sha256=binary_hash,
+                  timestep_wall_seconds=native_step_clocks(listing=output / "mfsim.lst"),
                   child_process_peak_rss_mib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024)
     receipt.write_text(json.dumps(result, indent=2) + "\n")
     return result
@@ -693,6 +710,9 @@ def qualify_transient(*, archive, target, metres_per_unit, head_gate_m,
     report = json.loads((darcywarp / "darcywarp_report.json").read_text())
     steps = report["steps"]
     iteration_counts = native_iterations(path=native / "reference_outer.csv")
+    native_receipt = json.loads((native / "native_run.json").read_text())
+    native_timings = {(row["kstp"], row["kper"]): row
+                      for row in native_receipt.get("timestep_wall_seconds", [])}
     relative_tolerance = report["resolved_solver_controls"]["npf_final_relative_tolerance"]
     expected_times = np.cumsum([dt for unused, lengths in model.periods for dt in lengths])
     if len(steps) != expected_times.size:
@@ -779,6 +799,7 @@ def qualify_transient(*, archive, target, metres_per_unit, head_gate_m,
                 darcywarp_cumulative_residual_m3=cumulative_darcywarp,
                 native_throughput=native_throughput, darcywarp_throughput=darcywarp_throughput,
                 global_balance_passed=global_passed, native_iterations=iteration_counts[(step["kstp"], step["kper"])],
+                native_numerical_timing=native_timings.get((step["kstp"], step["kper"])),
                 outer_iterations=step["outer_iterations"], krylov_iterations=step["krylov_iterations"],
                 numerical_solution_seconds=step["numerical_solution_seconds"],
                 passed=bool(accuracy["passed"] and flows["passed"] and global_passed
@@ -882,6 +903,9 @@ def report_corpus(*, output, records, selected):
                          "hours": 365.25 * 24., "years": 1.}.get(model["time_units"].lower())
         native_numerical = native["profile"].get("numerical_solution_wall_seconds")
         dw_numerical = darcywarp["numerical_solution_seconds"]
+        timings = [step["native_numerical_timing"] for step in steps
+                   if step["transient"] and step.get("native_numerical_timing") is not None]
+        runtimes = [row["preparation_seconds"] + row["iteration_seconds"] for row in timings]
         row.update(status="passed" if audit["passed"] else "failed", active_cells=model["active_cells"],
             timesteps=len(steps), max_head_error_m=max(step["accuracy"]["head_m"]["max_abs"] for step in steps),
             max_step_head_rmse_m=max(step["accuracy"]["head_m"]["rms"] for step in steps),
@@ -897,6 +921,10 @@ def report_corpus(*, output, records, selected):
             native_setup_seconds=native["profile"].get("numerical_setup_wall_seconds"),
             native_iteration_seconds=native["profile"].get("nonlinear_iteration_wall_seconds"),
             native_output_seconds=native["profile"].get("output_wall_seconds"),
+            native_timestep_mean_seconds=float(np.mean(runtimes)) if runtimes else None,
+            native_timestep_median_seconds=float(np.median(runtimes)) if runtimes else None,
+            native_timestep_percentile_seconds=dict(zip((5, 25, 50, 75, 95),
+                np.percentile(runtimes, (5, 25, 50, 75, 95)).tolist(), strict=True)) if runtimes else None,
             native_outer_iterations=sum(step["native_iterations"]["outer"] for step in steps),
             native_inner_iterations=sum(step["native_iterations"]["inner"] for step in steps),
             native_peak_rss_mib=native.get("child_process_peak_rss_mib"))
@@ -1037,7 +1065,8 @@ if __name__ == "__main__":
                 print(record["case"], phase, result["passed"], result["timestep_count"], flush=True)
                 failed |= not result["passed"]
             else:
-                print(record["case"], phase, result, flush=True)
+                seconds = result["seconds"] if phase == "reference" else result["wall_seconds"]
+                print(record["case"], phase, "elapsed seconds", seconds, flush=True)
     if args.phase == "all":
         rows = report_corpus(output=args.output, records=records, selected=selected)
         print(f"{sum(row['status'] == 'passed' for row in rows)} qualified")

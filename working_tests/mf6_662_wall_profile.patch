@@ -33,10 +33,20 @@
    use KindModule, only: I4B, DP, LGP
    use ConstantsModule, only: DNODATA, DZERO, LENMEMPATH, LINELENGTH
    use STLStackIntModule
-@@ -66,6 +67,13 @@
+@@ -53,6 +54,8 @@
+     procedure :: destroy
+     procedure :: is_initialized
+     procedure :: set_print_option
++    procedure :: timestep_clocks
++    procedure :: write_timestep_clocks
+     ! private
+     procedure, private :: print_section
+     procedure, private :: print_total
+@@ -65,6 +68,33 @@
+   type(ProfilerType), public :: g_prof !< the global timer object (to reduce trivial lines of code)
 
  contains
-
++
 +  function wall_clock() result(seconds)
 +    real(DP) :: seconds
 +    integer(int64) :: tick, rate
@@ -44,10 +54,29 @@
 +    seconds = real(tick, DP) / real(rate, DP)
 +  end function wall_clock
 +
++  function timestep_clocks(this) result(seconds)
++    class(ProfilerType) :: this
++    real(DP), dimension(2) :: seconds
++    seconds = DZERO
++    if (this%pr_option <= 1) return
++    seconds(1) = this%aggregate_walltime("Prepare solve (")
++    seconds(2) = this%aggregate_walltime("Solve (")
++  end function timestep_clocks
++
++  subroutine write_timestep_clocks(this, unit, period, timestep, previous)
++    class(ProfilerType) :: this
++    integer(I4B), intent(in) :: unit, period, timestep
++    real(DP), dimension(2), intent(in) :: previous
++    real(DP), dimension(2) :: elapsed
++    if (this%pr_option <= 1) return
++    elapsed = this%timestep_clocks() - previous
++    write (unit, '(a,1x,i0,1x,i0,2(1x,es23.15e3))') &
++      'TIMESTEP_NUMERICAL_WALL_SECONDS', period, timestep, elapsed
++  end subroutine write_timestep_clocks
+
    !< @brief Initialize the CPU timer object
    !<
-   subroutine initialize(this)
-@@ -149,7 +157,7 @@
+@@ -149,7 +179,7 @@
      real(DP) :: start_time
      type(MeasuredSectionType), pointer :: section
 
@@ -56,7 +85,7 @@
 
      if (section_id == -1) then
        ! add section if not exist
-@@ -175,7 +183,7 @@
+@@ -175,7 +205,7 @@
      real(DP) :: end_time
      type(MeasuredSectionType), pointer :: section
 
@@ -65,7 +94,7 @@
 
      ! nett result (c.f. start(...)) is adding (dt = end_time - start_time)
      section => this%all_sections(section_id)
-@@ -212,6 +220,7 @@
+@@ -212,6 +242,7 @@
      this%max_title_len = this%largest_title_length()
 
      if (this%pr_option > 1) then
@@ -162,3 +191,35 @@
        !
      end if
      !
+--- a/src/mf6core.f90
++++ b/src/mf6core.f90
+@@ -619,16 +619,19 @@
+   !<
+   subroutine Mf6DoTimestep()
+     ! --  modules
+-    use KindModule, only: I4B
++    use KindModule, only: I4B, DP
+     use ListsModule, only: solutiongrouplist
+-    use SimVariablesModule, only: iFailedStepRetry
++    use SimVariablesModule, only: iFailedStepRetry, iout
++    use TdisModule, only: kper, kstp
+     use SolutionGroupModule, only: SolutionGroupType, GetSolutionGroupFromList
+     use IdmLoadModule, only: idm_ad
+     ! -- local variables
+     class(SolutionGroupType), pointer :: sgp => null()
+     integer(I4B) :: isg
+     logical :: finishedTrying
+-
++    real(DP), dimension(2) :: prior_solve_seconds
++
++    prior_solve_seconds = g_prof%timestep_clocks()
+     ! start timer
+     call g_prof%start("Do time step", g_prof%tmr_do_tstp)
+
+@@ -656,5 +659,6 @@
+
+     ! stop timer
+     call g_prof%stop(g_prof%tmr_do_tstp)
++    call g_prof%write_timestep_clocks(iout, kper, kstp, prior_solve_seconds)
+
+   end subroutine Mf6DoTimestep
