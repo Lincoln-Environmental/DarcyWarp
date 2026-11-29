@@ -2187,12 +2187,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             weak_saturated_update = (mode == 2 and search['accepted']
                 and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
                 * current['physical_rms'])
-            stalled_picard_balance = (mode == 0 and search['accepted']
-                and search['mode'] == 'bounded_recovery' and not current['local_balance_valid']
+            stalled_local_balance = (workspace.has_sfr and search['accepted']
+                and current.get('local_balance_valid') is False
                 and current['relative_cell_imbalance'] <= relative_tolerance
+                and (search['mode'] == 'bounded_recovery' or search['alpha'] <= 1. / 64.)
                 and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
                 * current['physical_rms'])
-            weak_safeguard_update = weak_saturated_update or stalled_picard_balance
+            weak_safeguard_update = weak_saturated_update or stalled_local_balance
             early_stream_recovery = (mode == 1 and not stream_recovery_tried
                 and (not search['accepted'] or search['mode'] == 'bounded_recovery'))
             if (workspace.has_sfr and not polishing and last_stream_recovery_outer != outer
@@ -2211,7 +2212,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         and corrected['metrics']['physical_rms'] >= search['metrics']['physical_rms']):
                     corrected['accepted'] = False
                     replacement = ('replaced_by_saturated_direction' if weak_saturated_update
-                                   else 'replaced_by_picard_direction')
+                                   else 'replaced_by_damped_direction')
                     corrected[replacement] = True
                 stream_recovery_records.append(stream_recovery_record(recovery=recovery))
                 sparse_recovery_seconds += recovery['recovery_seconds']
