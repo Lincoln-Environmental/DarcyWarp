@@ -226,6 +226,29 @@ def test_sfr_cudss_first_uses_checked_directions(*, solver_device, monkeypatch, 
         assert not following
 
 
+def test_sfr_routed_correction_cap_preserves_branch_crossings(*, solver_device):
+    """Cap confined, wet, drying and rewetting corrections on the solve device.
+
+    :param solver_device: Warp test device.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_kernels import correction_limits
+
+    def floats(*, values):
+        return wp.array(data=values, dtype=wp.float64, device=solver_device)
+
+    delta = floats(values=[-800., 700., -5., -6., 4., 12., 3.])
+    head = floats(values=[-20., -800., 4., -10., -4., -9., 4.])
+    bottom = floats(values=[0.] * 7)
+    types = wp.array(data=[1, 1, 1, 0, 1, 1, 1], dtype=wp.int32, device=solver_device)
+    maximum = wp.zeros(shape=2, dtype=wp.float64, device=solver_device)
+    wp.launch(kernel=correction_limits, dim=delta.size,
+              inputs=[delta, head, bottom, types, maximum], device=solver_device)
+    np.testing.assert_array_equal(maximum.numpy(), [800., 12.])
+
+
 def test_network_rejects_cycle_and_incomplete_split():
     reaches = [make_reach(), make_reach()]
     with pytest.raises(ValueError, match="cycle"):

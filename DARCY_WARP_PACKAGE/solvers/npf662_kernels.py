@@ -1492,6 +1492,18 @@ def correction_max(delta:wp.array(dtype=wp.float64),maximum:wp.array(dtype=wp.fl
 
 
 @wp.kernel
+def correction_limits(delta: wp.array(dtype=wp.float64), head: wp.array(dtype=wp.float64),
+                      bottom: wp.array(dtype=wp.float64), types: wp.array(dtype=wp.int32),
+                      maximum: wp.array(dtype=wp.float64)):
+    """Measure the raw correction and the maximum outside persistently dry cells."""
+    i = wp.tid()
+    magnitude = wp.abs(delta[i])
+    wp.atomic_max(maximum, 0, magnitude)
+    if types[i] <= 0 or head[i] > bottom[i] or head[i] + delta[i] > bottom[i]:
+        wp.atomic_max(maximum, 1, magnitude)
+
+
+@wp.kernel
 def impossible_linear_rows(rhs:wp.array(dtype=wp.float64),free:wp.array(dtype=wp.int32),
     left:wp.array2d(dtype=wp.int32),right:wp.array2d(dtype=wp.int32),dl:wp.array2d(dtype=wp.float64),
     dr:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),c0:wp.array2d(dtype=wp.float64),

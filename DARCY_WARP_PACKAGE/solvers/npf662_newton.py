@@ -121,6 +121,7 @@ class NPF662Workspace:
             dtype=wp.float64,device=self.device)
         self.certificate=wp.zeros(shape=6,dtype=wp.float64,device=self.device)
         self.maximum=wp.zeros(shape=1,dtype=wp.float64,device=self.device)
+        self.correction_limits = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.transition_head = self.transition_original = self.transition_count = None
         self.mode=wp.ones(shape=1,dtype=wp.int32,device=self.device)
         self.jv_counter=wp.zeros(shape=1,dtype=wp.int64,device=self.device)
@@ -1261,18 +1262,38 @@ def residual_merit(*,candidate,current):
 
 
 def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relative_tolerance=1e-8,
-                     polishing=False):
+                     polishing=False, cap_dry_cells=True):
+    """Check a Newton direction against the coupled nonlinear residual.
+
+    :param workspace: Accepted state and trial buffers with a linear correction.
+    :param current: Physical residual metrics at the accepted iterate.
+    :param controls: Newton search and maximum correction controls.
+    :param physical_tolerance: Absolute physical convergence tolerance.
+    :param relative_tolerance: Relative physical convergence tolerance.
+    :param polishing: Require an already physically acceptable trial to improve.
+    :param cap_dry_cells: Include convertible cells that stay below bottom in
+        the initial global step cap.
+    :return: Proposed step length, acceptance and physical trial diagnostics.
+    """
     if controls.steady_initial_shift > 0. and not workspace.transient:
         wp.launch(kernel=kernels.hold_disconnected_dry_head, dim=workspace.n, device=workspace.device,
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
                           workspace.residual, workspace.operator_tangent, workspace.left, workspace.dl,
                           workspace.dr, workspace.delta])
-    workspace.maximum.zero_()
-    wp.launch(kernel=kernels.correction_max,dim=workspace.n,inputs=[workspace.delta,workspace.maximum],device=workspace.device)
-    maximum=float(workspace.maximum.numpy()[0])
+    if cap_dry_cells:
+        workspace.maximum.zero_()
+        wp.launch(kernel=kernels.correction_max, dim=workspace.n,
+                  inputs=[workspace.delta, workspace.maximum], device=workspace.device)
+        maximum = cap_maximum = float(workspace.maximum.numpy()[0])
+    else:
+        workspace.correction_limits.zero_()
+        wp.launch(kernel=kernels.correction_limits, dim=workspace.n,
+                  inputs=[workspace.delta, workspace.head, workspace.bottom, workspace.types,
+                          workspace.correction_limits], device=workspace.device)
+        maximum, cap_maximum = map(float, workspace.correction_limits.numpy())
     if maximum==0. or not np.isfinite(maximum):
         return dict(accepted=False,alpha=0.,mode='zero_or_nonfinite_direction',metrics=current,trials=[],raw_max=maximum)
-    first=min(1.,controls.max_head_change_m/max(maximum,np.finfo(float).tiny))
+    first = controls.max_head_change_m / cap_maximum if cap_maximum > controls.max_head_change_m else 1.
     old=residual_merit(candidate=current,current=current)
     continuation = controls.steady_initial_shift > 0.
     best_flow_alpha = None
@@ -1551,8 +1572,12 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     record = assign_sparse_correction(workspace=workspace, matrix=restricted[enabled][:, enabled],
                                       residual=residual[enabled], cells=cells[enabled], host=not use_cuda)
     if record['linear_accepted']:
+        # A large displacement entirely below a convertible cell's bottom
+        # can otherwise throttle the correction throughout a transient grid.
+        # The line search still evaluates every row of the coupled equations.
         search = search_direction(workspace=workspace, current=current, controls=controls,
-            physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+            physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
+            cap_dry_cells=not (workspace.transient and controls.sfr_cudss_first))
         search['accepted'] &= search['metrics']['physical_rms'] < current['physical_rms']
         record['search'] = search
     record.update(metrics, recovery_seconds=perf_counter() - started)

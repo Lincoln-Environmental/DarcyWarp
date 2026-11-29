@@ -89,6 +89,10 @@ pass `solver_options={"sfr_cudss_first": True}` to apply the same change to
 the selected profile. The ordinary directions remain available if the
 coupled line search rejects the sparse correction. Physical acceptance uses
 the same tolerances in both orders. The option defaults to `False`.
+For transient routed corrections, the initial head-change cap includes
+confined cells and convertible cells that are wet or can rewet. Large
+displacements that stay below a convertible cell's bottom remain subject
+to the full coupled line search.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 

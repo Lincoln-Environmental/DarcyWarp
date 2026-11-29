@@ -1,0 +1,187 @@
+{
+  "status": "stopped_by_request",
+  "accepted_checkpoint": {
+    "accepted_timesteps": 97,
+    "expected_timesteps": 661,
+    "status": "partial",
+    "last_accepted": {
+      "kper": 97,
+      "kstp": 1,
+      "dt": 30.0,
+      "totim": 2923.0
+    },
+    "numerical_solve_seconds": 2031.4235053199227,
+    "krylov_iterations": 0,
+    "stock_head_errors_ft": {
+      "steps": 97,
+      "reference_steps": 661,
+      "count": 24249612,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 17387241,
+        "both_dry": 6862370,
+        "native_wet_darcywarp_dry": 1,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 50905891,
+        "vertical_pass_through": 6797081,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 6862370,
+        "darcywarp_finite_dry": 6862371
+      },
+      "maximum": 0.1886246167432546,
+      "rms": 0.0000972216134703118,
+      "both_wet_heads": {
+        "maximum": 0.008968255079707887,
+        "rms": 0.00006166711532142123,
+        "count": 17387241
+      },
+      "saturated_thickness": {
+        "count": 24249612,
+        "maximum": 0.0011192515545442826,
+        "rms": 0.00003442835012778726,
+        "native_data_sat_steps": 0
+      }
+    },
+    "tighter_native_head_errors_ft": {
+      "steps": 10,
+      "reference_steps": 10,
+      "count": 2499960,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 1788521,
+        "both_dry": 711439,
+        "native_wet_darcywarp_dry": 0,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 5248030,
+        "vertical_pass_through": 700730,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 711439,
+        "darcywarp_finite_dry": 711439
+      },
+      "maximum": 0.00019435187368799234,
+      "rms": 6.850726965663461E-7,
+      "both_wet_heads": {
+        "maximum": 0.000055853138292150106,
+        "rms": 6.324654847454002E-7,
+        "count": 1788521
+      },
+      "saturated_thickness": {
+        "count": 2499960,
+        "maximum": 0.000009544557990692719,
+        "rms": 3.1216756773438083E-7,
+        "native_data_sat_steps": 0
+      }
+    },
+    "max_gw_relative_cell_imbalance": 4.010783752835306E-10,
+    "max_sfr_network_residual_ft3_per_day": 1.7206344971043563E-7,
+    "snapshot": {
+      "directory": "benchmark_artifacts/middle_humboldt_cudss_checkpoints/period_097",
+      "version": 1,
+      "sha256": {
+        "darcywarp_checkpoint.npz": "f1a91d9b0a9b25afc784a937f8f35dffb424e8b7020a4bb00e63b840f80232bc",
+        "darcywarp_steps.jsonl": "06e140c0c35600e05a278a2a8bd5c1d1ec3e947476821779bf532591941de8b1",
+        "darcywarp.hds.partial": "214a7b7d548c14f3b1a054dd41536854c9c94af3d59c5ce3866dbb10cebf5732"
+      }
+    }
+  },
+  "baseline_diagnostic": {
+    "period": 5,
+    "converged": true,
+    "seconds": 60.20840907795355,
+    "outer_iterations": 37,
+    "krylov_iterations": 0,
+    "acceptance_head_rms_ft": 1.1741166295887418E-12,
+    "relative_cell_imbalance": 4.154910275993608E-11,
+    "stock_native_heads": {
+      "comparisons": 249996,
+      "maximum_mm": 1.179750987310399,
+      "rms_mm": 0.021598430733613862
+    }
+  },
+  "cap_applies_to": "confined, wet and potentially rewetting cells",
+  "coupled_physical_acceptance_thresholds_changed": false,
+  "dry_cell_cap_replays": [
+    {
+      "period": 5,
+      "converged": true,
+      "seconds": 16.09351382701425,
+      "outer_iterations": 9,
+      "krylov_iterations": 0,
+      "acceptance_head_rms_ft": 1.9183943933953708E-7,
+      "relative_cell_imbalance": 5.395645049661189E-11,
+      "stock_native_heads": {
+        "comparisons": 249996,
+        "maximum_mm": 1.179750987310399,
+        "rms_mm": 0.021598212460467163
+      },
+      "previous_darcywarp_heads": {
+        "comparisons": 249996,
+        "maximum_mm": 0.029021836203901332,
+        "rms_mm": 0.00006824996256122629
+      }
+    },
+    {
+      "period": 47,
+      "converged": true,
+      "seconds": 17.902530690014828,
+      "outer_iterations": 10,
+      "krylov_iterations": 0,
+      "acceptance_head_rms_ft": 2.777201635146456E-13,
+      "relative_cell_imbalance": 3.535738019510491E-11,
+      "stock_native_heads": {
+        "comparisons": 249996,
+        "maximum_mm": 1.52154430105511,
+        "rms_mm": 0.01967920359838455
+      }
+    },
+    {
+      "period": 98,
+      "converged": true,
+      "seconds": 14.395921042014379,
+      "outer_iterations": 8,
+      "krylov_iterations": 0,
+      "acceptance_head_rms_ft": 7.1609055980592E-11,
+      "relative_cell_imbalance": 4.8706798523584E-11,
+      "stock_native_heads": {
+        "comparisons": 249996,
+        "maximum_mm": 0.381754133557115,
+        "rms_mm": 0.018694595442992887
+      }
+    }
+  ],
+  "stopped_run_profile": {
+    "darcywarp_outer_iterations": 1196,
+    "native_ims_outer_iterations": 770,
+    "darcywarp_solve_seconds": 2031.4235053199227,
+    "routed_recovery_seconds": 2028.4228132907301,
+    "routed_jacobian_seconds": 701.9475392868626,
+    "cudss_plan_factor_seconds": 1079.703315903782
+  },
+  "limiting_observation": {
+    "period": 5,
+    "cell_one_based": [
+      5,
+      71,
+      79
+    ],
+    "initial_head_ft": 6933.474269266548,
+    "bottom_ft": 7543.0,
+    "uncapped_correction_ft": -739.2725042298346,
+    "global_cap_model_units": 50.0
+  },
+  "focused_regressions": {
+    "cuda_passed": 11,
+    "cpu_passed": 3,
+    "cpu_cuda_only_skips": 4
+  }
+}
