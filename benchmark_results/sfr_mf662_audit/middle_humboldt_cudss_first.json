@@ -27,7 +27,10 @@
     "checkpoint": "darcywarp_checkpoint.npz",
     "head_history": "darcywarp.hds.partial",
     "accepted_step_journal": "darcywarp_steps.jsonl",
-    "solver_options": {"max_cycles": 128, "sfr_cudss_first": true},
+    "solver_options": {
+      "max_cycles": 128,
+      "sfr_cudss_first": true
+    },
     "first_accepted_steps": [
       {
         "period": 1,
@@ -36,9 +39,9 @@
         "outer_iterations": 7,
         "krylov_iterations": 0,
         "routed_cudss_factorizations": 7,
-        "groundwater_head_residual_rms_ft": 7.40117863774085e-12,
-        "groundwater_relative_cell_imbalance": 6.076174236480709e-11,
-        "stream_network_residual_ft3_per_day": -2.7386904299930848e-8
+        "groundwater_head_residual_rms_ft": 7.40117863774085E-12,
+        "groundwater_relative_cell_imbalance": 6.076174236480709E-11,
+        "stream_network_residual_ft3_per_day": -2.7386904299930848E-8
       },
       {
         "period": 2,
@@ -47,15 +50,21 @@
         "outer_iterations": 26,
         "krylov_iterations": 0,
         "routed_cudss_factorizations": 26,
-        "groundwater_head_residual_rms_ft": 7.289358824064443e-12,
-        "groundwater_relative_cell_imbalance": 4.0154704215955086e-11,
-        "stream_network_residual_ft3_per_day": 1.150052497678189e-9
+        "groundwater_head_residual_rms_ft": 7.289358824064443E-12,
+        "groundwater_relative_cell_imbalance": 4.0154704215955086E-11,
+        "stream_network_residual_ft3_per_day": 1.150052497678189E-9
       }
     ]
   },
   "focused_tests": {
-    "cpu": {"passed": 2, "cuda_only_skipped": 4},
-    "cuda": {"passed": 6, "skipped": 0}
+    "cpu": {
+      "passed": 2,
+      "cuda_only_skipped": 4
+    },
+    "cuda": {
+      "passed": 6,
+      "skipped": 0
+    }
   },
   "trial_comparisons": [
     {
@@ -68,8 +77,8 @@
         "krylov_iterations": 0,
         "routed_cudss_factorizations": 12,
         "accepted": true,
-        "head_residual_rms_ft": 2.6488626252973913e-13,
-        "relative_cell_imbalance": 3.2898334921704026e-11
+        "head_residual_rms_ft": 2.6488626252973913E-13,
+        "relative_cell_imbalance": 3.2898334921704026E-11
       },
       "live_krylov_first": {
         "solve_seconds": 93.44570168899372,
@@ -77,8 +86,8 @@
         "krylov_iterations": 16626,
         "routed_cudss_factorizations": 1,
         "accepted": true,
-        "head_residual_rms_ft": 1.0230191794401651e-10,
-        "relative_cell_imbalance": 3.951931440633909e-11
+        "head_residual_rms_ft": 1.0230191794401651E-10,
+        "relative_cell_imbalance": 3.951931440633909E-11
       },
       "head_difference_between_directions": {
         "cells": 249996,
@@ -106,8 +115,8 @@
         "krylov_iterations": 0,
         "routed_cudss_factorizations": 15,
         "accepted": true,
-        "head_residual_rms_ft": 2.4596751771287634e-12,
-        "relative_cell_imbalance": 3.565374092437827e-11
+        "head_residual_rms_ft": 2.4596751771287634E-12,
+        "relative_cell_imbalance": 3.565374092437827E-11
       },
       "live_krylov_first": {
         "solve_seconds": 115.00883160199737,
@@ -115,8 +124,8 @@
         "krylov_iterations": 16128,
         "routed_cudss_factorizations": 1,
         "accepted": true,
-        "head_residual_rms_ft": 6.051327053297376e-11,
-        "relative_cell_imbalance": 3.905348748309573e-11
+        "head_residual_rms_ft": 6.051327053297376E-11,
+        "relative_cell_imbalance": 3.905348748309573E-11
       },
       "head_difference_between_directions": {
         "cells": 249996,
@@ -134,5 +143,110 @@
         "rms_mm": 0.019679736976141737
       }
     }
-  ]
+  ],
+  "native_reference_run": {
+    "mf6_version": "6.6.2",
+    "accepted_timesteps": 661,
+    "elapsed_seconds": 2100.093,
+    "normal_termination": true,
+    "listing": "/tmp/dw-e9-humboldt-modern-diagnostic/model/tr_mf6_sim/mfsim.lst"
+  },
+  "checkpoint_qualification": {
+    "accepted_timesteps": 28,
+    "expected_timesteps": 661,
+    "status": "partial",
+    "last_accepted": {
+      "kper": 28,
+      "kstp": 1,
+      "dt": 31.0,
+      "totim": 823.0
+    },
+    "numerical_solve_seconds": 921.5537162017426,
+    "krylov_iterations": 0,
+    "stock_head_errors_ft": {
+      "steps": 28,
+      "reference_steps": 661,
+      "count": 6999888,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 5012065,
+        "both_dry": 1987823,
+        "native_wet_darcywarp_dry": 0,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 14694484,
+        "vertical_pass_through": 1962044,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 1987823,
+        "darcywarp_finite_dry": 1987823
+      },
+      "maximum": 0.06154049662563921,
+      "rms": 0.00008582842232802636,
+      "both_wet_heads": {
+        "maximum": 0.0077287990225158865,
+        "rms": 0.00006585853837344842,
+        "count": 5012065
+      },
+      "saturated_thickness": {
+        "count": 6999888,
+        "maximum": 0.0011192515545442826,
+        "rms": 0.00003548552467340365,
+        "native_data_sat_steps": 0
+      }
+    },
+    "tighter_native_head_errors_ft": {
+      "steps": 10,
+      "reference_steps": 10,
+      "count": 2499960,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 1788521,
+        "both_dry": 711439,
+        "native_wet_darcywarp_dry": 0,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 5248030,
+        "vertical_pass_through": 700730,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 711439,
+        "darcywarp_finite_dry": 711439
+      },
+      "maximum": 0.00019435187368799234,
+      "rms": 6.850726965663461E-7,
+      "both_wet_heads": {
+        "maximum": 0.000055853138292150106,
+        "rms": 6.324654847454002E-7,
+        "count": 1788521
+      },
+      "saturated_thickness": {
+        "count": 2499960,
+        "maximum": 0.000009544557990692719,
+        "rms": 3.1216756773438083E-7,
+        "native_data_sat_steps": 0
+      }
+    },
+    "max_gw_relative_cell_imbalance": 4.010783752835306E-10,
+    "max_sfr_network_residual_ft3_per_day": 1.5326845215213325E-7,
+    "snapshot": {
+      "directory": "benchmark_artifacts/middle_humboldt_cudss_checkpoints/period_028",
+      "version": 1,
+      "sha256": {
+        "darcywarp_checkpoint.npz": "42fc962dd4f46dcc5dcaca79519dc6a9d0f9895e8764f17db5f997f0e6830d13",
+        "darcywarp_steps.jsonl": "4aff2a48e961eba8c3b2017686de9130ef6e1c26a8f8caa2f25b538b8ad98985",
+        "darcywarp.hds.partial": "2a36ade748878e73cdb7d2141b0026f77e87d0df5b024e1ea488521b7028118d"
+      }
+    },
+    "regional_targets_mm": {
+      "maximum": 5.0,
+      "rms": 0.1
+    }
+  }
 }
