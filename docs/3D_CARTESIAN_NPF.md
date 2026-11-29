@@ -93,6 +93,10 @@ For transient routed corrections, the initial head-change cap includes
 confined cells and convertible cells that are wet or can rewet. Large
 displacements that stay below a convertible cell's bottom remain subject
 to the full coupled line search.
+At a saturation or storage transition, the routed search can reuse an
+already evaluated descent in the flow residual when the combined head and
+flow merit accepts only a nearly stationary step. Final head and flow
+acceptance still uses both established tests.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 

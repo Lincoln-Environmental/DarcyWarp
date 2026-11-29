@@ -593,6 +593,38 @@ def test_transient_line_search_recovers_with_physical_flow_descent(solver_device
     assert search["metrics"]["physical_rms"] == .25
 
 
+def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_device):
+    """Keep the tested flow descent when the joint merit barely improves.
+
+    :param solver_device: Warp test device.
+    :return: None.
+    """
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls, search_direction
+
+    def candidate(*, alpha):
+        flow, head = (.25, 2.) if alpha == 1. else (.999, .999)
+        return dict(finite=True, physical_rms=flow, acceptance_head_residual_rms=head,
+                    relative_cell_imbalance=.1, gross_throughput=1.)
+
+    current = dict(finite=True, physical_rms=1., acceptance_head_residual_rms=1.)
+    workspace = SimpleNamespace(device=solver_device, n=1, transient=True, candidate=candidate,
+        maximum=wp.zeros(shape=1, dtype=wp.float64, device=solver_device),
+        correction_limits=wp.zeros(shape=2, dtype=wp.float64, device=solver_device),
+        delta=wp.ones(shape=1, dtype=wp.float64, device=solver_device),
+        head=wp.ones(shape=1, dtype=wp.float64, device=solver_device),
+        bottom=wp.zeros(shape=1, dtype=wp.float64, device=solver_device),
+        types=wp.ones(shape=1, dtype=wp.int32, device=solver_device))
+    controls = NPF662NewtonControls(line_search_steps=3)
+    ordinary = search_direction(workspace=workspace, current=current, controls=controls)
+    routed = search_direction(workspace=workspace, current=current, controls=controls, routed_transient=True)
+    assert ordinary['accepted'] and ordinary['alpha'] == .5
+    assert routed['accepted'] and routed['alpha'] == 1.
+    assert routed['mode'] == 'transient_physical_descent'
+    assert routed['metrics']['physical_rms'] == .25
+
+
 def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, monkeypatch):
     """Retry the same confined equation when scaled linear directions stall."""
     from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D

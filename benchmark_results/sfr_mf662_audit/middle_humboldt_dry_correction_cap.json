@@ -183,5 +183,59 @@
     "cuda_passed": 11,
     "cpu_passed": 3,
     "cpu_cuda_only_skips": 4
+  },
+  "threaded_cudss_flow_descent": [
+    {
+      "period": 5,
+      "seconds": 7.345623624976724,
+      "outer_iterations": 6,
+      "krylov_iterations": 0,
+      "converged": true,
+      "acceptance_head_rms_ft": 1.9183947574962504E-7,
+      "relative_cell_imbalance": 5.391273721215721E-11
+    },
+    {
+      "period": 47,
+      "seconds": 13.012332492973655,
+      "outer_iterations": 10,
+      "krylov_iterations": 0,
+      "converged": true,
+      "acceptance_head_rms_ft": 2.77720163696838E-13,
+      "relative_cell_imbalance": 3.5357380223995916E-11
+    },
+    {
+      "period": 98,
+      "seconds": 6.507018659962341,
+      "outer_iterations": 5,
+      "krylov_iterations": 0,
+      "converged": true,
+      "acceptance_head_rms_ft": 7.160905569554573E-11,
+      "relative_cell_imbalance": 4.870601506793028E-11
+    }
+  ],
+  "dry_head_storage_discrepancy": {
+    "period": 54,
+    "cell_one_based": [
+      5,
+      391,
+      184
+    ],
+    "absolute_head_difference_ft": 0.1886246167432546,
+    "previous_step": {
+      "period": 53,
+      "native_head_ft": 6132.074882161734,
+      "darcywarp_head_ft": 6132.0748399781805,
+      "native_saturated": true,
+      "darcywarp_saturated": true,
+      "difference_mm": -0.01285754722484853
+    },
+    "native_storage_rate_ft3_per_day": -982.9987104307731,
+    "darcywarp_storage_rate_ft3_per_day": -982.4404809252237,
+    "vertical_conductance_ft2_per_day": 2.9653595631607517
+  },
+  "flow_descent_regressions": {
+    "cuda_passed": 176,
+    "cpu_passed": 165,
+    "cpu_skipped": 11
   }
 }

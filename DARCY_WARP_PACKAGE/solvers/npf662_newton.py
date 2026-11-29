@@ -1262,7 +1262,7 @@ def residual_merit(*,candidate,current):
 
 
 def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relative_tolerance=1e-8,
-                     polishing=False, cap_dry_cells=True):
+                     polishing=False, routed_transient=False):
     """Check a Newton direction against the coupled nonlinear residual.
 
     :param workspace: Accepted state and trial buffers with a linear correction.
@@ -1271,8 +1271,8 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     :param physical_tolerance: Absolute physical convergence tolerance.
     :param relative_tolerance: Relative physical convergence tolerance.
     :param polishing: Require an already physically acceptable trial to improve.
-    :param cap_dry_cells: Include convertible cells that stay below bottom in
-        the initial global step cap.
+    :param routed_transient: Use the transient routed sparse search safeguards
+        for dry corrections and crossing between storage or saturation branches.
     :return: Proposed step length, acceptance and physical trial diagnostics.
     """
     if controls.steady_initial_shift > 0. and not workspace.transient:
@@ -1280,7 +1280,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
                           workspace.residual, workspace.operator_tangent, workspace.left, workspace.dl,
                           workspace.dr, workspace.delta])
-    if cap_dry_cells:
+    if not routed_transient:
         workspace.maximum.zero_()
         wp.launch(kernel=kernels.correction_max, dim=workspace.n,
                   inputs=[workspace.delta, workspace.maximum], device=workspace.device)
@@ -1322,6 +1322,19 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         else:
             accepted = physically_accepted or descends
         if accepted:
+            # Across a saturation transition, a change in the hydraulic
+            # diagonal can increase the head metric even as flow closes.
+            # Prefer a stronger, already tested flow descent over a nearly
+            # stationary dual-merit step. Endpoint acceptance is unchanged.
+            minimum_progress = 1. - controls.linear_minimum_reduction
+            if (routed_transient and not physically_accepted and best_flow_alpha is not None
+                    and value >= minimum_progress * threshold
+                    and best_flow_rms < minimum_progress * trial['physical_rms']):
+                better = workspace.candidate(alpha=best_flow_alpha)
+                if better['finite'] and better['physical_rms'] < current['physical_rms']:
+                    return dict(accepted=True, alpha=best_flow_alpha, mode='transient_physical_descent',
+                                metrics=better, trials=rows, raw_max=maximum)
+                trial = workspace.candidate(alpha=alpha)
             mode = 'physical_descent' if continuation else 'dual_descent'
             if trial_corrected:
                 mode = 'physical_descent_after_transition_correction'
@@ -1577,7 +1590,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
         # The line search still evaluates every row of the coupled equations.
         search = search_direction(workspace=workspace, current=current, controls=controls,
             physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
-            cap_dry_cells=not (workspace.transient and controls.sfr_cudss_first))
+            routed_transient=workspace.transient and controls.sfr_cudss_first)
         search['accepted'] &= search['metrics']['physical_rms'] < current['physical_rms']
         record['search'] = search
     record.update(metrics, recovery_seconds=perf_counter() - started)
