@@ -9,6 +9,9 @@ import numpy as np
 from DARCY_WARP_PACKAGE.physics.sfr2_wave_routing import (
     SFR2WaveState, initialize_wave_columns, route_wave_columns,
 )
+from DARCY_WARP_PACKAGE.physics.sfr2_eight_point import (
+    EightPointSoil, eight_point_compartments, route_eight_point_compartments,
+)
 
 
 def test_native_sfr2_column_wave_interactions(*, solver_device, tmp_path):
@@ -51,3 +54,20 @@ def test_sfr2_rising_water_table_releases_stored_water(*, solver_device):
     np.testing.assert_allclose(drained.recharge, wet.storage / 20. + 2. * flux, rtol=0., atol=1e-14)
     np.testing.assert_allclose(drained.residual, [0.], rtol=0., atol=1e-14)
     np.testing.assert_array_equal(connected.storage, [0.])
+
+
+def test_sfr2_tabulated_section_allocates_legacy_infiltration(*, solver_device):
+    """Use the Sfr2weltab cross section and unchanged native compartment routines."""
+    widths = eight_point_compartments(stations=[0., 2., 4., 6., 8., 10., 12., 14.],
+        elevations=[6., 4.5, 3.5, 0., .3, 3.5, 4.5, 6.], compartments=5, device=solver_device)
+    expected = [5.597647666931152, 2.0889296531677246, 4.366624355316162,
+                4.768404006958008, 2.4776268005371094]
+    np.testing.assert_allclose(widths[0], expected, rtol=0., atol=4e-6)
+    initial = initialize_wave_columns(depth=np.ones(5), residual=.1, capacity=200)
+    soil = EightPointSoil(residual=.1, saturated=.3, exponent=3.5, air_entry_head=-.1, trailing=10)
+    trial, budget = route_eight_point_compartments(previous=initial, widths=widths, water_table_depth=1.,
+        stream_depth=.2, bottom_flow=.0006, streamflow=.3, length=200., bed_k=3.5e-7,
+        bed_thickness=.5, soil_k=6e-6, soil=soil, dt=10., device=solver_device)
+    np.testing.assert_allclose(budget.infiltration, [.0006, 0., 0., 0., 0.], rtol=0., atol=1e-15)
+    np.testing.assert_array_equal(budget.recharge, np.zeros(5))
+    np.testing.assert_allclose(trial.storage, [.006, 0., 0., 0., 0.], rtol=0., atol=1e-14)

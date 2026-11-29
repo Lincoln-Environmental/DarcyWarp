@@ -1,0 +1,28 @@
+C SPDX-License-Identifier: AGPL-3.0-or-later
+      MODULE GWFSFRMODULE
+      IMPLICIT NONE
+      INTEGER, PARAMETER :: ISUZN=5,NUZST=1,NSTOTRL=1000
+      REAL :: XSEC(16,1)
+      DOUBLE PRECISION :: WETPER(ISUZN,NUZST)
+      END MODULE
+      PROGRAM PROBE
+      USE GWFSFRMODULE
+      IMPLICIT NONE
+      INTEGER :: WIDTHCHECK, I, NWAVST(ISUZN)
+      DOUBLE PRECISION :: SEEP(ISUZN), THETA(NSTOTRL), WIDTH(ISUZN)
+      XSEC(:,1)=(/0.,2.,4.,6.,8.,10.,12.,14.,
+     +            6.,4.5,3.5,0.,.3,3.5,4.5,6./)
+      CALL CHANNELAREA(1,1)
+      NWAVST=1
+      THETA=.1D0
+      SEEP=0.0D0
+      WIDTH=0.0D0
+      WIDTHCHECK=0
+      CALL CALC_UNSAT_INFIL(.0006D0,SEEP,THETA,.1D0,
+     +                     -.1,.3D0,3.5D0,6.0E-6,3.5E-7,.2D0,
+     +                     .5D0,WETPER(:,1),WIDTH,.3D0,NWAVST,200.,
+     +                     WIDTHCHECK,2)
+      DO I=1,ISUZN
+        WRITE(*,'(3ES25.16)') WETPER(I,1),SEEP(I),WIDTH(I)
+      END DO
+      END PROGRAM PROBE
