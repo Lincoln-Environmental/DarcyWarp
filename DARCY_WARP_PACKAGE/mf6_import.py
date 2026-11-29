@@ -375,7 +375,7 @@ def import_simulation(simulation):
     time_series = {}
     for package in boundaries:
         if package.package_type == 'sfr':
-            _reject_options(package, "crosssections", "diversions", "auxiliary")
+            _reject_options(package, "crosssections", "auxiliary")
         _reject_options(package, "auxdepthname", "mover",
                         "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
@@ -437,6 +437,7 @@ def _sfr_schedule(*, package, shape, nper):
     reaches = [None] * count
     fractions = np.zeros(count)
     links = np.zeros(count, dtype=int)
+    diversion_counts = np.zeros(count, dtype=int)
     try:
         for record in _data(package, 'packagedata'):
             idx = int(record['ifno'])
@@ -446,13 +447,12 @@ def _sfr_schedule(*, package, shape, nper):
             external = (cellid is None or (isinstance(cellid, str) and cellid.lower() == 'none')
                         or (isinstance(cellid, (tuple, list)) and tuple(cellid) == (-1, -1, -1)))
             cell = None if external else _cell(cellid, shape)
-            if record['ndv']:
-                raise ValueError('diversions are unsupported')
             reaches[idx] = Reach(length=record['rlen'], width=record['rwid'], bed_top=record['rtp'],
                 bed_thickness=record['rbth'], bed_k=record['rhk'], slope=record['rgrd'],
                 manning_n=_number(record['man'], 'SFR Manning roughness'), cell=cell)
             fractions[idx] = record['ustrf']
             links[idx] = record['ncon']
+            diversion_counts[idx] = record['ndv']
         if not np.all(np.isfinite(fractions) & (fractions >= 0.0) & (fractions <= 1.0)):
             raise ValueError('invalid USTRF data')
         downstream = set()
@@ -479,13 +479,33 @@ def _sfr_schedule(*, package, shape, nper):
                 collection.add(edge)
         if downstream != upstream or not set(np.flatnonzero(links)) <= numbered:
             raise ValueError('SFR connections must be reciprocal')
-        totals = np.bincount([origin for origin, target in downstream],
+        diversion_edges = {}
+        diversion_ids = {}
+        for record in _data(package, 'diversions', ()):
+            origin, target = int(record['ifno']), int(record['iconr'])
+            edge = (origin, target)
+            number = int(record['idv'])
+            key = (origin, number)
+            if (edge not in downstream or key in diversion_ids or edge in diversion_edges
+                    or not 0 <= number < diversion_counts[origin]):
+                raise ValueError('invalid or duplicate diversion edge or diversion number')
+            diversion_ids[key] = edge
+            diversion_edges[edge] = str(record['cprior']).upper()
+        if len(diversion_ids) != diversion_counts.sum():
+            raise ValueError('DIVERSIONS records differ from NDV')
+        total = np.bincount([origin for origin, target in downstream],
                              weights=[fractions[target] for origin, target in downstream], minlength=count)
-        for origin, target in downstream:
-            if abs(totals[origin] - 1.0) > 1.0e-6 or fractions[target] == 0.0:
-                raise ValueError(f'unsupported or invalid USTRF for downstream reach {target + 1}')
-        network = SFRNetwork(reaches=reaches, connections=[(origin, target, fractions[target] / totals[origin])
-                                                          for origin, target in sorted(downstream)])
+        ordinary = sorted(downstream - diversion_edges.keys())
+        ordinary_total = np.bincount([origin for origin, target in ordinary],
+                                     weights=[fractions[target] for origin, target in ordinary], minlength=count)
+        if any(abs(total[origin] - 1.0) > 1.0e-6 for origin, target in downstream):
+            raise ValueError('USTRF must sum to one over downstream connections')
+        if any(ordinary_total[origin] <= 0.0 for origin, target in ordinary):
+            raise ValueError('ordinary downstream connections require a nonzero USTRF total')
+        network = SFRNetwork(reaches=reaches,
+            connections=[(origin, target, fractions[target] / ordinary_total[origin]) for origin, target in ordinary],
+            diversions=[(origin, target, priority) for (origin, target), priority in diversion_edges.items()])
+        diversion_index = {(origin, target): index for index, (origin, target, priority) in enumerate(network.diversions)}
         conversion = float(_data(package, 'unit_conversion', 1.0))
         length = float(_data(package, 'length_conversion', 1.0))
         time = float(_data(package, 'time_conversion', 1.0))
@@ -513,6 +533,7 @@ def _sfr_schedule(*, package, shape, nper):
                         max_picard=int(_data(package, 'maximum_picard_iterations', 100)),
                         storage_weight=float(_data(package, 'dev_storage_weight', 1.0)) if storage else None,
                         initial_stage=stage)
+        dtype = [('ifno', 'i8'), ('sfrsetting', 'O'), ('sfrsetting_data', 'O'), ('diversion_index', 'i8')]
         records = _data(package, 'perioddata', {})
         inherited = {}
         schedules = []
@@ -527,10 +548,17 @@ def _sfr_schedule(*, package, shape, nper):
                         raise ValueError(f'invalid reach {reach + 1} in period {period + 1}')
                     if keyword == 'STATUS' and str(value).upper() == 'ACTIVE':
                         continue
-                    if keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF'}:
+                    index = -1
+                    if keyword == 'DIVERSION':
+                        key = (reach, int(value))
+                        if key not in diversion_ids:
+                            raise ValueError(f'unknown DIVERSION {key}')
+                        index = diversion_index[diversion_ids[key]]
+                        value = entry['sfrsetting_data_1']
+                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF'}:
                         raise ValueError(f'unsupported period setting {keyword} {value}')
-                    inherited[reach, keyword] = tuple(entry)
-            schedules.append(np.array(list(inherited.values()), dtype=entries.dtype)
+                    inherited[reach, keyword, index] = (reach, keyword, value, index)
+            schedules.append(np.array(list(inherited.values()), dtype=dtype)
                              if inherited and entries is not None else
                              (schedules[-1] if schedules else ()))
     except (TypeError, ValueError, IndexError) as error:
@@ -552,21 +580,24 @@ def _sfr_forcing(*, records, controls, series_values):
     network = controls['network']
     inflow = np.zeros(len(network.reaches))
     lateral = np.zeros_like(inflow)
+    diversion_values = np.zeros(len(network.diversions))
     for record in records:
         index = int(record['ifno'])
         keyword = str(record['sfrsetting']).upper()
         value = _number(record['sfrsetting_data'], f'SFR {keyword}', series_values=series_values)
-        if value < 0.0:
+        if value < 0.0 and keyword != 'RUNOFF':
             raise UnsupportedMF6Model(f'SFR: negative {keyword} is unsupported')
         if keyword == 'INFLOW':
             inflow[index] = value
+        elif keyword == 'DIVERSION':
+            diversion_values[record['diversion_index']] = value
         elif keyword == 'RUNOFF':
             lateral[index] += value
         else:
             reach = network.reaches[index]
             lateral[index] += value * reach.length * reach.width
     try:
-        return SFRPackage(inflow=inflow, lateral=lateral, **controls)
+        return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values, **controls)
     except ValueError as error:
         raise UnsupportedMF6Model(str(error)) from error
 
@@ -1009,7 +1040,7 @@ def _sfr_step_output(*, schedules, results):
     packages = [package for package, unused_rows, unused_controls in schedules
                 if package.package_type == 'sfr']
     return {package.package_name: {name: getattr(result, name).tolist()
-                                  for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet',
+                                  for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet', 'lateral', 'diversion',
                                                'storage', 'storage_volume', 'kinematic_residual')}
             for package, result in zip(packages, results, strict=True)}
 

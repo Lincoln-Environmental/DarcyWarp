@@ -134,7 +134,7 @@ def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
 
     :param reach: Reach geometry.
     :param upstream: Total upstream and external end inflow [L3/T].
-    :param lateral: Nonnegative distributed lateral inflow [L3/T].
+    :param lateral: Distributed input after supply-limited runoff adjustment [L3/T].
     :param head: Fixed groundwater head for this routing evaluation.
     :param connected: Whether groundwater exchange is enabled.
     :param unit_conversion: MF6 Manning conversion factor.
@@ -147,7 +147,7 @@ def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
     if not all(math.isfinite(value) for value in
                (upstream, lateral, head, unit_conversion, depth_tolerance)):
         raise ValueError("Non-finite SFR input")
-    if upstream < 0.0 or lateral < 0.0 or unit_conversion <= 0.0 or depth_tolerance <= 0.0:
+    if upstream < 0.0 or upstream + lateral < 0.0 or unit_conversion <= 0.0 or depth_tolerance <= 0.0:
         raise ValueError("Invalid SFR forcing or numerical control")
     if isinstance(max_iterations, bool) or not isinstance(max_iterations, int) or max_iterations < 1:
         raise ValueError("max_iterations must be a positive integer")
@@ -318,6 +318,8 @@ class NetworkResult:
     storage: np.ndarray
     storage_volume: np.ndarray
     kinematic_residual: np.ndarray
+    diversion: np.ndarray
+    lateral: np.ndarray
 
 
 @dataclass(frozen=True, eq=False)
@@ -352,10 +354,19 @@ class SFRNetwork:
 
     :param reaches: Reach geometries in zero-based reach order.
     :param connections: (source, destination, fraction) directed edges.
-        Fractions leaving a connected reach must sum to one. Terminal
-        reaches have no outgoing edges. MF6 diversions are not supported.
+        Normal fractions leaving a reach must sum to one. Diversions remove
+        their allocated flow before these fractions are applied.
+    :param diversions: (source, destination, MF6 priority) edges.
     """
-    def __init__(self, reaches, connections):
+    def __init__(self, reaches, connections, *, diversions=()):
+        """Validate connectivity and sort reaches in dependency order.
+
+        :param reaches: Reach geometries in zero-based reach order.
+        :param connections: Ordinary edges with a fraction of remaining discharge.
+        :param diversions: Diversion edges with a native priority name.
+        :return: None.
+        :raises ValueError: If the topology contains invalid edges or a cycle.
+        """
         self.reaches = tuple(reaches)
         n = len(self.reaches)
         if n == 0 or any(not isinstance(reach, Reach) for reach in self.reaches):
@@ -363,7 +374,15 @@ class SFRNetwork:
         self.predecessors = [[] for unused in range(n)]
         successors = [[] for unused in range(n)]
         outgoing = np.zeros(n, dtype=np.float64)
-        for source, destination, fraction in connections:
+        ordered_diversions = sorted(diversions)
+        priorities = {'EXCESS': 1, 'FRACTION': 2, 'THRESHOLD': 3, 'UPTO': 4}
+        self.diversions = tuple(ordered_diversions)
+        self.diversion_priorities = np.zeros(len(self.diversions), dtype=np.int32)
+        self.diversion_offsets = np.zeros(n + 1, dtype=np.int32)
+        edges = [(source, destination, fraction, -1) for source, destination, fraction in connections]
+        edges.extend((source, destination, 0., index)
+                     for index, (source, destination, priority) in enumerate(ordered_diversions))
+        for source, destination, fraction, diversion in edges:
             if (not isinstance(source, (int, np.integer))
                     or not isinstance(destination, (int, np.integer))
                     or source < 0 or source >= n or destination < 0 or destination >= n
@@ -371,14 +390,22 @@ class SFRNetwork:
                 raise ValueError("Invalid SFR connection")
             if any(target == destination for target in successors[source]):
                 raise ValueError("Duplicate SFR connection")
-            if not math.isfinite(fraction) or fraction <= 0.0 or fraction > 1.0:
-                raise ValueError("Invalid SFR split fraction")
+            if diversion < 0:
+                if not math.isfinite(fraction) or fraction < 0.0 or fraction > 1.0:
+                    raise ValueError("Invalid SFR split fraction")
+                outgoing[source] += fraction
+            else:
+                priority = str(ordered_diversions[diversion][2]).upper()
+                if priority not in priorities:
+                    raise ValueError(f"Invalid SFR diversion priority {priority}")
+                self.diversion_priorities[diversion] = priorities[priority]
+                self.diversion_offsets[source + 1] += 1
             successors[source].append(destination)
-            self.predecessors[destination].append((source, float(fraction)))
-            outgoing[source] += fraction
-        for source in range(n):
-            if successors[source] and not math.isclose(outgoing[source], 1.0, rel_tol=0.0, abs_tol=1.0e-12):
+            self.predecessors[destination].append((source, float(fraction), diversion))
+        for source in {source for source, destination, fraction, diversion in edges if diversion < 0}:
+            if not math.isclose(outgoing[source], 1.0, rel_tol=0.0, abs_tol=1.0e-12):
                 raise ValueError("Downstream split fractions must sum to one")
+        np.cumsum(self.diversion_offsets, out=self.diversion_offsets)
         self.terminal = np.array([not targets for targets in successors], dtype=bool)
         indegree = np.array([len(parents) for parents in self.predecessors], dtype=np.int64)
         level = [int(index) for index in np.flatnonzero(indegree == 0)]
@@ -442,7 +469,8 @@ class SFRNetwork:
                            max_iterations=max_iterations, device=device)
 
     def _route(self, *, heads, inflow, lateral, active, fixed, unit_conversion, depth_tolerance,
-               max_iterations, device=None, previous=None, timestep=None, storage_weight=1., max_picard=100):
+               max_iterations, device=None, previous=None, timestep=None, storage_weight=1., max_picard=100,
+               diversion_values=None):
         """Route the reach network with optional previous kinematic state.
 
         :param heads: 2D or 3D groundwater head grid.
@@ -458,6 +486,7 @@ class SFRNetwork:
         :param timestep: Timestep length when channel storage is active.
         :param storage_weight: Kinematic-wave temporal weight.
         :param max_picard: Native Picard iteration limit.
+        :param diversion_values: Diversion flow values in network diversion order.
         :return: Per-reach solution and cell-aggregated groundwater RHS.
         :raises ValueError: If forcing, masks or controls are invalid.
         :raises RuntimeError: If a reach fails to converge.
@@ -470,8 +499,8 @@ class SFRNetwork:
         lateral = np.asarray(lateral, dtype=np.float64)
         if (inflow.shape != (n,) or lateral.shape != (n,)
                 or not np.all(np.isfinite(inflow)) or not np.all(np.isfinite(lateral))
-                or np.any(inflow < 0.0) or np.any(lateral < 0.0)):
-            raise ValueError("Expected finite, nonnegative per-reach rates")
+                or np.any(inflow < 0.0)):
+            raise ValueError("Expected finite per-reach rates and nonnegative external inflow")
         if (not math.isfinite(unit_conversion) or unit_conversion <= 0.0
                 or not math.isfinite(depth_tolerance) or depth_tolerance <= 0.0
                 or isinstance(max_iterations, bool) or not isinstance(max_iterations, int)
@@ -489,16 +518,25 @@ class SFRNetwork:
             raise ValueError("Non-finite connected groundwater head")
         storage = np.zeros(n, dtype=np.float64)
         residual = np.zeros_like(storage)
+        if diversion_values is None:
+            diversion_values = np.zeros(len(self.diversions))
+        diversion = np.zeros(len(self.diversions))
+        realised_lateral = np.zeros_like(lateral)
         if device is None:
+            from DARCY_WARP_PACKAGE.physics.sfr_kernels import diversion_flow
+            from warp import float64
+
             depth = np.zeros(n, dtype=np.float64)
             outflow = np.zeros(n, dtype=np.float64)
+            remaining = np.zeros(n, dtype=np.float64)
             exchange = np.zeros(n, dtype=np.float64)
             upstream = inflow.copy()
             for level in self.levels:
                 for i in level:
-                    for parent, fraction in self.predecessors[i]:
-                        upstream[i] += outflow[parent] * fraction
-                    options = dict(reach=self.reaches[i], upstream=upstream[i], lateral=lateral[i],
+                    for parent, fraction, edge in self.predecessors[i]:
+                        upstream[i] += diversion[edge] if edge >= 0 else remaining[parent] * fraction
+                    realised_lateral[i] = max(lateral[i], -upstream[i])
+                    options = dict(reach=self.reaches[i], upstream=upstream[i], lateral=realised_lateral[i],
                                    head=reach_heads[i], connected=bool(connected[i]),
                                    unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
                                    max_iterations=max_iterations)
@@ -509,17 +547,24 @@ class SFRNetwork:
                             old_in=previous.upstream[i], old_out=previous.downstream[i], max_picard=max_picard)
                     depth[i] = result.depth
                     outflow[i] = result.outflow
+                    remaining[i] = result.outflow
+                    for edge in range(self.diversion_offsets[i], self.diversion_offsets[i + 1]):
+                        diversion[edge] = float(diversion_flow(supply=float64(remaining[i]),
+                            target=float64(diversion_values[edge]), priority=int(self.diversion_priorities[edge])))
+                        remaining[i] -= diversion[edge]
                     exchange[i] = result.exchange
                     storage[i] = result.storage
                     residual[i] = result.kinematic_residual
         else:
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import route_steady
-            depth, upstream, outflow, exchange = route_steady(
+            depth, upstream, outflow, exchange, diversion = route_steady(
                 geometry=self.geometry, levels=self.levels,
                 predecessors=self.predecessors, heads=reach_heads,
                 connected=connected, inflow=inflow, lateral=lateral,
                 unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
-                max_iterations=max_iterations, device=device)
+                max_iterations=max_iterations, device=device, diversion_values=diversion_values,
+                diversion_offsets=self.diversion_offsets, diversion_priorities=self.diversion_priorities)
+            realised_lateral = np.maximum(lateral, -upstream)
         if not all(np.all(np.isfinite(array)) for array in (depth, upstream, outflow, exchange)):
             raise RuntimeError("Non-finite SFR solution")
         rhs = np.bincount(cells[connected], weights=-exchange[connected], minlength=heads.size).reshape(heads.shape)
@@ -527,7 +572,7 @@ class SFRNetwork:
         return NetworkResult(depth=depth, stage=self.geometry[:, 2] + depth, upstream=upstream,
             outflow=outflow, exchange=exchange, outlet=outlet, groundwater_rhs=rhs,
             storage=storage, storage_volume=self.geometry[:, 0] * self.geometry[:, 1] * depth,
-            kinematic_residual=residual)
+            kinematic_residual=residual, diversion=diversion, lateral=realised_lateral)
 
 
 @dataclass(frozen=True, eq=False)
@@ -541,6 +586,7 @@ class SFRPackage:
     :param depth_tolerance: Maximum reach depth change [L].
     :param max_iterations: Maximum native iterations per reach.
     :param use_graph: Capture and replay CUDA routing kernel launches.
+    :param diversion_values: Native diversion settings in network diversion order.
     :param storage_weight: Enable channel storage with the specified temporal weight.
     :param initial_stage: Optional initial stage per reach. The default is the bed surface.
     :param max_picard: Native exchange Picard iteration limit.
@@ -555,6 +601,7 @@ class SFRPackage:
     depth_tolerance: float = 1.0e-5
     max_iterations: int = 100
     use_graph: bool = True
+    diversion_values: np.ndarray | None = None
     storage_weight: float | None = None
     initial_stage: np.ndarray | None = None
     max_picard: int = 100
@@ -570,10 +617,18 @@ class SFRPackage:
         n = len(self.network.reaches)
         for name in ("inflow", "lateral"):
             rates = np.array(getattr(self, name), dtype=np.float64, copy=True)
-            if rates.shape != (n,) or not np.all(np.isfinite(rates) & (rates >= 0.0)):
-                raise ValueError(f"SFR {name} requires {n} finite, nonnegative rates")
+            if rates.shape != (n,) or not np.isfinite(rates).all() or (name == 'inflow' and np.any(rates < 0.0)):
+                raise ValueError(f"Invalid SFR {name} rates for {n} reaches")
             rates.setflags(write=False)
             object.__setattr__(self, name, rates)
+        count = len(self.network.diversions)
+        values = np.zeros(count) if self.diversion_values is None else np.array(self.diversion_values, dtype=np.float64, copy=True)
+        if values.shape != (count,) or not np.all(np.isfinite(values) & (values >= 0.0)):
+            raise ValueError(f'SFR requires {count} finite nonnegative diversion settings')
+        if np.any(values[self.network.diversion_priorities == 2] > 1.0):
+            raise ValueError('SFR FRACTION diversion settings must be between zero and one')
+        values.setflags(write=False)
+        object.__setattr__(self, 'diversion_values', values)
         if (not math.isfinite(self.unit_conversion) or self.unit_conversion <= 0.0
                 or not math.isfinite(self.depth_tolerance) or self.depth_tolerance <= 0.0
                 or isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int)
@@ -618,7 +673,8 @@ class SFRPackage:
         return self.network._route(heads=head, inflow=self.inflow, lateral=self.lateral,
             active=active, fixed=fixed, unit_conversion=self.unit_conversion,
             depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations, previous=self.previous,
-            timestep=self.timestep, storage_weight=self.storage_weight, max_picard=self.max_picard)
+            timestep=self.timestep, storage_weight=self.storage_weight, max_picard=self.max_picard,
+            diversion_values=self.diversion_values)
 
 
 def sfr_groundwater_terms(*, packages, head, active, fixed):
@@ -645,7 +701,7 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
         # sfr_fn holds routed upstream flows fixed for its local perturbation.
         perturbation = 1.0e-4
         for i in selected:
-            options = dict(reach=package.network.reaches[i], upstream=result.upstream[i], lateral=package.lateral[i],
+            options = dict(reach=package.network.reaches[i], upstream=result.upstream[i], lateral=result.lateral[i],
                 head=head.ravel()[cells[i]] + perturbation, unit_conversion=package.unit_conversion,
                 depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations)
             if package.timestep is None:

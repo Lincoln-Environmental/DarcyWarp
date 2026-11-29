@@ -251,6 +251,51 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
         assert abs(step['sfr']['net'] + np.sum(result['exchange'])) < 1.e-12
 
 
+def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_device):
+    """Compare sequential diversion priorities and supply-limited negative runoff.
+
+    :param pinned_mf6: Pinned MODFLOW 6 executable.
+    :param tmp_path: Isolated model and results directory.
+    :param solver_device: Warp device for DarcyWarp's solve.
+    :return: None.
+    """
+    import flopy
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    source = tmp_path / 'native'
+    sim = flopy.mf6.MFSimulation(sim_ws=source, exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(sim, nper=3, perioddata=[(1., 1, 1.)] * 3)
+    flopy.mf6.ModflowIms(sim)
+    gwf = flopy.mf6.ModflowGwf(sim, modelname='gwf', save_flows=True)
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=1, ncol=2, top=10., botm=0.)
+    flopy.mf6.ModflowGwfic(gwf, strt=9.)
+    flopy.mf6.ModflowGwfnpf(gwf, k=1.)
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=[((0, 0, 0), 9.)])
+    priorities = ('EXCESS', 'FRACTION', 'THRESHOLD', 'UPTO')
+    data = [(i, (0, 0, 1), 10., 2., 0.001, 9., 0.5, 0., 0.03,
+             5 if i == 0 else 1, float(i in (0, 5)), 4 if i == 0 else 0) for i in range(6)]
+    flopy.mf6.ModflowGwfsfr(gwf, pname='stream', nreaches=6, packagedata=data,
+        connectiondata=[(0, -1, -2, -3, -4, -5), *((i, 0) for i in range(1, 6))],
+        diversions=[(0, i, i + 1, priority) for i, priority in enumerate(priorities)],
+        perioddata={0: [(0, 'INFLOW', 10.), (0, 'DIVERSION', 0, 8.), (0, 'DIVERSION', 1, 0.5),
+                        (0, 'DIVERSION', 2, 5.), (0, 'DIVERSION', 3, 6.), (2, 'RUNOFF', -6.)],
+                    1: [(0, 'INFLOW', 6.), (0, 'DIVERSION', 2, 2.)], 2: [(0, 'INFLOW', 0.)]},
+        budget_filerecord='sfr.cbc', save_flows=True)
+    flopy.mf6.ModflowGwfoc(gwf, head_filerecord='gwf.hds', budget_filerecord='gwf.cbc',
+                          saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    sim.write_simulation(silent=True)
+    success, listing = sim.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(listing)
+    report = run_mf6_model(source, tmp_path / 'darcywarp', device=solver_device, verbose=False)
+    budget = flopy.utils.CellBudgetFile(source / 'sfr.cbc', precision='double')
+    for step, runoff, outlet in zip(report['steps'], budget.get_data(text='RUNOFF'),
+                                    budget.get_data(text='EXT-OUTFLOW'), strict=True):
+        routed = step['sfr_reaches']['stream']
+        np.testing.assert_allclose(routed['diversion'], routed['upstream'][1:5], atol=1.e-12, rtol=0.)
+        np.testing.assert_allclose(routed['lateral'], runoff['q'], atol=1.e-12, rtol=0.)
+        np.testing.assert_allclose(routed['outlet'], -outlet['q'], atol=1.e-12, rtol=0.)
+
+
 def test_warp_kinematic_and_sfr2_primitives(request):
     wp = pytest.importorskip("warp")
     from DARCY_WARP_PACKAGE.physics import sfr_kernels

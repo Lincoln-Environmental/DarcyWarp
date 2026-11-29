@@ -562,10 +562,13 @@ class NPF662Workspace:
                     depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations,
                     device=self.device, use_graph=package.use_graph,
                     storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
-                    max_picard=package.max_picard)
+                    max_picard=package.max_picard, diversion_values=package.diversion_values,
+                    diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities)
             elif previous is not package:
                 router.inflow.assign(package.inflow)
                 router.lateral.assign(package.lateral)
+                if package.diversion_values.size:
+                    router.connections.diversion_values.assign(package.diversion_values)
             router.update_channel(previous=package.previous, timestep=package.timestep)
             routers.append(router)
             current[key] = (package, router)

@@ -158,6 +158,41 @@ class ChannelData:
     max_picard: int
 
 
+@wp.struct
+class ReachConnections:
+    """Sparse ordinary and diversion connections with per-edge discharges."""
+
+    offsets: wp.array(dtype=wp.int32)
+    parents: wp.array(dtype=wp.int32)
+    fractions: wp.array(dtype=wp.float64)
+    diversion_indices: wp.array(dtype=wp.int32)
+    diversion_offsets: wp.array(dtype=wp.int32)
+    diversion_priorities: wp.array(dtype=wp.int32)
+    diversion_values: wp.array(dtype=wp.float64)
+    diversion_rates: wp.array(dtype=wp.float64)
+    remaining: wp.array(dtype=wp.float64)
+
+
+@wp.func
+def diversion_flow(supply: wp.float64, target: wp.float64, priority: int) -> wp.float64:
+    """Evaluate the native SFR diversion priority using remaining reach flow.
+
+    :param supply: Discharge remaining after earlier diversions.
+    :param target: Threshold, fraction or requested volumetric rate.
+    :param priority: EXCESS (1), FRACTION (2), THRESHOLD (3) or UPTO (4).
+    :return: Volumetric rate diverted to the receiving reach.
+    """
+    if priority == 1:
+        return wp.max(supply - target, wp.float64(0.0))
+    if priority == 2:
+        return supply * target
+    if priority == 3:
+        if supply < target:
+            return wp.float64(0.0)
+        return target
+    return wp.min(supply, target)
+
+
 @wp.func
 def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64),
                     connected: bool, upstream: wp.float64, lateral: wp.float64,
@@ -199,9 +234,7 @@ def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.floa
 def _route_reach(
     i: int,
     geometry: wp.array2d(dtype=wp.float64),
-    offsets: wp.array(dtype=wp.int32),
-    parents: wp.array(dtype=wp.int32),
-    fractions: wp.array(dtype=wp.float64),
+    connections: ReachConnections,
     heads: wp.array(dtype=wp.float64),
     cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64),
@@ -220,9 +253,7 @@ def _route_reach(
 
     :param i: Reach to solve.
     :param geometry: Per-reach hydraulic coefficients.
-    :param offsets: Incoming-edge CSR offsets.
-    :param parents: Upstream reach indices.
-    :param fractions: Fraction of parent outflow carried by each edge.
+    :param connections: Incoming CSR edges and diversion allocation state.
     :param heads: Groundwater heads in solver order.
     :param cells: Groundwater cell indices, with -1 disabling exchange.
     :param inflow: External inflow per reach.
@@ -239,26 +270,36 @@ def _route_reach(
     :return: None.
     """
     qu = inflow[i]
-    for j in range(offsets[i], offsets[i + 1]):
-        qu = qu + outflow[parents[j]] * fractions[j]
+    for j in range(connections.offsets[i], connections.offsets[i + 1]):
+        diversion = connections.diversion_indices[j]
+        if diversion >= 0:
+            qu += connections.diversion_rates[diversion]
+        else:
+            qu += connections.remaining[connections.parents[j]] * connections.fractions[j]
     upstream[i] = qu
     cell = cells[i]
     head = geometry[i, 2]
     if cell >= 0:
         head = heads[cell]
-    result = _reach_solution(i, head, geometry, cell >= 0, qu, lateral[i], unit_conversion,
+    actual_lateral = wp.max(lateral[i], -qu)
+    result = _reach_solution(i, head, geometry, cell >= 0, qu, actual_lateral, unit_conversion,
                              depth_tolerance, max_iterations, channel)
     depths[i] = result[0]
     outflow[i] = result[1]
     exchange[i] = result[2]
     errors[i] = int(result[3])
+    remaining = result[1]
+    for j in range(connections.diversion_offsets[i], connections.diversion_offsets[i + 1]):
+        rate = diversion_flow(remaining, connections.diversion_values[j], connections.diversion_priorities[j])
+        connections.diversion_rates[j] = rate
+        remaining -= rate
+    connections.remaining[i] = remaining
 
 
 @wp.kernel
 def _steady_group(
     reaches: wp.array(dtype=wp.int32), serial: int,
-    geometry: wp.array2d(dtype=wp.float64), offsets: wp.array(dtype=wp.int32),
-    parents: wp.array(dtype=wp.int32), fractions: wp.array(dtype=wp.float64),
+    geometry: wp.array2d(dtype=wp.float64), connections: ReachConnections,
     heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64), lateral: wp.array(dtype=wp.float64),
     unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int, channel: ChannelData,
@@ -271,9 +312,7 @@ def _steady_group(
     :param reaches: Ordered reach indices in the group.
     :param serial: Number of successive reaches per lane.
     :param geometry: Per-reach hydraulic coefficients.
-    :param offsets: Incoming-edge CSR offsets.
-    :param parents: Upstream reach indices.
-    :param fractions: Fraction of parent outflow carried by each edge.
+    :param connections: Incoming CSR edges and diversion allocation state.
     :param heads: Groundwater heads in solver order.
     :param cells: Groundwater cell indices, with -1 disabling exchange.
     :param inflow: External inflow per reach.
@@ -291,7 +330,7 @@ def _steady_group(
     """
     start = wp.tid() * serial
     for index in range(start, start + serial):
-        _route_reach(reaches[index], geometry, offsets, parents, fractions, heads, cells, inflow,
+        _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
                      lateral, unit_conversion, depth_tolerance, max_iterations, channel, depths, upstream,
                      outflow, exchange, errors)
 
@@ -348,7 +387,7 @@ def _scatter_exchange(
     if geometry[i, 4] == wp.float64(0.0):
         return
     perturbation = wp.float64(1.0e-4)
-    shifted = _reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], lateral[i],
+    shifted = _reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], wp.max(lateral[i], -upstream[i]),
                               unit_conversion, tolerance, max_iterations, channel)
     if shifted[3] != wp.float64(0.0):
         wp.atomic_max(failed, 0, 1)
@@ -364,7 +403,7 @@ class SFRRouter:
 
     def __init__(self, *, geometry, levels, predecessors, mapping, inflow, lateral,
                  unit_conversion, depth_tolerance, max_iterations, device, use_graph=True,
-                 storage_weight=1., max_picard=100):
+                 storage_weight=1., max_picard=100, diversion_values, diversion_offsets, diversion_priorities):
         """Upload network geometry, CSR and forcing and allocate routing outputs.
 
         :param geometry: Reach geometry in ``Reach`` field order.
@@ -380,6 +419,9 @@ class SFRRouter:
         :param use_graph: Capture repeat routing launches when using CUDA.
         :param storage_weight: Native kinematic temporal weight.
         :param max_picard: Native kinematic exchange iteration cap.
+        :param diversion_values: Requested diversion settings in edge order.
+        :param diversion_offsets: CSR offsets by diverting reach.
+        :param diversion_priorities: Native priority for each diversion.
         :return: None.
         """
         self.device = wp.get_device(ident=device)
@@ -389,7 +431,7 @@ class SFRRouter:
         offsets = np.zeros(self.count + 1, dtype=np.int32)
         np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
         edges = [edge for incoming in predecessors for edge in incoming]
-        parents, fractions = zip(*edges) if edges else ((), ())
+        parents, fractions, diversion_indices = zip(*edges) if edges else ((), (), ())
         self.mapping = wp.array(data=mapping, dtype=wp.int32, device=self.device)
         self.head = wp.zeros(shape=self.count, dtype=wp.float64, device=self.device)
         cells = np.where(np.asarray(mapping) >= 0, np.arange(self.count), -1).astype(np.int32)
@@ -406,10 +448,18 @@ class SFRRouter:
         self.channel.dt = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
         self.channel.weight = storage_weight
         self.channel.max_picard = max_picard
+        self.connections = ReachConnections()
+        self.connections.offsets = wp.array(data=offsets, dtype=wp.int32, device=self.device)
+        self.connections.parents = wp.array(data=np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=self.device)
+        self.connections.fractions = wp.array(data=np.asarray(fractions), dtype=wp.float64, device=self.device)
+        self.connections.diversion_indices = wp.array(data=np.asarray(diversion_indices, dtype=np.int32), dtype=wp.int32, device=self.device)
+        self.connections.diversion_offsets = wp.array(data=diversion_offsets, dtype=wp.int32, device=self.device)
+        self.connections.diversion_priorities = wp.array(data=diversion_priorities, dtype=wp.int32, device=self.device)
+        self.connections.diversion_values = wp.array(data=diversion_values, dtype=wp.float64, device=self.device)
+        self.connections.diversion_rates = wp.empty_like(self.connections.diversion_values)
+        self.connections.remaining = wp.empty_like(self.depth)
         self.inputs = [wp.array(data=geometry, dtype=wp.float64, device=self.device),
-                       wp.array(data=offsets, dtype=wp.int32, device=self.device),
-                       wp.array(data=np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=self.device),
-                       wp.array(data=np.asarray(fractions, dtype=np.float64), dtype=wp.float64, device=self.device),
+                       self.connections,
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
                        self.lateral, unit_conversion, depth_tolerance, max_iterations, self.channel]
         self.groups = []
@@ -493,7 +543,8 @@ def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp
 
 
 def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
-                 lateral, unit_conversion, depth_tolerance, max_iterations, device):
+                 lateral, unit_conversion, depth_tolerance, max_iterations, device,
+                 diversion_values, diversion_offsets, diversion_priorities):
     """Evaluate one standalone reach network on a Warp device.
 
     :param geometry: Reach geometry in ``Reach`` field order.
@@ -507,18 +558,23 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
     :param depth_tolerance: Native maximum depth change.
     :param max_iterations: Native reach iteration limit.
     :param device: Warp CPU or CUDA device.
-    :return: Depth, upstream flow, outflow and outward groundwater exchange.
+    :param diversion_values: Native diversion settings in CSR order.
+    :param diversion_offsets: Offsets by diverting reach.
+    :param diversion_priorities: Native priority for each diversion.
+    :return: Depth, upstream flow, outflow, outward groundwater exchange and diversion flows.
     :raises RuntimeError: If any reach fails to converge.
     """
     router = SFRRouter(geometry=geometry, levels=levels, predecessors=predecessors,
         mapping=np.where(connected, np.arange(len(heads)), -1).astype(np.int32),
         inflow=inflow, lateral=lateral, unit_conversion=unit_conversion,
-        depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False)
+        depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False,
+        diversion_values=diversion_values, diversion_offsets=diversion_offsets, diversion_priorities=diversion_priorities)
     router.evaluate(head=wp.array(data=heads, dtype=wp.float64, device=router.device))
     errors = router.errors.numpy()
     if np.any(errors):
         raise RuntimeError(f"SFR Warp steady solve failed at reaches {np.flatnonzero(errors).tolist()}")
-    return router.depth.numpy(), router.upstream.numpy(), router.outflow.numpy(), router.exchange.numpy()
+    return (router.depth.numpy(), router.upstream.numpy(), router.outflow.numpy(), router.exchange.numpy(),
+            router.connections.diversion_rates.numpy())
 
 
 @wp.func
