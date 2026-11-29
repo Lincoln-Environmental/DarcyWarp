@@ -891,6 +891,18 @@
       "total_krylov": 611,
       "sparse_recoveries": 0,
       "checkpoint_wall_seconds": 0.5206298340344802
+    },
+    "tighter_linear_forcing": {
+      "accepted_steps": 13,
+      "total_solve_seconds": 2.696367825148627,
+      "accepted_step_wall_after_first_seconds": 4.684593197947834,
+      "stock_heads": {
+        "maximum_mm": 11.610733446103405,
+        "rms_mm": 0.019804973898669247,
+        "comparisons": 3249948
+      },
+      "total_krylov": 981,
+      "sparse_recoveries": 0
     }
   },
   "combined_accepted_checkpoint": {
@@ -1035,5 +1047,14 @@
     "elapsed_seconds": 60,
     "timesteps": 661,
     "verified": false
+  },
+  "verified_fast_settings": {
+    "cycle_kind": "v",
+    "pre_sweeps": 2,
+    "post_sweeps": 2,
+    "pass_through_line_factors": true,
+    "sfr_routing_backend": "cpu",
+    "max_cycles": 128,
+    "inner_forcing": 0.005
   }
 }
