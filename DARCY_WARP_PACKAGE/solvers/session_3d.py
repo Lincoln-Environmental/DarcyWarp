@@ -50,10 +50,12 @@ class ThreeDOperatorSession:
         riv_mask=None,
         drn_entries=None,
         riv_entries=None,
+        reducing_wel_entries=None,
     ) -> None:
         self._closed = False
         self.revision = 0
         self.source_revision = 0
+        self.reducing_wel_revision = 0
         self.operator_revision = 0
         self.topology_revision = 0
         self.dx = float(dx)
@@ -86,6 +88,8 @@ class ThreeDOperatorSession:
             shape=self.shape, active=self.active, fixed=self.bc_mask)
         self.riv_entries = validate_boundary_entries(entries=riv_entries, package='RIV',
             shape=self.shape, active=self.active, fixed=self.bc_mask)
+        self.reducing_wel_entries = validate_boundary_entries(entries=reducing_wel_entries,
+            package='WEL', shape=self.shape, active=self.active, fixed=self.bc_mask)
         if self.drn_entries is not None and (self.drn_conductance is not None
                 or self.drn_elevation is not None):
             raise ValueError('Supply DRN through dense fields or sparse entries, not both')
@@ -210,6 +214,29 @@ class ThreeDOperatorSession:
             return occupied
         return (np.zeros(self.active.size, dtype=bool) if self.drn_conductance is None
                 else (self.drn_conductance > 0.).ravel())
+
+    def update_reducing_wel_entries(self, *, entries):
+        """Replace flow-reducing wells for the next solve.
+
+        :param entries: ``(cell, withdrawal, upper, lower)`` records or None.
+        """
+        self._ensure_open()
+        if entries is None and self.reducing_wel_entries is None:
+            return
+        validated = validate_boundary_entries(entries=entries, package='WEL',
+            shape=self.shape, active=self.active, fixed=self.bc_mask)
+        previous = self.reducing_wel_entries
+        same_cells = previous is not None and validated is not None and np.array_equal(
+            previous.flat_cells, validated.flat_cells)
+        if same_cells and all(np.array_equal(getattr(previous, name), getattr(validated, name))
+                for name in ('conductance', 'second_level', 'third_level')):
+            return
+        self.reducing_wel_entries = validated
+        self.reducing_wel_revision += 1
+        self.operator_revision += 1
+        self.revision += 1
+        if not same_cells:
+            self.topology_revision += 1
 
     def _riv_occupancy(self):
         """Flat conducting-cell indicator of the current RIV representation."""

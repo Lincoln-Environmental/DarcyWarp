@@ -79,7 +79,7 @@ def package_option_reasons(*, model_file, packages):
     }
     boundary = {"CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6"}
     boundary_options = {"TS6", "TAS6", "AUXMULTNAME", "AUXDEPTHNAME", "MOVER",
-                        "AUTO_FLOW_REDUCE", "FLOW_REDUCTION_LENGTH", "DEV_CUBIC_SCALING"}
+                        "FLOW_REDUCTION_LENGTH", "DEV_CUBIC_SCALING"}
     reasons = []
     for kind, filename, *unused in packages:
         kind = kind.upper()
@@ -360,8 +360,8 @@ def native_step_clocks(*, listing):
 
 
 def reference_run(*, archive, output, executable, units_per_metre,
-                  outer_m, inner_m, residual_m3_per_unit_time):
-    """Run the supplied physical model with tighter closure and all-step output.
+                  outer_m, inner_m, residual_m3_per_unit_time, original_numerics=False):
+    """Run the supplied physical model with all-step output.
 
     :param archive: Original compatible MF6 workspace.
     :param output: Fresh writable reference workspace.
@@ -370,6 +370,7 @@ def reference_run(*, archive, output, executable, units_per_metre,
     :param outer_m: Outer head-change tolerance in metres.
     :param inner_m: Inner head-change tolerance in metres.
     :param residual_m3_per_unit_time: Strict flow residual in m³ per model time unit.
+    :param original_numerics: Preserve the archived solver options and tolerances.
     """
     receipt = output / "native_run.json"
     if receipt.is_file():
@@ -381,7 +382,7 @@ def reference_run(*, archive, output, executable, units_per_metre,
     unused, namefile, packages = models[0]
     simulation_file = output / "mfsim.nam"
     set_mf6_keywords(path=simulation_file, block="OPTIONS", entries={"PROFILE_OPTION": "DETAIL"},
-                     remove=("CONTINUE",))
+                     remove=() if original_numerics else ("CONTINUE",))
     set_mf6_keywords(path=namefile, block="OPTIONS", entries={"SAVE_FLOWS": None})
     for kind, filename, *unused in packages:
         path = namefile.parent / filename
@@ -400,26 +401,28 @@ def reference_run(*, archive, output, executable, units_per_metre,
     if len(ims_files) != 1:
         raise ValueError("Expected one original IMS solution")
     ims = output / shlex.split(s=ims_files[0], comments=True)[1]
-    outer = retained_head_tolerance(path=ims, block="NONLINEAR",
-        keywords={"OUTER_DVCLOSE", "OUTER_HCLOSE"}, requested=outer_m * units_per_metre)
-    inner = retained_head_tolerance(path=ims, block="LINEAR",
-        keywords={"INNER_DVCLOSE", "INNER_HCLOSE"}, requested=inner_m * units_per_metre)
-    residual = residual_m3_per_unit_time * units_per_metre**3
+    outer = inner = residual = None
     set_mf6_keywords(path=ims, block="OPTIONS", entries={
         "CSV_OUTER_OUTPUT": "FILEOUT reference_outer.csv",
         "CSV_INNER_OUTPUT": "FILEOUT reference_inner.csv",
     }, remove=("CSV_OUTPUT",))
-    set_mf6_keywords(path=ims, block="NONLINEAR", entries={"OUTER_DVCLOSE": f"{outer:.17g}"},
-                     remove=("OUTER_HCLOSE",))
-    set_mf6_keywords(path=ims, block="LINEAR", entries={
-        "INNER_DVCLOSE": f"{inner:.17g}", "INNER_RCLOSE": f"{residual:.17g} STRICT",
-    }, remove=("INNER_HCLOSE", "RCLOSE"))
+    if not original_numerics:
+        outer = retained_head_tolerance(path=ims, block="NONLINEAR",
+            keywords={"OUTER_DVCLOSE", "OUTER_HCLOSE"}, requested=outer_m * units_per_metre)
+        inner = retained_head_tolerance(path=ims, block="LINEAR",
+            keywords={"INNER_DVCLOSE", "INNER_HCLOSE"}, requested=inner_m * units_per_metre)
+        residual = residual_m3_per_unit_time * units_per_metre**3
+        set_mf6_keywords(path=ims, block="NONLINEAR", entries={"OUTER_DVCLOSE": f"{outer:.17g}"},
+                         remove=("OUTER_HCLOSE",))
+        set_mf6_keywords(path=ims, block="LINEAR", entries={
+            "INNER_DVCLOSE": f"{inner:.17g}", "INNER_RCLOSE": f"{residual:.17g} STRICT",
+        }, remove=("INNER_HCLOSE", "RCLOSE"))
     cpu_core = min(os.sched_getaffinity(0))
     result = run_native_workspace(directory=output, executable=executable,
                                   ims_dvclose=outer, profile=True, cpu_core=cpu_core)
     with executable.open("rb") as stream:
         binary_hash = file_digest(stream, "sha256").hexdigest()
-    result.update(outer_dvclose=outer, inner_dvclose=inner, inner_rclose=residual,
+    result.update(original_numerics=original_numerics, outer_dvclose=outer, inner_dvclose=inner, inner_rclose=residual,
                   cpu_core=cpu_core,
                   executable=str(executable), executable_sha256=binary_hash,
                   timestep_wall_seconds=native_step_clocks(listing=output / "mfsim.lst"),
@@ -646,6 +649,8 @@ def step_flow_metrics(*, reference, fields, native_terms, native_flux, forcing,
     factor = metres_per_unit**3
     divergence = face_divergence(reference=reference, flux=fields["flux"])
     well, recharge = source_exchange(forcing=forcing, shape=case.active.shape)
+    if fields.get('reducing_wel_outflow') is not None:
+        well -= fields['reducing_wel_outflow']
     storage = fields.get("storage_rate", np.zeros_like(recharge))
     terms = {
         "CHD": np.where(case.fixed != 0, divergence - case.source, 0.),
@@ -1142,7 +1147,8 @@ def run_phase(*, phase, record, args):
         return reference_run(archive=archive, output=target / "mf6",
             executable=args.executable.resolve(), units_per_metre=1. / factor,
             outer_m=args.reference_outer_m, inner_m=args.reference_inner_m,
-            residual_m3_per_unit_time=args.reference_flow_m3)
+            residual_m3_per_unit_time=args.reference_flow_m3,
+            original_numerics=args.original_mf6_numerics)
     if phase == "darcywarp":
         return darcywarp_run(archive=archive, output=target / "darcywarp",
                             device=args.device, precision=args.precision)
@@ -1165,6 +1171,8 @@ if __name__ == "__main__":
     parser.add_argument("--reference-outer-m", type=float, default=1.e-8)
     parser.add_argument("--reference-inner-m", type=float, default=1.e-9)
     parser.add_argument("--reference-flow-m3", type=float, default=1.e-7)
+    parser.add_argument("--original-mf6-numerics", action="store_true",
+                        help="Preserve the archived MF6 numerical settings in the all-step reference.")
     parser.add_argument("--head-gate-m", type=float, default=.005)
     parser.add_argument("--head-rms-gate-m", type=float, default=.0001)
     parser.add_argument("--budget-relative", type=float, default=.001)

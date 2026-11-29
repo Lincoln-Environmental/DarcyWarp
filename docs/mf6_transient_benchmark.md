@@ -18,9 +18,28 @@ The example-release SHA-256 is
 The separate examples source checkout is `4815391c01e2b11c0eff1e57a9bc4bc5453484f1`.
 The release supplies assembled original workspaces. [Official examples release](https://github.com/MODFLOW-ORG/modflow6-examples/releases/tag/current)
 
-The Long Island archive contains 25 layers, 348 rows, 1,309 columns, 3,724,166 active cells and 181 timesteps spanning 5,478.1 days. Its WEL package specifies `AUTO_FLOW_REDUCE 0.1`, which makes extraction dependent on head in the bottom tenth of a convertible cell. DarcyWarp currently lacks that law. The archive SHA-256 is `66bc4192b2284cf8f246cd78a7bcf073844dba9ddd1de22fcad700fba5f2e5f0`. [USGS Long Island model](https://www.usgs.gov/data/modflow-6-model-used-simulate-groundwater-flow-long-island-new-york-regional-aquifer-system)
+The Long Island archive contains 25 layers, 348 rows, 1,309 columns, 3,724,166 active cells and 181 timesteps spanning 5,478.1 days. Its WEL package specifies `AUTO_FLOW_REDUCE 0.1`, which makes extraction dependent on head in the bottom tenth of a convertible cell. The archive SHA-256 is `66bc4192b2284cf8f246cd78a7bcf073844dba9ddd1de22fcad700fba5f2e5f0`. [USGS Long Island model](https://www.usgs.gov/data/modflow-6-model-used-simulate-groundwater-flow-long-island-new-york-regional-aquifer-system)
 
 Evaluating the native well-reduction law at the supplied Long Island IC heads reduces two of the 1,723 withdrawal entries in the first period. It reduces total requested extraction by 246,898 ft³/day at that initial state. [MF6 6.6.2 WEL package](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/GroundWaterFlow/gwf-wel.f90)
+
+For requested withdrawal \(P>0\), bottom elevation \(b\), thickness \(T\)
+and reduction fraction \(f\), let \(s=\mathrm{clip}((h-b)/\Delta,0,1)\)
+with \(\Delta=(b+fT)-b\). The realised outward flow is
+\(Ps^2(3-2s)\). Its derivative is \(6Ps(1-s)/\Delta\) inside the interval
+and zero outside. MF6 uses \(f=0.1\) for an explicit nonpositive fraction
+and caps fractions above one. DarcyWarp evaluates each well from the
+current trial head and adds its tangent to the Newton and preconditioner
+diagonal. It records realised rates from the accepted heads. [MF6 6.6.2 smoothing functions](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Utilities/SmoothingFunctions.f90)
+
+The official `test026_WellReduction` fixture passed all 100 original
+timesteps on the RTX 4070 Ti SUPER with mixed-fast precision and CUDA
+graphs. The worst maximum head error was 17.2 nm and the largest cell WEL
+rate difference was \(1.00\times10^{-7}\) m³/day. Independent cumulative
+signed flow error was \(-3.33\times10^{-6}\) m³. Numerical solution times
+were 0.952 s on CUDA and 0.0127 s on one MF6 CPU core. The fixture has 100
+cells. The CUDA run used 251 outer iterations, 1,162 Krylov iterations,
+one K-cycle hierarchy build and 1,162 K-cycle graph replays.
+[Official well-reduction fixture](https://github.com/MODFLOW-ORG/modflow6-testmodels/tree/master/mf6/test026_WellReduction)
 
 The four Middle Humboldt workspaces use six layers, 428 rows and 329 columns with 249,996 active cells. The capture and uncertainty cases have 155 timesteps, the calibration case has 661 and the forecast case has 761. They require HFB, EVT and SFR, as well as time-series inputs and boundary auxiliary options. The archive SHA-256 is `e41e185857730f24a43a34da52444280cfbe2c65249d28de9537ada54ade20b8`. [USGS Middle Humboldt model](https://doi.org/10.5066/P9UPZJJH)
 

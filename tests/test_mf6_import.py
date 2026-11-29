@@ -66,6 +66,114 @@ def test_timestep_sequence():
         timestep_lengths(1, 0, 1)
 
 
+def test_reducing_well_cubic_and_jacobian(solver_device):
+    """Check the MF6 cubic branches, independent entries and device tangent."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.physics.drn_riv_3d import csr_entry_terms, validate_boundary_entries
+    from DARCY_WARP_PACKAGE.solvers.npf662_kernels import reducing_wel_budget
+
+    shape = (1, 1, 4)
+    records = [((0, 0, index), 16., 4., 0.) for index in range(shape[-1])]
+    records.append(((0, 0, 2), 8., 2., 0.))
+    entries = validate_boundary_entries(entries=records, package='WEL', shape=shape,
+        active=np.ones(shape), fixed=np.zeros(shape))
+    head = np.array([-1., 0., 1., 5.])
+
+    def evaluate(*, heads):
+        return csr_entry_terms(head_flat=heads, entries=entries, package='WEL', shape=shape)
+
+    rates, terms = evaluate(heads=head)
+    np.testing.assert_allclose(rates, [0., 0., 2.5, 4., 16.], atol=1e-14)
+    np.testing.assert_allclose(terms.diagonal.ravel(), [0., 0., 10.5, 0.], atol=1e-14)
+    increment = 1e-5
+    _, upper = evaluate(heads=head + increment)
+    _, lower = evaluate(heads=head - increment)
+    np.testing.assert_allclose((upper.discharge - lower.discharge) / (2. * increment),
+        terms.diagonal, rtol=1e-7, atol=2e-5)
+    realised = wp.empty(shape=len(entries), dtype=wp.float64, device=solver_device)
+    totals = wp.zeros(shape=2, dtype=wp.float64, device=solver_device)
+    wp.launch(kernel=reducing_wel_budget, dim=len(entries), device=solver_device, inputs=[
+        wp.array(data=head, dtype=wp.float64, device=solver_device),
+        wp.array(data=entries.flat_cells.astype(np.int32), dtype=wp.int32, device=solver_device),
+        wp.array(data=np.column_stack((entries.conductance, entries.second_level, entries.third_level)),
+                 dtype=wp.vec3d, device=solver_device), realised, totals])
+    np.testing.assert_allclose(realised.numpy(), rates, atol=1e-14)
+    np.testing.assert_allclose(totals.numpy(), [72., 22.5], atol=1e-14)
+
+
+def test_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_mf6):
+    """Match drawdown and recovery with simultaneous reducing and fixed wells."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
+    from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    shape = (1, 1, 3)
+    cells = [(0, 0, index) for index in range(shape[-1])]
+    types = np.array([[[1, 0, 1]]])
+    archive = tmp_path / 'mf6'
+    sim = flopy.mf6.MFSimulation(sim_name='reducing_wel', sim_ws=str(archive), exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(sim, time_units='DAYS', nper=3,
+        perioddata=[(0.025, 1, 1.), (1., 2, 1.), (2., 2, 1.)])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname='aquifer', newtonoptions='NEWTON', save_flows=True)
+    flopy.mf6.ModflowIms(sim, complexity='COMPLEX', outer_dvclose=1e-12, inner_dvclose=1e-13,
+        rcloserecord=[1e-12, 'STRICT'], linear_acceleration='BICGSTAB')
+    flopy.mf6.ModflowGwfdis(gwf, nlay=shape[0], nrow=shape[1], ncol=shape[2],
+        top=10., botm=0., delr=1., delc=1., length_units='METERS')
+    flopy.mf6.ModflowGwfic(gwf, strt=8.)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=types, k=0.01)
+    flopy.mf6.ModflowGwfsto(gwf, iconvert=types, ss=0.001, sy=0.1, transient={0: True})
+    flopy.mf6.ModflowGwfghb(gwf, stress_period_data=[(cell, 8., 1.) for cell in cells])
+    flopy.mf6.ModflowGwfwel(gwf, pname='WEL_A', auto_flow_reduce=0.5, stress_period_data={
+        0: [(cells[0], -1.), (cells[1], -1.), (cells[2], 0.5)],
+        1: [(cells[0], -10.), (cells[1], -1.), (cells[2], 0.5)],
+        2: [(cells[0], -0.5), (cells[1], -1.), (cells[2], 0.5)]})
+    flopy.mf6.ModflowGwfwel(gwf, pname='WEL_B', auto_flow_reduce=0.75,
+        stress_period_data={0: [(cells[0], -0.2)], 1: [(cells[0], -5.)], 2: []})
+    flopy.mf6.ModflowGwfoc(gwf, head_filerecord='aquifer.hds', budget_filerecord='aquifer.cbc',
+        saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    sim.write_simulation(silent=True)
+    success, output = sim.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(output)
+
+    model = import_simulation(simulation=load_mf6_workspace(directory=archive))
+    forcing = _stress_period(model=model, schedules=_schedules(model=model), kper=1)
+    assert forcing['wel_entries'] == [(cells[1], -1.), (cells[2], 0.5)]
+    assert forcing['reducing_wel_entries'] == [(cells[0], 10., 5., 0.), (cells[0], 5., 7.5, 0.)]
+    report = run_mf6_model(archive, tmp_path / 'dw', device=solver_device,
+        solver_options={'npf_device_native': True}, verbose=False)
+    assert report['accepted_steps'] == 5
+    with flopy.utils.HeadFile(archive / 'aquifer.hds') as native:
+        expected = native.get_alldata()
+    with flopy.utils.HeadFile(tmp_path / 'dw' / 'darcywarp.hds') as darcywarp:
+        heads = darcywarp.get_alldata()
+    np.testing.assert_allclose(heads, expected, atol=5e-6, rtol=0.)
+    assert heads[0, 0, 0, 0] > 7.5
+    assert 0. < heads[2, 0, 0, 0] < 5.
+    assert heads[-1, 0, 0, 0] > 5.
+    previous = model.initial
+    schedules = _schedules(model=model)
+    with (flopy.utils.CellBudgetFile(archive / 'aquifer.cbc', precision='double') as budget,
+          WarpDarcySolver3D(nx=shape[2], ny=shape[1], nz=shape[0], dx=model.dx, dy=model.dy,
+              device='cpu', formulation='mf6_6_6_2_npf') as audit_model):
+        for step, head in zip(report['steps'], heads, strict=True):
+            index = (step['kstp'] - 1, step['kper'] - 1)
+            records = budget.get_data(kstpkper=index, text='WEL')
+            reduced = -sum(np.sum(block['q'][block['node'] == 1]) for block in records)
+            assert step['reducing_wel']['outflow'] == pytest.approx(reduced, abs=1e-5)
+            forcing = _stress_period(model=model, schedules=schedules, kper=index[1])
+            audit_model.build_from_layers(z_interfaces=model.interfaces, kx_field=model.kx,
+                ky_field=model.ky, kz_field=model.kz, active=model.active, initial_head=previous, **forcing)
+            case = case_from_model(model=audit_model, top=0., cell_type=types)
+            independent = NPF662TransientReference(case=case, previous=previous,
+                dt=step['dt'], ss=model.ss, sy=model.sy)
+            checks, fields = independent.evaluate(head=head,
+                relative_tolerance=report['resolved_solver_controls']['npf_final_relative_tolerance'])
+            assert checks['independent_accepted']
+            assert fields['reducing_wel_outflow'][cells[0]] == pytest.approx(reduced, abs=1e-5)
+            previous = head
+
+
 def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):
     """FloPy can load a native-valid trailing MXITER without editing input."""
     workspace = tmp_path / "archive"

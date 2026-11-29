@@ -19,6 +19,7 @@ def case_from_model(*,model,top,cell_type=0):
             drn_conductance=s.drn_conductance,drn_elevation=s.drn_elevation,
             riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
             drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
+            reducing_wel_entries=s.reducing_wel_entries,
             ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
         case._anchored_cell_head_tolerance_m = getattr(model, '_anchored_cell_head_tolerance_m', None)
         return case
@@ -28,6 +29,7 @@ def case_from_model(*,model,top,cell_type=0):
         drn_conductance=s.drn_conductance,drn_elevation=s.drn_elevation,
         riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
         drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
+        reducing_wel_entries=s.reducing_wel_entries,
         ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
 
 
@@ -39,7 +41,8 @@ def independent_reference(*, model, case):
     """
     case.validate()
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
-                      'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries')
+                      'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
+                      'reducing_wel_entries')
     names = tuple(name for name in case.__dataclass_fields__
         if name not in ('source', 'source_gross', 'values', 'initial', *package_values))
     values = tuple(np.asarray(getattr(case, name)) for name in names)
@@ -120,8 +123,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
     if anchored_head_tolerance is not None:
         thresholds['anchored_cell_head_error_m'] = anchored_head_tolerance
-    has_drn_riv = (case.drn_conductance is not None or case.riv_conductance is not None
-        or case.drn_entries is not None or case.riv_entries is not None)
+    has_head_dependent_boundary = (case.drn_conductance is not None or case.riv_conductance is not None
+        or case.drn_entries is not None or case.riv_entries is not None or case.reducing_wel_entries is not None)
+    if case.reducing_wel_entries is not None and np.any(
+            case.cell_types.ravel()[case.reducing_wel_entries.flat_cells] == 0):
+        raise ValueError('Flow-reducing WEL entries require convertible cells; use ordinary WEL for confined pumping')
     if progress_callback is not None:
         progress_callback("Preparing NPF reference/state", device_native=npf_device_native)
     if transient:
@@ -159,7 +165,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             progress_callback("Preparing active-set initial guess")
         case.initial, active_set_seeds = reference.seed_unanchored_boundary_components(head=case.initial)
     if not unconfined and np.any(case.cell_types):raise ValueError('Convertible cell types require unconfined=True')
-    if transient or unconfined or layered or has_drn_riv or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance:
+    if transient or unconfined or layered or has_head_dependent_boundary or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance:
         if model.implementation!='fast' or model.solver!='kcycle':
             raise ValueError('Matched Newton requires implementation=fast and solver=kcycle; legacy backends remain separate')
         if unconfined and not np.any(case.cell_types[case.active!=0]):raise ValueError('unconfined=True requires convertible active cells')
@@ -189,7 +195,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 conductance_floor_m=0.,variablecv=False,perched=False,thickstrt=False,rewet=False,storage=bool(transient),
                 packages=['CHD','WEL_SOURCE']+(['GHB'] if case.ghb_conductance is not None else [])
                 +(['DRN'] if case.drn_conductance is not None or case.drn_entries is not None else [])
-                +(['RIV'] if case.riv_conductance is not None or case.riv_entries is not None else [])+(['STO'] if transient else [])))
+                +(['RIV'] if case.riv_conductance is not None or case.riv_entries is not None else [])
+                +(['WEL'] if case.reducing_wel_entries is not None else [])+(['STO'] if transient else [])))
         if transient:
             info.update(dt=float(dt),storage_formulation='MF6 6.6.2 default SsTerms/SyTerms; Newton saturation smoothing',
                 storage_previous_fixed=True,

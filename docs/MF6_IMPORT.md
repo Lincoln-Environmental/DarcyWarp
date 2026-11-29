@@ -98,6 +98,13 @@ head is written to the accepted output.
   resolved from the original MF6 list or IRCH array. IDOMAIN-excluded and
   prescribed-head RCHA cells receive no recharge; list recharge on excluded
   cells is rejected. Recharge is passed as volumetric RHS forcing.
+- WEL `AUTO_FLOW_REDUCE` uses the MF6 6.6.2 cubic reduction for abstraction
+  in convertible cells. The reduction interval begins at the cell bottom
+  and spans the specified fraction of layer thickness. Injection and
+  confined-cell pumping retain the requested rate. Independent entries keep
+  their original rates and package fractions, including across stress periods.
+  The report records requested and realised reducing-well outflow separately
+  from ordinary signed WEL source budgets.
 - TDIS fixed timesteps (including TSMULT) and steady/transient transitions.
   Inherited periods and explicitly empty list stress periods are distinguished.
 - MF6 row/layer ordering and original model length/time units are retained.

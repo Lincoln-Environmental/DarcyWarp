@@ -96,7 +96,7 @@ def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False):
 
 def serialized_case_fields(*,case):
     names=tuple(name for name in case.__dataclass_fields__
-                if name not in ('drn_entries', 'riv_entries')
+                if name not in ('drn_entries', 'riv_entries', 'reducing_wel_entries')
                 and (name not in ('ghb_conductance', 'ghb_head', 'drn_conductance',
                                   'drn_elevation', 'drn_mask', 'riv_conductance', 'riv_stage',
                                   'riv_bottom', 'riv_mask', 'source_gross')
@@ -110,10 +110,10 @@ def digest_with_boundary_entries(*, digest, case):
     """Mix sparse package entries into a case digest.
 
     :param digest: Running SHA-256 over the serialised dense fields.
-    :param case: Case owning optional ``drn_entries``/``riv_entries``.
+    :param case: Case owning the optional sparse boundary entries.
     :return: The same digest with entry cells, conductances and levels mixed in.
     """
-    for name in ('drn_entries', 'riv_entries'):
+    for name in ('drn_entries', 'riv_entries', 'reducing_wel_entries'):
         entries = getattr(case, name, None)
         if entries is None:
             continue
@@ -153,6 +153,7 @@ class NPF662Case:
     drn_entries: object | None = None
     riv_entries: object | None = None
     source_gross: np.ndarray | None = None
+    reducing_wel_entries: object | None = None
 
     def validate(self):
         shape=self.active.shape
@@ -199,6 +200,8 @@ class NPF662Case:
             raise ValueError('Supply RIV through dense fields or sparse entries, not both')
         self.drn_entries = drn_entries
         self.riv_entries = riv_entries
+        self.reducing_wel_entries = validate_boundary_entries(entries=self.reducing_wel_entries,
+            package='WEL', shape=shape, active=self.active, fixed=self.fixed)
         validate_drn_fields(conductance=self.drn_conductance, elevation=self.drn_elevation,
                             active=self.active, fixed=self.fixed, mask=self.drn_mask)
         validate_riv_fields(conductance=self.riv_conductance, stage=self.riv_stage,
@@ -275,6 +278,7 @@ class NPF662LayeredCase:
     drn_entries: object | None = None
     riv_entries: object | None = None
     source_gross: np.ndarray | None = None
+    reducing_wel_entries: object | None = None
 
     validate_active_heads = NPF662Case.validate_active_heads
 
@@ -319,7 +323,8 @@ class NPF662LayeredCase:
 def save_npf662_case(*,case,path):
     case.validate()
     arrays={name:np.asarray(getattr(case,name)) for name in serialized_case_fields(case=case)}
-    for name, package in (('drn_entries', 'DRN'), ('riv_entries', 'RIV')):
+    for name, package in (('drn_entries', 'DRN'), ('riv_entries', 'RIV'),
+                          ('reducing_wel_entries', 'WEL')):
         entries = getattr(case, name, None)
         if entries is None:
             continue
@@ -328,9 +333,12 @@ def save_npf662_case(*,case,path):
         arrays[prefix + 'conductance'] = entries.conductance
         if package == 'DRN':
             arrays[prefix + 'elevation'] = entries.first_level
-        else:
+        elif package == 'RIV':
             arrays[prefix + 'stage'] = entries.second_level
             arrays[prefix + 'bottom'] = entries.third_level
+        else:
+            arrays[prefix + 'upper'] = entries.second_level
+            arrays[prefix + 'lower'] = entries.third_level
     if isinstance(case,NPF662LayeredCase):arrays['schema_version']=np.asarray(2)
     np.savez_compressed(path,**arrays)
 
@@ -342,13 +350,14 @@ def load_npf662_case(*,path):
         cls=NPF662Case if schema==1 else NPF662LayeredCase
         optional_fields = {'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation',
                            'drn_mask', 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
-                           'drn_entries', 'riv_entries', 'source_gross'}
+                           'drn_entries', 'riv_entries', 'source_gross', 'reducing_wel_entries'}
         missing=set(cls.__dataclass_fields__)-set(saved.files)-optional_fields
         implicit=bool(schema==1 and missing=={'cell_type'})
         if missing and not implicit:raise ValueError(f'Missing NPF input fields: {sorted(missing)}')
         values = {name:saved[name].copy() for name in cls.__dataclass_fields__ if name in saved}
         for name, level_names in (('drn_entries', ('elevation',)),
-                                  ('riv_entries', ('stage', 'bottom'))):
+                                  ('riv_entries', ('stage', 'bottom')),
+                                  ('reducing_wel_entries', ('upper', 'lower'))):
             prefix = name + '_'
             if prefix + 'cells' not in saved:
                 continue
@@ -443,6 +452,7 @@ class NPF662Reference:
         self.riv_bottom = np.zeros(self.shape) if river_bottom is None else river_bottom
         self.drn_entries = case.drn_entries
         self.riv_entries = case.riv_entries
+        self.reducing_wel_entries = case.reducing_wel_entries
         self.drn_csr = (self.drn_entries if self.drn_entries is not None else
             (csr_from_boundary_field(conductance=self.drn_conductance, levels=[self.drn_elevation],
                 shape=self.shape) if drain_conductance is not None else None))
@@ -451,6 +461,19 @@ class NPF662Reference:
                 levels=[self.riv_stage, self.riv_bottom], shape=self.shape)
                 if river_conductance is not None else None))
         self.case = case
+
+    def reducing_well_terms(self, *, head):
+        """Evaluate realised outflow and tangent for each reducing WEL entry.
+
+        :param head: Groundwater head grid at the endpoint or trial state.
+        :return: Per-entry outflows and cell terms, or ``(None, None)``.
+        """
+        from DARCY_WARP_PACKAGE.physics.drn_riv_3d import csr_entry_terms
+
+        if self.reducing_wel_entries is None:
+            return None, None
+        return csr_entry_terms(head_flat=np.asarray(head).ravel(),
+            entries=self.reducing_wel_entries, package='WEL', shape=self.shape)
 
     def boundary_terms(self, *, head):
         """Evaluate DRN and RIV terms with per-entry discharges.
@@ -516,8 +539,12 @@ class NPF662Reference:
     def jacobian(self,*,head):
         unused,dl,dr,unused_saturation=self.face_terms(head=head)
         unused_drn_ed, drain, unused_riv_ed, river = self.boundary_terms(head=head)
+        unused_well_rates, well = self.reducing_well_terms(head=head)
+        diagonal = self.ghb_conductance + drain.diagonal + river.diagonal
+        if well is not None:
+            diagonal += well.diagonal
         return (self.incidence@(self.select_left.multiply(dl[:,None])+self.select_right.multiply(dr[:,None]))
-                + sparse.diags((self.ghb_conductance + drain.diagonal + river.diagonal).ravel())).tocsr()
+                + sparse.diags(diagonal.ravel())).tocsr()
 
     def boundary_occupancy(self):
         """Flat conducting-cell indicator covering dense fields and entries."""
@@ -578,7 +605,7 @@ class NPF662Reference:
         unchanged = all(name not in before_fields or name not in after_fields or
             np.array_equal(before_fields[name], after_fields[name])
             for name in ('residual', 'flux', 'ghb_outflow', 'drn_outflow',
-                         'riv_outflow', 'boundary_throughput', 'storage_rate',
+                         'riv_outflow', 'reducing_wel_outflow', 'boundary_throughput', 'storage_rate',
                          'storage_tangent'))
         before_drn_entries, before_drain, before_riv_entries, before_river = (
             self.boundary_terms(head=before_head))
@@ -621,6 +648,9 @@ class NPF662Reference:
         drn_ed, riv_ed = self.entry_discharge_scales(head=head)
         boundary_row_scale += drn_ed
         boundary_row_scale += riv_ed
+        if self.reducing_wel_entries is not None:
+            from DARCY_WARP_PACKAGE.physics.drn_riv_3d import reducing_wel_roundoff_scale
+            boundary_row_scale += reducing_wel_roundoff_scale(head=head, entries=self.reducing_wel_entries)
         return componentwise_roundoff(head=head,source=self.case.source,residual=residual,
             free=self.free,left=self.left,right=self.right,conductance=conductance,
             ghb_conductance=boundary_c,ghb_head=boundary_head,
@@ -829,6 +859,11 @@ class NPF662Reference:
         river_gross = (np.abs(river.discharge) if riv_entries_discharge is None else
             np.bincount(self.riv_csr.flat_cells, weights=np.abs(riv_entries_discharge), minlength=c.active.size).reshape(self.shape))
         boundary_gross = np.abs(ghb_exchange) + drain_gross + river_gross
+        well_rates, well = self.reducing_well_terms(head=head)
+        if well is not None:
+            boundary_exchange += well.discharge
+            boundary_tangent += well.diagonal
+            boundary_gross += well.discharge
         residual=np.where(self.free,c.source-divergence-boundary_exchange,0.)
         diagonal=np.asarray(abs(self.incidence)@conductance).reshape(self.shape)+boundary_tangent
         scaled=np.divide(residual,diagonal,out=np.zeros_like(residual),where=diagonal>0)
@@ -838,7 +873,7 @@ class NPF662Reference:
         drain_rates = (drain.discharge[self.free] if drn_entries_discharge is None else drn_entries_discharge)
         river_rates = (river.discharge[self.free] if riv_entries_discharge is None else riv_entries_discharge)
         free_exchange=np.concatenate([flux[boundary], -flux[reverse], ghb_exchange[self.free],
-            drain_rates, river_rates])
+            drain_rates, river_rates] + ([] if well_rates is None else [well_rates]))
         free_in=stable_sum(values=np.maximum(-free_exchange,0.))
         free_out=stable_sum(values=np.maximum(free_exchange,0.))
         fixed=(c.active!=0)&(c.fixed!=0)
@@ -851,8 +886,9 @@ class NPF662Reference:
         drn_out=stable_sum(values=np.maximum(drain_rates,0.))
         riv_in=stable_sum(values=np.maximum(-river_rates,0.))
         riv_out=stable_sum(values=np.maximum(river_rates,0.))
+        well_out = 0. if well_rates is None else stable_sum(values=well_rates)
         inflow=stable_sum(values=[chd_in,ghb_in,drn_in,riv_in])
-        outflow=stable_sum(values=[chd_out,ghb_out,drn_out,riv_out])
+        outflow=stable_sum(values=[chd_out,ghb_out,drn_out,riv_out,well_out])
         gross_source = np.abs(c.source) if c.source_gross is None else np.asarray(c.source_gross)
         throughput=stable_sum(values=np.concatenate([gross_source[self.free],np.abs(free_exchange)]))
         equation_throughput=stable_sum(values=np.concatenate([np.abs(c.source[self.free]),np.abs(free_exchange)]))
@@ -902,6 +938,9 @@ class NPF662Reference:
             exact_dry_zero_rows=int(dry_zero.sum()),
             physical_metrics_valid=metrics_valid,
             final_acceptance_thresholds=thresholds)
+        if well_rates is not None:
+            result.update(reducing_wel_requested_outflow=stable_sum(values=self.reducing_wel_entries.conductance),
+                reducing_wel_outflow=well_out)
         result['physical_metrics_valid']=bool(metrics_valid and np.all(np.isfinite([
             result['signed_imbalance'],result['fixed_cell_source_total'],result['fixed_reservoir_required_inflow']])))
         result['independent_accepted']=bool(checks['input_valid'] and checks['boundary_condition_valid'] and
@@ -925,6 +964,8 @@ class NPF662Reference:
             chd_cell_rate=np.where(fixed,divergence-c.source,0.),
             principal_diagonal=diagonal,saturation=saturation,ghb_outflow=ghb_exchange,
             drn_outflow=drain.discharge,riv_outflow=river.discharge,boundary_throughput=boundary_gross,
+            boundary_exchange=boundary_exchange, boundary_tangent=boundary_tangent,
+            reducing_wel_outflow=None if well is None else well.discharge,
             conductance=conductance,dflux_left=dl,dflux_right=dr)
 
     def apply_nullspace_datum(self, *, head):

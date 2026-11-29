@@ -15,7 +15,7 @@ from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
 from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
 from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
 from DARCY_WARP_PACKAGE.physics.drn_riv_3d import (csr_entry_terms,
-    csr_from_boundary_field, validate_drn_fields, validate_riv_fields)
+    csr_from_boundary_field, reducing_wel_roundoff_scale, validate_drn_fields, validate_riv_fields)
 
 
 class NPF662MatrixFreeReference:
@@ -112,10 +112,20 @@ class NPF662MatrixFreeReference:
         selected = self.ghb_conductance > 0.
         ghb_exchange[selected] = self.ghb_conductance[selected]*(np.asarray(head)[selected]-self.ghb_head[selected])
         drn_entries, drain, riv_entries, river = self.boundary_terms(head=head)
-        residual = np.where(self.free, case.source-divergence-ghb_exchange-drain[0]-river[0], 0.)
+        boundary_exchange = ghb_exchange + drain[0] + river[0]
+        boundary_tangent = self.ghb_conductance + drain[1] + river[1]
+        boundary_gross = np.abs(ghb_exchange) + drain[2] + river[2]
+        well_rates = well = None
+        if case.reducing_wel_entries is not None:
+            well_rates, well = csr_entry_terms(head_flat=np.asarray(head).ravel(),
+                entries=case.reducing_wel_entries, package='WEL', shape=self.shape)
+            boundary_exchange += well.discharge
+            boundary_tangent += well.diagonal
+            boundary_gross += well.discharge
+        residual = np.where(self.free, case.source-divergence-boundary_exchange, 0.)
         n = case.active.size
         diagonal = (np.bincount(self.left, weights=conductance, minlength=n)+
-                    np.bincount(self.right, weights=conductance, minlength=n)).reshape(self.shape)+self.ghb_conductance+drain[1]+river[1]
+                    np.bincount(self.right, weights=conductance, minlength=n)).reshape(self.shape)+boundary_tangent
         scaled = np.divide(residual, diagonal, out=np.zeros_like(a=residual), where=diagonal > 0.)
         scaled[(diagonal <= 0.)&(residual != 0.)] = np.inf
         boundary = self.free.ravel()[self.left]&(case.fixed.ravel()[self.right] != 0)
@@ -123,7 +133,7 @@ class NPF662MatrixFreeReference:
         drain_rates = drain[0][self.free] if drn_entries is None else drn_entries
         river_rates = river[0][self.free] if riv_entries is None else riv_entries
         exchange = np.concatenate([flux[boundary], -flux[reverse],ghb_exchange[self.free],
-            drain_rates, river_rates])
+            drain_rates, river_rates] + ([] if well_rates is None else [well_rates]))
         inflow = stable_sum(values=np.maximum(-exchange, 0.)); outflow = stable_sum(values=np.maximum(exchange, 0.))
         throughput = stable_sum(values=np.concatenate([np.abs(case.source[self.free]), np.abs(exchange)]))
         rms = stable_rms(values=residual[self.free]); hrms = stable_rms(values=scaled[self.free])
@@ -132,11 +142,9 @@ class NPF662MatrixFreeReference:
         # Graph connectivity is a topology check, not a physical flow matrix.
         graph = sparse.coo_matrix((np.ones(shape=int(edges.sum())), (self.left[edges], self.right[edges])), shape=(n, n)).tocsr()
         unused, labels = connected_components(csgraph=graph, directed=False)
-        boundary_gross = np.abs(ghb_exchange) + drain[2] + river[2]
         dry_zero = exact_zero_equation_rows(case=case, head=head, free=self.free,
             diagonal=diagonal, residual=residual, boundary_throughput=boundary_gross)
         active_labels = set(labels[(case.active.ravel() != 0) & ~dry_zero.ravel()])
-        boundary_tangent = self.ghb_conductance + drain[1] + river[1]
         grounded_mask = (case.active.ravel() != 0) & ((case.fixed.ravel() != 0) | (boundary_tangent.ravel() > 0.))
         grounded_labels = set(labels[grounded_mask])
         ungrounded_labels = active_labels-grounded_labels
@@ -175,6 +183,9 @@ class NPF662MatrixFreeReference:
             exact_dry_zero_rows=int(dry_zero.sum()),
             physical_metrics_valid=valid, final_acceptance_thresholds=thresholds,
             evaluator='matrix-free physical incidence; connectivity graph only')
+        if well_rates is not None:
+            result.update(reducing_wel_outflow=stable_sum(values=well_rates),
+                reducing_wel_requested_outflow=stable_sum(values=case.reducing_wel_entries.conductance))
         result['physical_metrics_valid'] = bool(valid and np.all(np.isfinite([
             result['signed_imbalance'], result['fixed_cell_source_total'], result['fixed_reservoir_required_inflow']])))
         result['independent_accepted'] = bool(checks['input_valid'] and checks['boundary_condition_valid'] and
@@ -187,15 +198,19 @@ class NPF662MatrixFreeReference:
                 face_conductance=conductance)
             result['local_balance_valid'] = local_balance_valid(case=case, free=self.free, left=self.left, right=self.right,
                 head=head, residual=residual, flux=flux, conductance=conductance, ghb_conductance=boundary_tangent,
-                ghb_exchange=ghb_exchange+drain[0]+river[0], thresholds=thresholds,
-                component_anchor=component_anchor, boundary_throughput=np.abs(ghb_exchange)+drain[2]+river[2])
+                ghb_exchange=boundary_exchange, thresholds=thresholds,
+                component_anchor=component_anchor, boundary_throughput=boundary_gross)
             result['independent_accepted'] &= result['local_balance_valid']
         if roundoff_acceptance:
             from .npf662_metrics import componentwise_roundoff, apply_roundoff_acceptance
+            row_scale = None if well is None else reducing_wel_roundoff_scale(
+                head=head, entries=case.reducing_wel_entries)
             apply_roundoff_acceptance(checks=result,certificate=componentwise_roundoff(
                 head=head,source=case.source,residual=residual,free=self.free,left=self.left,right=self.right,
-                conductance=conductance,ghb_conductance=self.ghb_conductance,ghb_head=self.ghb_head))
+                conductance=conductance,ghb_conductance=self.ghb_conductance,ghb_head=self.ghb_head,
+                boundary_row_scale=row_scale))
         return result, dict(flux=flux, residual=residual, saturation=saturation, conductance=conductance,
             principal_diagonal=diagonal,ghb_outflow=ghb_exchange,
             drn_outflow=drain[0],riv_outflow=river[0],
+            reducing_wel_outflow=None if well is None else well.discharge,
             fixed_reservoir_required_inflow=np.where(case.fixed, divergence-case.source, 0.))

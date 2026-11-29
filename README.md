@@ -111,14 +111,15 @@ in length per unit time, positive into the aquifer. For example, in a
 metre/day model, 1 mm/day is `0.001` on any grid. In 3D you can also
 supply explicit sparse `wel_entries` or raw volumetric per-cell `rhs`; these
 sources are independently owned. WEL rates are signed volumes per unit time,
-negative for abstraction and positive for injection. The MF6 importer defaults
+negative for abstraction and positive for injection. The native 3D NPF
+formulation and MF6 importer also support head-dependent `AUTO_FLOW_REDUCE`
+withdrawals in convertible cells. The MF6 importer defaults
 to mixed-fast execution: FP32 K-cycle preconditioning with FP64 heads,
 residuals, outer FGMRES and physical acceptance. Native NPF history calls
 can select mixed precision explicitly.
 
-SFR, UZF and transport are not included. Legacy Cartesian and experimental
-terrain DRN/RIV, automatic dry-cell well-rate reduction and comprehensive
-drying/rewetting parity remain outside the supported scope.
+SFR, UZF and transport are outside the supported scope, along with legacy
+Cartesian and experimental terrain DRN/RIV and comprehensive drying/rewetting parity.
 
 See [2D solver selection](source/capabilities.rst),
 [structured 3D models](docs/3D_CARTESIAN_NPF.md) and

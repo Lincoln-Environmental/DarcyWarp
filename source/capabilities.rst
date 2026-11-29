@@ -242,6 +242,15 @@ signed volumetric rates. Multiple wells may occupy one cell. Use
 ``wel_rates`` schedules replace the built WEL component without replacing
 recharge or raw sources.
 
+The native 3D NPF formulation supports MF6 ``AUTO_FLOW_REDUCE`` for
+convertible-cell abstraction. The MF6 importer resolves each entry's bottom
+and upper reduction thresholds. Direct NPF builds accept
+``reducing_wel_entries`` with records ``(cell, withdrawal, upper, lower)``,
+where withdrawal is positive and expressed in L³/T. Use
+``update_reducing_wel_entries()`` for stress-period changes and
+``accepted_boundary_entry_rates(package="reducing_wel", ...)`` for realised
+outflows. The same formulation supports single-layer DIS models.
+
 Both formulations also support cell-based general-head boundaries through
 ``ghb_conductance`` and ``ghb_head`` build inputs and ``update_ghb()``.
 Active prescribed heads must be finite with absolute value below ``1e20``
@@ -281,9 +290,9 @@ independent MF6 checks and timing boundaries. The fast history is
 opt-in, and its measured runtime is not a library-default guarantee.
 Transformed terrain is archived research outside the maintained solver tree.
 
-SFR, UZF and transport are not included. Legacy Cartesian and experimental
-terrain DRN/RIV, automatic dry-cell well-rate reduction and comprehensive
-drying/rewetting parity are unsupported. Historical 2D regional comparisons
+SFR, UZF and transport are outside scope, along with legacy Cartesian and
+experimental terrain DRN/RIV and comprehensive drying/rewetting parity.
+Historical 2D regional comparisons
 did not all meet the preferred ``1e-6 m`` maximum head-error target, and
 particular Chebyshev configurations have known convergence limitations on
 heterogeneous regional models. See :doc:`package_audit` for the concise

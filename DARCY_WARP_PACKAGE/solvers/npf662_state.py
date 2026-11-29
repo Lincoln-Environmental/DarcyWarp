@@ -27,7 +27,7 @@ class NPF662TransientState:
             if name not in ('source', 'source_gross', 'values', 'initial', 'kx', 'ky', 'kz', 'cell_type',
                 'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation', 'drn_mask',
                 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
-                'drn_entries', 'riv_entries'))
+                'drn_entries', 'riv_entries', 'reducing_wel_entries'))
         self.structure = tuple(np.asarray(getattr(case, name)).copy() for name in self.structure_names)
         self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
         self.operator_revision = model._session.operator_revision

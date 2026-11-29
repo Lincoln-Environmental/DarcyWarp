@@ -102,8 +102,7 @@ class NPF662TransientReference(NPF662Reference):
             diagonal=diagonal, residual=residual,
             boundary_throughput=fields['boundary_throughput'], storage=storage)
         active_labels = set(labels[(self.case.active.ravel() != 0) & ~dry_zero.ravel()])
-        unused_drain_entries, drain, unused_river_entries, river = self.boundary_terms(head=head)
-        boundary_tangent = self.ghb_conductance + drain.diagonal + river.diagonal
+        boundary_tangent = fields['boundary_tangent']
         anchors = (self.case.fixed != 0)|(boundary_tangent > 0.)|((tangent > 0.)&self.free)
         grounded_mask = anchors.ravel() & (self.case.active.ravel() != 0)
         grounded = set(labels[grounded_mask])
@@ -150,8 +149,8 @@ class NPF662TransientReference(NPF662Reference):
                 face_conductance=fields['conductance'])
             checks['local_balance_valid'] = local_balance_valid(case=self.case, free=self.free, left=self.left,
                 right=self.right, head=head, residual=residual, flux=fields['flux'], conductance=fields['conductance'],
-                ghb_conductance=boundary_tangent, ghb_exchange=(fields['ghb_outflow']+
-                    fields['drn_outflow']+fields['riv_outflow']), component_anchor=component_anchor,
+                ghb_conductance=boundary_tangent, ghb_exchange=fields['boundary_exchange'],
+                component_anchor=component_anchor,
                 thresholds=limits, storage=storage, tangent=tangent,
                 boundary_throughput=fields['boundary_throughput'])
             checks['independent_accepted'] &= checks['local_balance_valid']

@@ -141,7 +141,7 @@ class WarpDarcySolver3D:
         ghb_conductance=None, ghb_head=None, ghb_mask=None,
         drn_conductance=None, drn_elevation=None, drn_mask=None,
         riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-        drn_entries=None, riv_entries=None,
+        drn_entries=None, riv_entries=None, reducing_wel_entries=None,
     ) -> "WarpDarcySolver3D":
         """
         Build face conductances from cell-centered hydraulic conductivity fields.
@@ -178,6 +178,8 @@ class WarpDarcySolver3D:
         :param riv_entries: Optional sparse river entries replacing the dense
             RIV triple; ``(cell, conductance, stage, bottom)`` records with the
             same accepted forms.
+        :param reducing_wel_entries: For NPF, positive requested withdrawals
+            with their resolved reduction intervals, as in :meth:`build_from_layers`.
         :return: The built solver.
         """
         active = binary_mask(value=active, name="active", shape=self.shape)
@@ -190,6 +192,8 @@ class WarpDarcySolver3D:
         volumetric, rate, entries, source = self._prepare_sources(
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
+        if self.formulation != 'mf6_6_6_2_npf' and reducing_wel_entries is not None:
+            raise ValueError('Flow-reducing wells require the NPF formulation')
         if self.formulation == 'mf6_6_6_2_npf':
             from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case
             case = NPF662Case(kx=fields[0], ky=fields[1], kz=fields[2], active=active,
@@ -200,8 +204,10 @@ class WarpDarcySolver3D:
                 drn_conductance=drn_conductance, drn_elevation=drn_elevation,
                 drn_mask=drn_mask, riv_conductance=riv_conductance, riv_stage=riv_stage,
                 riv_bottom=riv_bottom, riv_mask=riv_mask,
-                drn_entries=drn_entries, riv_entries=riv_entries)
+                drn_entries=drn_entries, riv_entries=riv_entries,
+                reducing_wel_entries=reducing_wel_entries)
             case.validate()
+            reducing_wel_entries = case.reducing_wel_entries
         tx_p, tx_m, ty_p, ty_m, tz_p, tz_m = build_7point_face_conductance_from_k(
             kx_field=fields[0],
             ky_field=fields[1],
@@ -228,6 +234,7 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance, drn_elevation=drn_elevation, drn_mask=drn_mask,
             riv_conductance=riv_conductance, riv_stage=riv_stage, riv_bottom=riv_bottom, riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries,
         )
         self._kx_field, self._ky_field, self._kz_field = fields
         self._store_source_components(volumetric, rate, entries)
@@ -282,7 +289,7 @@ class WarpDarcySolver3D:
         *, ghb_conductance=None, ghb_head=None, ghb_mask=None,
         drn_conductance=None, drn_elevation=None, drn_mask=None,
         riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-        drn_entries=None, riv_entries=None,
+        drn_entries=None, riv_entries=None, reducing_wel_entries=None,
     ) -> "WarpDarcySolver3D":
         """
         Build from reciprocal, nonnegative finite internal conductances.
@@ -329,6 +336,7 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance, drn_elevation=drn_elevation, drn_mask=drn_mask,
             riv_conductance=riv_conductance, riv_stage=riv_stage, riv_bottom=riv_bottom, riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries,
         )
         previous = self._session
         self._session = session
@@ -352,7 +360,7 @@ class WarpDarcySolver3D:
                           R_field=None, wel_entries=None, ghb_conductance=None, ghb_head=None, ghb_mask=None,
                           drn_conductance=None, drn_elevation=None, drn_mask=None,
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-                          drn_entries=None, riv_entries=None):
+                          drn_entries=None, riv_entries=None, reducing_wel_entries=None):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -364,6 +372,9 @@ class WarpDarcySolver3D:
             the horizontal cell area and the same receiving cells as the
             Cartesian :meth:`build_from_K_fields` interface.
         :param wel_entries: Optional sparse wells as in :meth:`build_from_K_fields`.
+        :param reducing_wel_entries: Optional flow-reducing WEL records
+            ``(cell, withdrawal, upper, lower)`` for convertible cells.
+            Withdrawal is the requested positive outflow [L³/T].
         """
         if self.formulation!='mf6_6_6_2_npf':
             raise ValueError('build_from_layers requires formulation=mf6_6_6_2_npf')
@@ -385,7 +396,8 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,
             drn_mask=drn_mask,riv_conductance=riv_conductance,riv_stage=riv_stage,
             riv_bottom=riv_bottom,riv_mask=riv_mask,
-            drn_entries=drn_entries,riv_entries=riv_entries)
+            drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
         assembly_started = perf_counter()
@@ -397,7 +409,8 @@ class WarpDarcySolver3D:
             ghb_conductance=ghb_conductance,ghb_head=ghb_head,ghb_mask=ghb_mask,
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,drn_mask=drn_mask,
             riv_conductance=riv_conductance,riv_stage=riv_stage,riv_bottom=riv_bottom,riv_mask=riv_mask,
-            drn_entries=drn_entries,riv_entries=riv_entries)
+            drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=case.reducing_wel_entries)
         # The layered contract already enforces positive active K; finite
         # inactive conductivity markers remain compatible with that schema.
         fields = self._validated_K_fields(kx_field=case.kx, ky_field=case.ky, kz_field=case.kz,
@@ -500,6 +513,17 @@ class WarpDarcySolver3D:
             raise ValueError("Terrain sessions do not support cell RIV; use a supported Cartesian NPF model")
         self._session.update_riv_entries(entries)
 
+    def update_reducing_wel_entries(self, *, entries) -> None:
+        """Replace the WEL entries that depend on the groundwater head.
+
+        :param entries: ``(cell, withdrawal, upper, lower)`` records or None.
+        """
+        if self._session is None:
+            raise RuntimeError("Build the model before updating flow-reducing wells")
+        if self.formulation != 'mf6_6_6_2_npf' or self.geometry == "terrain":
+            raise ValueError("Flow-reducing wells require a Cartesian NPF model")
+        self._session.update_reducing_wel_entries(entries=entries)
+
     def _verify_accepted_state(self, *, head, info, package):
         """Verify accepted-state ownership before releasing package rates.
 
@@ -520,9 +544,9 @@ class WarpDarcySolver3D:
         return verified_package_rates(session=self._session, head=head, info=info, package=package)
 
     def accepted_boundary_entry_rates(self, *, package, head, info) -> np.ndarray:
-        """Materialize independently owned accepted DRN/RIV entry discharges.
+        """Materialize independently owned accepted entry discharges.
 
-        :param package: DRN or RIV package name, case-insensitive.
+        :param package: ``DRN``, ``RIV`` or ``REDUCING_WEL``, case-insensitive.
         :param head: Groundwater heads belonging to the accepted period.
         :param info: Metadata belonging to that same accepted equation.
         :return: Owned per-entry rates, positive out of the groundwater model.
@@ -530,8 +554,8 @@ class WarpDarcySolver3D:
         :raises RuntimeError: If the accepted state is absent or unowned.
         """
         name = str(package).lower()
-        if name not in ('drn', 'riv'):
-            raise ValueError('Entry exchange is available for DRN or RIV')
+        if name not in ('drn', 'riv', 'reducing_wel'):
+            raise ValueError('Entry exchange is available for DRN, RIV or REDUCING_WEL')
         if self._session is None:
             raise RuntimeError('The model has not been built')
         from DARCY_WARP_PACKAGE.solvers.accepted_npf_state import verified_package_rates

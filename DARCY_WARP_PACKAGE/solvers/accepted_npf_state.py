@@ -118,7 +118,8 @@ def own_accepted_state(*, session, workspace, dt, resident_outputs):
     # fixed K, topology, boundary definitions, types and storage parameters, so
     # their accepted states safely share this independently owned snapshot.
     fields = dict(static)
-    for name in ('source', 'source_gross', 'storage_previous', 'drn_rate', 'riv_rate', 'drn_entry_rate', 'riv_entry_rate'):
+    for name in ('source', 'source_gross', 'storage_previous', 'drn_rate', 'riv_rate',
+                 'drn_entry_rate', 'riv_entry_rate', 'reducing_wel_entry_rate'):
         field = getattr(workspace, name, None)
         if field is not None:
             fields[name] = wp.clone(src=field)
@@ -126,7 +127,8 @@ def own_accepted_state(*, session, workspace, dt, resident_outputs):
         dt=dt, storage_factor=workspace.storage_factor, shape=workspace.shape,
         resident_outputs=resident_outputs,
         enabled_packages=tuple(name for name, enabled in
-            (('drn', workspace.has_drn), ('riv', workspace.has_riv)) if enabled))
+            (('drn', workspace.has_drn), ('riv', workspace.has_riv),
+             ('reducing_wel', workspace.has_reducing_wel)) if enabled))
     if not hasattr(session, '_accepted_equations'):
         session._accepted_equations = {}
     identifier = uuid4().hex
@@ -140,7 +142,7 @@ def verified_package_rates(*, session, head, info, package, entries=False):
     :param session: The session that accepted the state.
     :param head: Supplied accepted groundwater head.
     :param info: Accepted public solve metadata.
-    :param package: Drain or river package name in lowercase.
+    :param package: ``drn``, ``riv`` or ``reducing_wel``.
     :param entries: Return per-entry rates instead of accumulated per-cell rates.
     :return: Owned copy of the accepted per-cell discharge array.
     :raises ValueError: If any supplied head, discharge, entry rate or duration differs.
@@ -160,6 +162,14 @@ def verified_package_rates(*, session, head, info, package, entries=False):
     accepted_head = state.head.numpy().reshape(state.shape)
     if not np.array_equal(np.asarray(head), accepted_head):
         raise ValueError('head does not match the accepted solve state')
+    if package == 'reducing_wel' and entries:
+        owned = state.fields['reducing_wel_entry_rate'].numpy()
+        supplied = info.get('reducing_wel_entry_rates')
+        if supplied is None and not state.resident_outputs:
+            raise ValueError('Accepted well entry output is missing')
+        if supplied is not None and not np.array_equal(np.asarray(supplied), owned):
+            raise ValueError('Entry rates do not match the owned accepted state')
+        return owned.copy()
     if f'{package}_rate' not in state.fields:
         raise RuntimeError('The accepted equation has no requested package output')
     materialized = {}

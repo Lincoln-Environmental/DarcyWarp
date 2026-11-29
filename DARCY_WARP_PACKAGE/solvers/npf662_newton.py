@@ -104,6 +104,16 @@ class NPF662Workspace:
         self.has_drn = case.drn_conductance is not None or case.drn_entries is not None
         self.has_riv = case.riv_conductance is not None or case.riv_entries is not None
         self.has_drn_riv = self.has_drn or self.has_riv
+        self.has_reducing_wel = case.reducing_wel_entries is not None
+        self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel
+        self.well_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
+        self.well_entries = wp.zeros(shape=0, dtype=wp.vec3d, device=self.device)
+        self.well_cells = self.reducing_wel_entry_rate = self.well_totals = None
+        if self.has_reducing_wel:
+            self.well_offsets = wp.zeros(shape=self.n + 1, dtype=wp.int32, device=self.device)
+            self.well_cells = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
+            self.reducing_wel_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
+            self.well_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.source_gross = None
         self.source_gross_correction = wp.zeros(1, dtype=wp.float64, device=self.device)
         self.zero = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
@@ -122,7 +132,7 @@ class NPF662Workspace:
         self.drn_entry_c = self.drn_entry_elev = None
         self.riv_entry_c = self.riv_entry_stage = self.riv_entry_bottom = None
         self.drn_entry_rate = self.riv_entry_rate = None
-        if self.has_drn_riv:
+        if self.has_head_dependent_boundary:
             for name in ('boundary_operator', 'trial_boundary_operator', 'boundary_throughput',
                          'trial_boundary_throughput', 'boundary_tangent', 'trial_boundary_tangent'):
                 setattr(self, name, wp.zeros(shape=self.n, dtype=wp.float64, device=self.device))
@@ -223,7 +233,8 @@ class NPF662Workspace:
         has_drn = case.drn_conductance is not None or case.drn_entries is not None
         has_riv = case.riv_conductance is not None or case.riv_entries is not None
         return not self.closed and self.device==model.device and self.shape==case.active.shape and self.restart==restart \
-            and self.has_drn == has_drn and self.has_riv == has_riv and np.array_equal(
+            and self.has_drn == has_drn and self.has_riv == has_riv \
+            and self.has_reducing_wel == (case.reducing_wel_entries is not None) and np.array_equal(
             self.active_snapshot,case.active) and np.array_equal(self.fixed_snapshot,case.fixed)
 
     def load(self,*,model,case,reference=None):
@@ -235,6 +246,9 @@ class NPF662Workspace:
             head=case.ghb_head, active=case.active, fixed=case.fixed)
         if self.has_drn_riv:
             self._load_boundary_entries(case=case)
+        if self.has_reducing_wel:
+            self._load_well_entries(entries=case.reducing_wel_entries,
+                                    revision=model._session.reducing_wel_revision)
         if self.anchor_revision != model._session.operator_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
             self.component_anchor = (None if anchors is None else
@@ -365,6 +379,26 @@ class NPF662Workspace:
                     None if riv_list is None else riv_list.third_level),
             rate_name='riv_entry_rate')
 
+    def _load_well_entries(self, *, entries, revision):
+        """Update reusable device buffers when the well schedule changes.
+
+        :param entries: Validated reducing wells in cell CSR order.
+        :param revision: Session revision of the reducing WEL inputs.
+        """
+        if getattr(self, '_well_revision', None) == revision:
+            return
+        self.well_offsets.assign(entries.offsets)
+        records = np.column_stack((entries.conductance, entries.second_level, entries.third_level))
+        cells = entries.flat_cells.astype(np.int32)
+        if len(entries) == len(self.well_entries):
+            self.well_cells.assign(cells)
+            self.well_entries.assign(records)
+        else:
+            self.well_cells = wp.array(data=cells, dtype=wp.int32, device=self.device)
+            self.well_entries = wp.array(data=records, dtype=wp.vec3d, device=self.device)
+            self.reducing_wel_entry_rate = wp.empty(shape=len(entries), dtype=wp.float64, device=self.device)
+        self._well_revision = revision
+
     def _assign_entry_package(self, *, package_list, offsets_name, conductance_name,
                               level_names, levels, rate_name):
         """Rewrite one package's CSR device arrays in place or reallocate.
@@ -408,14 +442,14 @@ class NPF662Workspace:
 
     @property
     def operator_tangent(self):
-        if self.has_drn_riv:
+        if self.has_head_dependent_boundary:
             return self.boundary_operator
         return self.storage_tangent if self.ghb_conductance is None else self.ghb_operator
 
     @property
     def previous_operator_tangent(self):
         """Combined previous-state restraint diagonal for approximate solves."""
-        if self.transient or self.ghb_conductance is not None or self.has_drn_riv:
+        if self.transient or self.ghb_conductance is not None or self.has_head_dependent_boundary:
             return self.previous_ghb_operator
         return self.previous_storage_tangent
 
@@ -454,7 +488,7 @@ class NPF662Workspace:
         :param activation_head: Optional replacement heads for the branch tests.
         :return: None.
         """
-        if self.transient or self.ghb_conductance is not None or self.has_drn_riv:
+        if self.transient or self.ghb_conductance is not None or self.has_head_dependent_boundary:
             if activation_head is None:
                 wp.copy(dest=self.activation_head, src=self.storage_previous)
             else:
@@ -476,8 +510,9 @@ class NPF662Workspace:
                     self.ghb_conductance if has_ghb else self.zero,
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                     self.riv_offsets, self.riv_entry_c, self.riv_entry_stage,
-                    self.riv_entry_bottom,
-                    self.activation_head, has_ghb, int(self.has_drn_riv), self.previous_ghb_operator], device=self.device)
+                    self.riv_entry_bottom, self.well_offsets, self.well_entries,
+                    self.activation_head, has_ghb, int(self.has_head_dependent_boundary),
+                    self.previous_ghb_operator], device=self.device)
 
     def boundary_budget(self):
         result = dict(ghb_inflow=0.,ghb_outflow=0.,ghb_net=0.,
@@ -499,6 +534,13 @@ class NPF662Workspace:
             drn_in,drn_out,riv_in,riv_out=self.package_totals.numpy()
             result.update(drn_inflow=float(drn_in),drn_outflow=float(drn_out),drn_net=float(drn_in-drn_out),
                           riv_inflow=float(riv_in),riv_outflow=float(riv_out),riv_net=float(riv_in-riv_out))
+        if self.has_reducing_wel:
+            self.well_totals.zero_()
+            wp.launch(kernel=kernels.reducing_wel_budget, dim=len(self.well_entries),
+                inputs=[self.head, self.well_cells, self.well_entries, self.reducing_wel_entry_rate, self.well_totals],
+                device=self.device)
+            requested, realised = self.well_totals.numpy()
+            result.update(reducing_wel_requested_outflow=float(requested), reducing_wel_outflow=float(realised))
         return result
 
     def chd_budget(self):
@@ -520,7 +562,7 @@ class NPF662Workspace:
         if self.transient:
             wp.launch(kernel=kernels.storage_terms,dim=self.n,inputs=[head,self.storage_previous,self.bottom,
                 self.thickness,self.types,self.storage_ss,self.storage_sy,self.free,storage,tangent,self.storage_factor],device=self.device)
-        if self.ghb_conductance is not None and not self.has_drn_riv:
+        if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             wp.launch(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
         wp.launch(kernel=kernels.physical_faces,dim=(self.n,3),inputs=[head,self.bottom,self.types,self.right,
@@ -532,7 +574,7 @@ class NPF662Workspace:
         row_inputs=[head,self.source,self.free,self.fixed,self.left,self.right,q,c,self.scale,r,rhs,
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
-        if self.has_drn_riv:
+        if self.has_head_dependent_boundary:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
             row_inputs.extend((
                 self.zero if self.ghb_conductance is None else self.ghb_conductance,
@@ -540,12 +582,13 @@ class NPF662Workspace:
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
                 self.drn_entry_rate, self.riv_entry_rate,
+                self.well_offsets, self.well_entries,
                 self.trial_boundary_throughput if trial else self.boundary_throughput,
                 self.trial_boundary_tangent if trial else self.boundary_tangent,
                 self.trial_boundary_operator if trial else self.boundary_operator))
         else:
             row_kernel=kernels.physical_rows_tiled if tiled else kernels.physical_rows
-        if self.ghb_conductance is not None and not self.has_drn_riv:
+        if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             row_kernel=kernels.physical_rows_ghb_tiled if tiled else kernels.physical_rows_ghb
             row_inputs.extend((self.ghb_conductance,self.ghb_head))
         wp.launch(kernel=row_kernel,dim=self.n,inputs=row_inputs,
@@ -582,12 +625,12 @@ class NPF662Workspace:
             wp.launch(kernel=kernels.sum_component_restraint, dim=self.n,
                 inputs=[self.component_labels, self.component_weight, tangent,
                     (self.trial_boundary_tangent if trial else self.boundary_tangent)
-                    if self.has_drn_riv else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
+                    if self.has_head_dependent_boundary else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
                     self.component_sums], device=self.device)
             wp.launch(kernel=kernels.share_component_restraint, dim=self.n,
                 inputs=[self.component_labels, self.component_sums, self.active_component_anchor], device=self.device)
             self.maximum.zero_()
-            if self.has_drn_riv:
+            if self.has_head_dependent_boundary:
                 wp.launch(kernel=kernels.check_local_balance_drn_riv, dim=self.n,
                     inputs=[head, self.free, self.fixed,
                         self.source, self.left, self.right, q, c,
@@ -613,13 +656,14 @@ class NPF662Workspace:
                     self.roundoff_partials=wp.zeros(shape=(self.n+255)//256,dtype=wp.float64,device=self.device)
                     self.roundoff_zero=wp.zeros(shape=self.n,dtype=wp.float64,device=self.device)
                 self.roundoff_partials.zero_();self.maximum.zero_()
-                if self.has_drn_riv:
+                if self.has_head_dependent_boundary:
                     wp.launch(kernel=kernels.roundoff_rows_drn_riv,dim=self.n,inputs=[head,self.source,r,self.free,
                         self.left,self.right,c,self.roundoff_zero if self.ghb_conductance is None else self.ghb_conductance,
                         self.roundoff_zero if self.ghb_head is None else self.ghb_head,storage,tangent,
                         self.storage_previous,self.previous_storage_tangent,self.types,self.bottom,self.thickness,
                         self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
                         self.riv_offsets,self.riv_entry_c,self.riv_entry_stage,self.riv_entry_bottom,
+                        self.well_offsets,self.well_entries,
                         self.roundoff_partials],device=self.device)
                 else:
                     wp.launch(kernel=kernels.roundoff_rows,dim=self.n,inputs=[head,self.source,r,self.free,
@@ -692,6 +736,7 @@ class NPF662Workspace:
                 self.zero if self.ghb_head is None else self.ghb_head,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
+                self.well_offsets, self.well_entries,
                 max(current['physical_rms'], physical_tolerance),
                 self.transition_head, self.transition_count])
         return self._evaluate_transition_trial(trial=trial)
@@ -717,6 +762,7 @@ class NPF662Workspace:
                 self.zero if self.ghb_head is None else self.ghb_head,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
+                self.well_offsets, self.well_entries,
                 max(current['physical_rms'], physical_tolerance), self.transition_head, self.transition_count])
         return self._evaluate_transition_trial(trial=trial)
 
@@ -745,7 +791,7 @@ class NPF662Workspace:
             wp.copy(dest=getattr(self,current),src=getattr(self,trial))
         if self.ghb_conductance is not None:
             wp.copy(dest=self.ghb_operator,src=self.trial_ghb_operator)
-        if self.has_drn_riv:
+        if self.has_head_dependent_boundary:
             for current, trial in (('boundary_operator','trial_boundary_operator'),
                 ('boundary_throughput','trial_boundary_throughput'),('boundary_tangent','trial_boundary_tangent')):
                 wp.copy(dest=getattr(self,current),src=getattr(self,trial))
@@ -794,6 +840,8 @@ class NPF662Workspace:
         self.principal = self.previous_storage_tangent = None
         self._accepted_static_fields = None
         self.source_gross = None
+        self.well_offsets = self.well_entries = self.well_cells = self.well_totals = None
+        self.reducing_wel_entry_rate = None
         self.activation_head = None
         self.ghb_conductance = self.ghb_head = self.ghb_totals = None
         self.ghb_operator = self.trial_ghb_operator = self.previous_ghb_operator = None
@@ -1228,7 +1276,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             and not workspace.multigrid.closed and workspace.multigrid.controls == mg_controls
             and not workspace.faces_changed)
         storage_diagonal = None if direct_refresh else getattr(reference,'preconditioner_storage',None)
-        if not direct_refresh and (workspace.transient or workspace.ghb_conductance is not None or workspace.has_drn_riv):
+        if not direct_refresh and (workspace.transient or workspace.ghb_conductance is not None or workspace.has_head_dependent_boundary):
             storage_diagonal=workspace.previous_operator_tangent.numpy().reshape(case.active.shape)
         mg_reused=direct_refresh or (workspace.multigrid is not None and workspace.multigrid.compatible(
             faces=model._session.faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls,
@@ -1698,7 +1746,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                    boundary_inflow=chd_budget['chd_inflow'] + ghb_budget['ghb_inflow'] +
                        ghb_budget['drn_inflow'] + ghb_budget['riv_inflow'],
                    boundary_outflow=chd_budget['chd_outflow'] + ghb_budget['ghb_outflow'] +
-                       ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'])
+                       ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'] +
+                       ghb_budget.get('reducing_wel_outflow', 0.))
     independent_seconds = 0.
     if independent_performed:
         independent_started = perf_counter()
@@ -1778,8 +1827,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if len(workspace.riv_entry_rate):
                 result['riv_entry_rates'] = workspace.riv_entry_rate.numpy().copy()
         result['package_outputs_resident'] = bool(device_sequence)
+    if converged and workspace.has_reducing_wel:
+        result['reducing_wel_budget'] = dict(requested_outflow=ghb_budget['reducing_wel_requested_outflow'],
+            outflow=ghb_budget['reducing_wel_outflow'])
+        if not device_sequence:
+            result['reducing_wel_entry_rates'] = workspace.reducing_wel_entry_rate.numpy().copy()
     accepted_state = None
-    if retain_accepted_state and converged and (workspace.has_drn_riv or getattr(model, '_track_well_sources', False)):
+    if retain_accepted_state and converged and (workspace.has_head_dependent_boundary or getattr(model, '_track_well_sources', False)):
         from .accepted_npf_state import own_accepted_state
         accepted_state = own_accepted_state(session=model._session,
             workspace=workspace, dt=float(reference.dt) if workspace.transient else None,

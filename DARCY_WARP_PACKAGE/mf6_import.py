@@ -369,7 +369,7 @@ def import_simulation(simulation):
                        {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv"})
     for package in boundaries:
         _reject_options(package, "auxmultname", "auxdepthname", "mover",
-                        "auto_flow_reduce", "auto_flow_reduce_auxname",
+                        "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
                         "_ts_filerecord", "_tas_filerecord")
     return ImportedModel(gwf.name, shape, dx, dy, interfaces, active, initial,
@@ -535,7 +535,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     rhs = np.zeros(model.shape)
     ghb_cond = np.zeros(model.shape)
     ghb_weighted = np.zeros(model.shape)
-    wel, drn, riv = [], [], []
+    wel, reducing_wel, drn, riv = [], [], [], []
     for package, rows, layers in schedules:
         kind = package.package_type
         if kind == "chd":
@@ -543,6 +543,11 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         if kind == "rcha":
             _add_array_recharge(rhs, model, rows[kper], layers[kper], fixed)
             continue
+        reduction = _data(package, "auto_flow_reduce") if kind == "wel" else None
+        if reduction is not None:
+            reduction = _number(reduction, "WEL AUTO_FLOW_REDUCE")
+            # MF6 6.6.2 wel_source_options defaults/clamps an explicit fraction.
+            reduction = 0.1 if reduction <= 0. else min(reduction, 1.)
         for record in rows[kper]:
             cell = _cell(record["cellid"], model.shape)
             if not model.active[cell]:
@@ -566,7 +571,15 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 _add_recharge(rhs, model, cell, _number(record["recharge"], "RCH"), fixed)
                 continue
             if kind == "wel":
-                wel.append((cell, _number(record["q"], "WEL rate")))
+                rate = _number(record["q"], "WEL rate")
+                if reduction is not None and rate < 0. and model.cell_type[cell] != 0:
+                    layer, row, column = cell
+                    bottom = model.interfaces[layer + 1, row, column]
+                    top = model.interfaces[cell]
+                    upper = bottom + reduction * (top - bottom)
+                    reducing_wel.append((cell, -rate, upper, bottom))
+                else:
+                    wel.append((cell, rate))
                 continue
             cond = _number(record["cond"], f"{kind.upper()} conductance")
             if cond < 0:
@@ -597,7 +610,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 ghb_conductance=ghb_cond if has_ghb else None,
                 ghb_head=ghb_head if has_ghb else None,
                 wel_entries=wel or None, drn_entries=drn or None,
-                riv_entries=riv or None)
+                riv_entries=riv or None, reducing_wel_entries=reducing_wel or None)
 
 
 def _schedules(model):
@@ -932,7 +945,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 progress("Boundary translation complete",
                          chd=int(np.count_nonzero(forcing["bc_mask"])),
                          ghb=int(np.count_nonzero(forcing["ghb_conductance"])) if has_ghb else 0,
-                         wel=len(forcing["wel_entries"] or ()),
+                         wel=len(forcing["wel_entries"] or ()) + len(forcing["reducing_wel_entries"] or ()),
                          drn=len(forcing["drn_entries"] or ()),
                          riv=len(forcing["riv_entries"] or ()),
                          excluded=diagnostics)
@@ -949,6 +962,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     solver.update_boundary_values(forcing["bc_values"])
                     solver.update_rhs(forcing["rhs"])
                     solver.update_wel(forcing["wel_entries"])
+                    solver.update_reducing_wel_entries(entries=forcing["reducing_wel_entries"])
                     if has_ghb:
                         solver.update_ghb(ghb_conductance=forcing["ghb_conductance"],
                                           ghb_head=forcing["ghb_head"])
@@ -1100,6 +1114,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       diagonal_preconditioner_retries=info.get("diagonal_preconditioner_retries", 0),
                                       budget=_numeric_summary(info.get("budget")),
                                       sources=_numeric_summary(info.get("source_budgets")),
+                                      reducing_wel=_numeric_summary(info.get("reducing_wel_budget")),
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     if has_transient:
