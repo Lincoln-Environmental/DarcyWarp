@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Equation checks for the isolated rectangular SFR port."""
+import math
+
+import numpy as np
+import pytest
+
+from DARCY_WARP_PACKAGE.physics.sfr import (
+    Reach, SFRNetwork, channel_smoothing, groundwater_exchange,
+    kinematic_residual, kinematic_storage, manning_depth, manning_flow,
+    sfr2_rectangular_infiltration, sfr2_unsat_bottom_flow, solve_steady_reach,
+)
+
+
+def make_reach(cell=None, bed_k=0.001):
+    return Reach(100.0, 2.0, 10.0, 0.5, bed_k, 0.001, 0.03, cell)
+
+
+def test_manning_and_smoothing():
+    reach = make_reach()
+    depth = 0.4
+    expected = 2.0 * depth ** (5.0 / 3.0) * math.sqrt(0.001) / 0.03
+    assert manning_flow(depth, reach) == pytest.approx(expected)
+    assert manning_depth(expected, reach) == pytest.approx(depth)
+    assert channel_smoothing(-1.0) == 0.0
+    assert channel_smoothing(0.0) == 0.0
+    assert channel_smoothing(5.0e-6) == pytest.approx(0.75)
+    assert channel_smoothing(1.0e-5) == 1.0
+
+
+def test_exchange_bed_clipping_and_fixed_cells():
+    reach = make_reach()
+    conductance = 0.001 * 100.0 * 2.0 / 0.5
+    assert groundwater_exchange(0.2, 11.0, reach) == pytest.approx(conductance * 0.8)
+    assert groundwater_exchange(0.2, 8.0, reach) == pytest.approx(-conductance * 0.7)
+    assert groundwater_exchange(0.2, 9.5, reach) == pytest.approx(-conductance * 0.7)
+    assert groundwater_exchange(0.2, 11.0, reach, connected=False) == 0.0
+    assert groundwater_exchange(0.0, 11.0, reach) == 0.0
+
+
+@pytest.mark.parametrize("head,upstream,lateral", [
+    (9.0, 1.0, 0.2), (12.0, 0.3, 0.0),
+    (12.0, 0.0, 0.0), (8.0, 0.01, 0.0), (8.0, 0.0, 0.0),
+])
+def test_steady_midpoint_and_water_balance(head, upstream, lateral):
+    reach = make_reach()
+    result = solve_steady_reach(reach, upstream=upstream, lateral=lateral, head=head)
+    assert result.depth >= 0.0
+    assert result.outflow >= 0.0
+    assert result.exchange >= -(upstream + lateral)
+    assert result.outflow == pytest.approx(upstream + lateral + result.exchange, abs=1.0e-11)
+    midpoint = upstream + 0.5 * lateral + 0.5 * result.exchange
+    assert manning_flow(result.depth, reach) == pytest.approx(midpoint, abs=1.0e-8)
+    if head == 12.0 and upstream == 0.0:
+        assert result.exchange > 0.0
+    if head == 8.0 and upstream == 0.01:
+        assert result.outflow == 0.0
+
+
+def test_no_exchange_midpoint():
+    reach = make_reach()
+    result = solve_steady_reach(reach, upstream=1.0, lateral=0.4, head=9.0, connected=False)
+    assert result.depth == pytest.approx(manning_depth(1.2, reach))
+    assert result.outflow == pytest.approx(1.4)
+    assert result.exchange == 0.0
+
+
+def network_fixture():
+    # Deliberately non-topological numbering, a split and a confluence,
+    # two reaches sharing one groundwater cell, and an external reach.
+    reaches = [
+        make_reach((0, 0, 0)), make_reach(None),
+        make_reach((0, 0, 1)), make_reach((0, 0, 0)),
+    ]
+    network = SFRNetwork(reaches, [(3, 1, 0.25), (3, 2, 0.75),
+                                  (1, 0, 1.0), (2, 0, 1.0)])
+    heads = np.array([[[9.0, 12.0]]])
+    inflow = np.array([0.0, 0.0, 0.0, 2.0])
+    lateral = np.array([0.1, 0.1, 0.1, 0.1])
+    return network, heads, inflow, lateral
+
+
+def test_network_mass_balance_and_duplicate_groundwater_cell():
+    network, heads, inflow, lateral = network_fixture()
+    result = network.solve_steady(heads, inflow=inflow, lateral=lateral)
+    assert result.upstream[1] == pytest.approx(0.25 * result.outflow[3])
+    assert result.upstream[2] == pytest.approx(0.75 * result.outflow[3])
+    assert result.upstream[0] == pytest.approx(result.outflow[1] + result.outflow[2])
+    assert result.groundwater_rhs[0, 0, 0] == pytest.approx(-result.exchange[0] - result.exchange[3])
+    assert result.groundwater_rhs[0, 0, 1] == pytest.approx(-result.exchange[2])
+    assert np.sum(result.outlet) + np.sum(result.groundwater_rhs) == pytest.approx(
+        np.sum(inflow) + np.sum(lateral), abs=1.0e-11)
+
+
+def test_network_rejects_cycle_and_incomplete_split():
+    reaches = [make_reach(), make_reach()]
+    with pytest.raises(ValueError, match="cycle"):
+        SFRNetwork(reaches, [(0, 1, 1.0), (1, 0, 1.0)])
+    with pytest.raises(ValueError, match="sum to one"):
+        SFRNetwork(reaches, [(0, 1, 0.8)])
+
+
+def test_network_masks():
+    network, heads, inflow, lateral = network_fixture()
+    fixed = np.array([[[True, False]]])
+    active = np.array([[[True, False]]])
+    result = network.solve_steady(heads, inflow=inflow, lateral=lateral, fixed=fixed, active=active)
+    np.testing.assert_array_equal(result.exchange, 0.0)
+    np.testing.assert_array_equal(result.groundwater_rhs, 0.0)
+
+
+def test_warp_steady_matches_python(request):
+    pytest.importorskip("warp")
+    solver_device = request.getfixturevalue("solver_device")
+    network, heads, inflow, lateral = network_fixture()
+    reference = network.solve_steady(heads, inflow=inflow, lateral=lateral)
+    for device in dict.fromkeys(("cpu", solver_device)):
+        actual = network.solve_steady(heads, inflow=inflow, lateral=lateral, device=device)
+        for name in ("depth", "stage", "upstream", "outflow", "exchange", "outlet", "groundwater_rhs"):
+            np.testing.assert_allclose(getattr(actual, name), getattr(reference, name),
+                                       rtol=1.0e-10, atol=1.0e-9)
+
+
+def test_kinematic_branches():
+    args = (1.0, 2.0, 3.0, 5.0, 0.2, 0.3, 0.4, 0.7, 0.02, 100.0, 0.7, 10.0)
+    assert kinematic_residual(*args, 2.0) == pytest.approx(0.02)
+    assert kinematic_residual(*args, 0.5) == pytest.approx(0.027)
+    assert kinematic_storage(0.2, 0.3, 0.4, 0.7, 100.0, 10.0, 2.0) == pytest.approx(-2.0)
+    assert kinematic_storage(0.2, 0.3, 0.4, 0.7, 100.0, 10.0, 0.5) == pytest.approx(3.0)
+
+
+def test_legacy_sfr2_infiltration_and_wave_capacity():
+    args = dict(depth=0.5, bed_k=0.1, unsat_k=0.05, wet_perimeter=2.0,
+                bed_thickness=0.5, max_area=20.0, length=10.0, flow_check=1.0e-8,
+                max_waves=100, ntrail=10, old_bottom_flow=0.0, near_zero=1.0e-12)
+    assert sfr2_unsat_bottom_flow(**args, wave_counts=[10]) == pytest.approx(1.0)
+    assert sfr2_unsat_bottom_flow(**args, wave_counts=[80]) == 0.0
+    assert sfr2_rectangular_infiltration(0.5, 0.1, 0.05, 0.5, 2.0, 10.0, 0.2, 1.0) == pytest.approx(0.01)
+    assert sfr2_rectangular_infiltration(0.5, 0.1, 0.05, 0.5, 2.0, 10.0, 0.2, 0.0) == 0.0
+
+
+@pytest.mark.parametrize("boundary_head", [9.0, 12.0])
+def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
+    """Matched-head SFR stage/exchange/outflow comparison, not coupled parity."""
+    import flopy
+
+    sim = flopy.mf6.MFSimulation(sim_name="sfr", sim_ws=str(tmp_path), exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(sim, time_units="SECONDS", nper=1, perioddata=[(1.0, 1, 1.0)])
+    flopy.mf6.ModflowIms(sim, outer_dvclose=1.0e-10, inner_dvclose=1.0e-11,
+                        rcloserecord=1.0e-10, outer_maximum=200, inner_maximum=200)
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=1, ncol=3, delr=100.0, delc=100.0,
+                           top=15.0, botm=0.0)
+    flopy.mf6.ModflowGwfic(gwf, strt=boundary_head)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=10.0)
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=[((0, 0, 0), boundary_head),
+                                                     ((0, 0, 2), boundary_head)])
+    reach = make_reach((0, 0, 1))
+    flopy.mf6.ModflowGwfsfr(
+        gwf, nreaches=1, packagedata=[
+            (0, reach.cell, reach.length, reach.width, reach.slope, reach.bed_top,
+             reach.bed_thickness, reach.bed_k, reach.manning_n, 0, 1.0, 0)],
+        connectiondata=[(0,)], perioddata={0: [(0, "INFLOW", 1.0)]},
+        maximum_depth_change=1.0e-10, maximum_iterations=200,
+        stage_filerecord="sfr.stg", budget_filerecord="sfr.cbc", save_flows=True)
+    flopy.mf6.ModflowGwfoc(gwf, head_filerecord="gwf.hds", saverecord=[("HEAD", "ALL")])
+    sim.write_simulation(silent=True)
+    success, output = sim.run_simulation(silent=True, report=True)
+    assert success, "\n".join(output)
+    heads = gwf.output.head().get_data()
+    result = SFRNetwork([reach], []).solve_steady(heads, inflow=[1.0], lateral=[0.0])
+    stage = flopy.utils.HeadFile(str(tmp_path / "sfr.stg"), text="STAGE", precision="double").get_data()
+    budget = flopy.utils.CellBudgetFile(str(tmp_path / "sfr.cbc"), precision="double")
+    gain = float(budget.get_data(text="GWF")[0]["q"].sum())
+    outlet = -float(budget.get_data(text="EXT-OUTFLOW")[0]["q"].sum())
+    assert result.stage[0] == pytest.approx(float(stage.ravel()[0]), abs=1.0e-7)
+    assert result.exchange[0] == pytest.approx(gain, abs=1.0e-7)
+    assert result.outflow[0] == pytest.approx(outlet, abs=1.0e-7)
+
+
+def test_warp_kinematic_and_sfr2_primitives(request):
+    wp = pytest.importorskip("warp")
+    from DARCY_WARP_PACKAGE.physics import sfr_kernels
+
+    @wp.kernel
+    def evaluate(waves: wp.array2d(dtype=wp.int32), result: wp.array2d(dtype=wp.float64)):
+        i = wp.tid()
+        courant = wp.float64(0.5)
+        if i == 1:
+            courant = wp.float64(2.0)
+        result[i, 0] = sfr_kernels.kinematic_residual(
+            wp.float64(1.0), wp.float64(2.0), wp.float64(3.0), wp.float64(5.0),
+            wp.float64(0.2), wp.float64(0.3), wp.float64(0.4), wp.float64(0.7),
+            wp.float64(0.02), wp.float64(100.0), wp.float64(0.7),
+            wp.float64(10.0), courant)
+        result[i, 1] = sfr_kernels.kinematic_storage(
+            wp.float64(0.2), wp.float64(0.3), wp.float64(0.4), wp.float64(0.7),
+            wp.float64(100.0), wp.float64(10.0), courant)
+        bottom_flow = sfr_kernels.sfr2_bottom_flow(
+            wp.float64(0.5), wp.float64(0.1), wp.float64(0.05),
+            wp.float64(2.0), wp.float64(0.5), wp.float64(20.0),
+            wp.float64(10.0), wp.float64(1.0e-8), waves, i, 100, 10,
+            wp.float64(0.0), wp.float64(1.0e-12))
+        result[i, 2] = bottom_flow
+        result[i, 3] = sfr_kernels.sfr2_rectangular_infiltration(
+            wp.float64(0.5), wp.float64(0.1), wp.float64(0.05),
+            wp.float64(0.5), wp.float64(2.0), wp.float64(10.0),
+            wp.float64(0.2), bottom_flow)
+
+    expected = np.array([[0.027, 3.0, 1.0, 0.01],
+                         [0.02, -2.0, 0.0, 0.0]])
+    solver_device = request.getfixturevalue("solver_device")
+    for device in dict.fromkeys(("cpu", solver_device)):
+        waves = wp.array(np.array([[10], [80]], dtype=np.int32), dtype=wp.int32, device=device)
+        result = wp.zeros((2, 4), dtype=wp.float64, device=device)
+        wp.launch(evaluate, dim=2, inputs=[waves], outputs=[result], device=device)
+        np.testing.assert_allclose(result.numpy(), expected, rtol=1.0e-12, atol=1.0e-12)
