@@ -1382,7 +1382,7 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells, host=False):
     from DARCY_WARP_PACKAGE.validation.npf662_reference import (
         ReferenceLinearControls, solve_reference_correction,
     )
-    from .npf662_sparse_cuda import CudaSparseMemoryError, factor_cuda_correction
+    from .npf662_sparse_cuda import CudaSparseMemoryError, CudaSparseUnavailableError, factor_cuda_correction
 
     device = wp.get_device(ident=workspace.device)
     use_cuda = device.is_cuda and not host
@@ -1394,10 +1394,10 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells, host=False):
     try:
         try:
             correction, checks = solve_reference_correction(**options, factorize=factorize)
-        except CudaSparseMemoryError as error:
+        except (CudaSparseMemoryError, CudaSparseUnavailableError) as error:
             fallback_reason = str(error)
             backend = 'scipy_superlu'
-            warn(f'{device}: CUDA sparse recovery could not allocate enough memory ({error}). '
+            warn(f'{device}: CUDA sparse recovery is unavailable ({error}). '
                  'Retrying the sparse correction on the CPU with SciPy SuperLU.',
                  RuntimeWarning, stacklevel=2)
             correction, checks = solve_reference_correction(**options)
@@ -1522,7 +1522,7 @@ def steady_sfr_stage_guess(*, case, head):
 
 
 def stream_recovery_step(*, workspace, reference, case, current, controls,
-                         physical_tolerance, relative_tolerance):
+                         physical_tolerance, relative_tolerance, use_cuda=False):
     """Try the routed SFR derivative after failure of the usual local direction.
 
     :param workspace: Accepted groundwater state and separate trial buffers.
@@ -1532,6 +1532,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     :param controls: Unchanged Newton and line search controls.
     :param physical_tolerance: Absolute flow tolerance.
     :param relative_tolerance: Relative flow tolerance.
+    :param use_cuda: Permit the optional CUDA sparse factorization for an exhausted solve.
     :return: Correction and checked production line-search diagnostics.
     """
     started = perf_counter()
@@ -1555,7 +1556,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
         return dict(linear_accepted=False, stopping='zero_diagonal', **metrics,
                     recovery_seconds=perf_counter() - started)
     record = assign_sparse_correction(workspace=workspace, matrix=restricted[enabled][:, enabled],
-                                      residual=residual[enabled], cells=cells[enabled], host=True)
+                                      residual=residual[enabled], cells=cells[enabled], host=not use_cuda)
     if record['linear_accepted']:
         search = search_direction(workspace=workspace, current=current, controls=controls,
             physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
@@ -1563,6 +1564,18 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
         record['search'] = search
     record.update(metrics, recovery_seconds=perf_counter() - started)
     return record
+
+
+def stream_recovery_record(*, recovery):
+    """Extract physical acceptance and work counters for one routed correction.
+
+    :param recovery: The checked solver's linear and line-search record.
+    :return: Routed correction statistics suitable for the public diagnostics.
+    """
+    search = recovery.get('search')
+    return dict(accepted=bool(search and search['accepted']), **{
+        key: recovery.get(key) for key in ('network_routing_evaluations', 'reach_routing_evaluations',
+            'jacobian_seconds', 'matrix_nonzeros', 'factorization_seconds', 'recovery_seconds', 'linear_backend')})
 
 
 def reference_recovery_step(*, workspace, reference, current, controls,
@@ -1856,6 +1869,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     sparse_recovery_updates = 0
     sparse_recovery_seconds = 0.
     stream_recovery_records = []
+    last_stream_recovery_outer = -1
     stream_stage_tried = False
     local_regularised_updates = 0
     corrected_recovery_updates = 0
@@ -2186,6 +2200,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if (workspace.has_sfr and mode == 1 and not polishing and not stream_recovery_tried
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_recovery_tried = True
+                last_stream_recovery_outer = outer
                 sparse_recovery_attempts += 1
                 deferred_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
                 recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
@@ -2193,10 +2208,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     relative_tolerance=relative_tolerance)
                 attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
                 corrected = recovery.get('search')
-                stream_recovery_records.append(dict(
-                    accepted=bool(corrected and corrected['accepted']), **{
-                        key: recovery.get(key) for key in ('network_routing_evaluations', 'reach_routing_evaluations', 'jacobian_seconds',
-                            'matrix_nonzeros', 'factorization_seconds', 'recovery_seconds', 'linear_backend')}))
+                stream_recovery_records.append(stream_recovery_record(recovery=recovery))
                 sparse_recovery_seconds += recovery['recovery_seconds']
                 if corrected is not None:
                     backtracks += max(len(corrected['trials']) - 1, 0)
@@ -2220,6 +2232,26 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if search['accepted']:
                 current=workspace.accept_trial(metrics=search['metrics'])
                 accepted=True;break
+        if (not accepted and not polishing and workspace.has_sfr and krylov_budget > 0
+                and last_stream_recovery_outer != outer):
+            last_stream_recovery_outer = outer
+            sparse_recovery_attempts += 1
+            recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
+                current=current, controls=controls, physical_tolerance=physical_tolerance,
+                relative_tolerance=relative_tolerance, use_cuda=True)
+            attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
+            stream_recovery_records.append(stream_recovery_record(recovery=recovery))
+            sparse_recovery_seconds += recovery['recovery_seconds']
+            corrected = recovery.get('search')
+            if corrected is not None:
+                backtracks += max(len(corrected['trials']) - 1, 0)
+                if corrected['accepted']:
+                    current = workspace.accept_trial(metrics=corrected['metrics'])
+                    sparse_recovery_updates += 1
+                    accepted = True
+            if progress_callback is not None:
+                progress_callback('Checked routed SFR recovery', accepted=accepted,
+                                  backend=recovery.get('linear_backend'), physical_rms=current['physical_rms'])
         if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
             sparse_started = perf_counter()
             sparse_recovery_attempts += 1

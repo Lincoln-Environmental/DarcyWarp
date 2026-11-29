@@ -83,9 +83,15 @@ def test_dbd_history_advances_only_on_accepted_corrections(solver_device):
     np.testing.assert_allclose(dbd.previous.numpy(), np.zeros(4))
 
 
-@pytest.mark.parametrize('memory_failure', [None, 'estimate', 'allocation'])
-def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memory_failure):
-    """Force checked recovery and verify its backend and physical endpoint."""
+@pytest.mark.parametrize('cuda_failure', [None, 'estimate', 'allocation', 'unavailable'])
+def test_npf_sparse_recovery_uses_solve_device(*, solver_device, monkeypatch, cuda_failure):
+    """Force checked recovery and verify its backend and physical endpoint.
+
+    :param solver_device: Warp CPU or CUDA device.
+    :param monkeypatch: Pytest fixture for failure injection.
+    :param cuda_failure: Optional forced failure of the CUDA sparse factorization.
+    :return: None.
+    """
     import warp as wp
 
     from DARCY_WARP_PACKAGE.solvers import npf662_newton, npf662_sparse_cuda
@@ -103,17 +109,18 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memor
         pytest.fail('CUDA sparse recovery invoked a CPU sparse solver')
 
     on_cuda = wp.get_device(ident=solver_device).is_cuda
-    if memory_failure is not None and not on_cuda:
-        pytest.skip('CUDA memory recovery requires a GPU')
+    if cuda_failure is not None and not on_cuda:
+        pytest.skip('CUDA sparse fallback requires a GPU')
     warning = nullcontext()
     if on_cuda:
-        sparse_api = pytest.importorskip('nvmath.sparse.advanced')
-        if memory_failure is None:
+        if cuda_failure != 'unavailable':
+            sparse_api = pytest.importorskip('nvmath.sparse.advanced')
+        if cuda_failure is None:
             monkeypatch.setattr(npf662_reference, 'splu', forbid_cpu_factor)
             monkeypatch.setattr(npf662_reference, 'spsolve', forbid_cpu_factor)
         else:
             warning = pytest.warns(RuntimeWarning, match='Retrying the sparse correction on the CPU')
-            if memory_failure == 'estimate':
+            if cuda_failure == 'estimate':
                 factorize = npf662_sparse_cuda.factor_cuda_correction
 
                 def no_free_memory(*, device, matrix, rhs):
@@ -121,13 +128,18 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memor
                     return factorize(device=limited_device, matrix=matrix, rhs=rhs)
 
                 monkeypatch.setattr(npf662_sparse_cuda, 'factor_cuda_correction', no_free_memory)
-            else:
+            elif cuda_failure == 'allocation':
                 from cuda.core import CUDAOutOfMemoryError
 
                 def allocation_failed(*args, **kwargs):
                     raise CUDAOutOfMemoryError('simulated device allocation failure')
 
                 monkeypatch.setattr(sparse_api.DirectSolver, 'factorize', allocation_failed)
+            else:
+                def missing_factorizer(*args, **kwargs):
+                    raise npf662_sparse_cuda.CudaSparseUnavailableError('optional cuDSS dependency unavailable')
+
+                monkeypatch.setattr(npf662_sparse_cuda, 'factor_cuda_correction', missing_factorizer)
     monkeypatch.setattr(npf662_newton, 'search_direction', reject_krylov)
     shape = (1, 1, 4)
     with groundwater_model(device=solver_device, shape=shape,
@@ -144,11 +156,12 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memor
     np.testing.assert_allclose(head, [[[13., 12., 11., 10.]]], atol=1e-12, rtol=0.)
     assert len(attempts) == 1
     assert attempts[0]['linear_accepted']
-    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda and memory_failure is None else 'scipy_superlu')
+    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda and cuda_failure is None else 'scipy_superlu')
     assert info['sparse_recovery_backends'] == {attempts[0]['linear_backend']: 1}
     assert info['sparse_recovery_seconds'] > 0.
-    if memory_failure is not None:
-        reason = '0 bytes free on the GPU' if memory_failure == 'estimate' else 'CUDA ran out of memory'
+    if cuda_failure is not None:
+        reason = {'estimate': '0 bytes free on the GPU', 'allocation': 'CUDA ran out of memory',
+                  'unavailable': 'optional cuDSS dependency unavailable'}[cuda_failure]
         assert reason in attempts[0]['linear_fallback_reason']
 
 

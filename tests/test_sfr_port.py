@@ -129,6 +129,40 @@ def test_sparse_sfr_recovery_routes_downstream_only(*, transient):
     assert counts == dict(network_routing_evaluations=5, reach_routing_evaluations=15)
 
 
+def test_coupled_sfr_recovers_after_unusable_linear_directions(*, solver_device):
+    """Exercise routed recovery when the normal directions fail their linear gate.
+
+    :param solver_device: Warp CPU or CUDA device.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    shape = (1, 1, 6)
+    conduit = np.ones(shape)
+    fixed = np.array([[[True, False, False, False, False, True]]])
+    initial = np.array([[[12., 11.2, 10., 11.5, 10.5, 10.]]])
+    network = SFRNetwork(reaches=[make_reach(cell=(0, 0, i)) for i in range(1, 5)],
+                         connections=[(i, i + 1, 1.) for i in range(3)])
+    package = SFRPackage(network=network, inflow=np.array([4., 0., 0., 0.]), lateral=np.zeros(4),
+                         depth_tolerance=1.e-9)
+    with WarpDarcySolver3D(nx=6, ny=1, nz=1, dx=1., dy=1., device=solver_device,
+                           implementation='fast', formulation='mf6_6_6_2_npf') as model:
+        model.build_from_layers(z_interfaces=np.array([[[14.] * 6], [[0.] * 6]]),
+            kx_field=conduit, ky_field=conduit, kz_field=conduit, active=np.ones(shape, dtype=bool),
+            bc_mask=fixed, bc_values=initial, initial_head=initial, sfr_packages=(package,))
+        ordinary, expected = model.solve(return_info=True, npf_preconditioner='diagonal')
+        assert expected['converged']
+        model.update_initial_head(initial_head=initial)
+        constrained, actual = model.solve(return_info=True, npf_preconditioner='diagonal',
+            max_cycles=1, max_outer=25, npf_krylov_method='fgmres',
+            npf_newton_controls=NPF662NewtonControls(linear_minimum_reduction=.9999))
+    assert actual['converged']
+    np.testing.assert_allclose(constrained, ordinary, atol=1.e-7, rtol=0.)
+    assert any(entry['accepted'] for entry in actual['routed_sfr_recovery'])
+
+
 def test_network_rejects_cycle_and_incomplete_split():
     reaches = [make_reach(), make_reach()]
     with pytest.raises(ValueError, match="cycle"):

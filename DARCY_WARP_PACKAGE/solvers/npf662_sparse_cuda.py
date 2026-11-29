@@ -8,6 +8,10 @@ class CudaSparseMemoryError(RuntimeError):
     """The CUDA sparse correction could not be allocated."""
 
 
+class CudaSparseUnavailableError(RuntimeError):
+    """The optional CUDA sparse solver could not be imported."""
+
+
 @contextmanager
 def factor_cuda_correction(*, device, matrix, rhs):
     """Factor one equilibrated Newton matrix on CUDA for its correction solves.
@@ -17,14 +21,15 @@ def factor_cuda_correction(*, device, matrix, rhs):
     :param rhs: Initial equilibrated right-hand side.
     :yields: A function that solves for a new equilibrated right-hand side.
     :raises CudaSparseMemoryError: If the device cannot accommodate the sparse solve.
-    :raises RuntimeError: If GPU sparse recovery is unavailable or fails.
+    :raises CudaSparseUnavailableError: If the optional CUDA sparse solver is absent.
+    :raises RuntimeError: If GPU sparse recovery fails.
     """
     try:
         from cuda.core import CUDAError, CUDAOutOfMemoryError
         from nvmath.bindings.cudss import Status, cuDSSError
         from nvmath.sparse.advanced import DirectSolver, ExecutionCUDA
     except (ImportError, OSError) as error:
-        raise RuntimeError('CUDA sparse recovery requires nvmath-python and NVIDIA cuDSS') from error
+        raise CudaSparseUnavailableError('CUDA sparse recovery requires nvmath-python and NVIDIA cuDSS') from error
 
     execution = ExecutionCUDA(device_id=device.ordinal,
         hybrid_memory_mode_options={'hybrid_memory_mode': False})

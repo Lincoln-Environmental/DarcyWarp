@@ -102,6 +102,10 @@ factored a matrix with 613 nonzero entries. A CUDA run spent `4.87 ms`
 constructing the Jacobian and `8.29 ms` in total recovery, compared with
 `26.1 ms` and `29.4 ms` using full-network routes. The recalculation still
 scales quadratically in the worst case of a single serial chain.
+If all ordinary linear directions fail, routed recovery can also use
+cuDSS on a CUDA solve. Missing optional CUDA libraries or unavailable
+device memory fall back to CPU SuperLU. Both paths require the same
+production physical line search and final acceptance.
 
 ## Verification scope
 
