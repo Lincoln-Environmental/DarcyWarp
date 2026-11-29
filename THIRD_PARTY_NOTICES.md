@@ -68,3 +68,15 @@ is an external dependency installed by the environment, not vendored into
 DarcyWarp.
 
 NVIDIA does not sponsor, endorse or certify DarcyWarp.
+
+
+## Experimental streamflow routing translations
+
+The isolated development modules DARCY_WARP_PACKAGE/physics/sfr.py and
+DARCY_WARP_PACKAGE/physics/sfr_kernels.py adapt selected numerical routines
+from the USGS MODFLOW 6.6.2 SFR source (CC0-1.0, subject to the upstream
+licence qualifications). Their AGPL-3.0-or-later implementations are
+not an official USGS release. The legacy SFR2 infiltration equations
+reference USGS MODFLOW-2005 gwf2sfr7.f (source provenance and version
+identified in [docs/SFR_PORT.md](docs/SFR_PORT.md)). This is an incomplete
+development port, not a claim of full SFR or SFR2 compatibility.
