@@ -226,6 +226,52 @@ def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned
             assert step['evt']['outflow'] == pytest.approx(rates, abs=1e-6)
 
 
+def test_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, pinned_mf6):
+    """Match RCHA/EVTA multiplier resets and inheritance in native MF6 6.6.2.
+
+    :param tmp_path: Independent workspaces for both solvers.
+    :param solver_device: Warp CPU or CUDA execution device.
+    :param pinned_mf6: Native MODFLOW 6.6.2 executable.
+    :return: None.
+    """
+    archive = tmp_path / 'native'
+    simulation = flopy.mf6.MFSimulation(sim_name='auxiliary', sim_ws=archive, exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(simulation=simulation, time_units='days', nper=5, perioddata=[(1., 1, 1.)] * 5)
+    flopy.mf6.ModflowIms(simulation=simulation, outer_dvclose=1.e-10, inner_dvclose=1.e-11,
+                         rcloserecord=[1.e-11, 'STRICT'])
+    gwf = flopy.mf6.ModflowGwf(simulation=simulation, modelname='auxiliary', save_flows=True)
+    flopy.mf6.ModflowGwfdis(model=gwf, nlay=1, nrow=1, ncol=4, length_units='meters', delr=2., delc=3.,
+                            top=10., botm=0.)
+    flopy.mf6.ModflowGwfic(model=gwf, strt=9.)
+    flopy.mf6.ModflowGwfnpf(model=gwf, icelltype=0, k=1.)
+    flopy.mf6.ModflowGwfsto(model=gwf, iconvert=0, ss=.005, transient={0: True})
+    flopy.mf6.ModflowGwfchd(model=gwf, stress_period_data=[((0, 0, 0), 9.), ((0, 0, 3), 9.)])
+    multipliers = {0: np.full((1, 1, 4), .5), 3: np.full((1, 1, 4), .25)}
+    recharge = {0: [[0., .01, .01, 0.]], 1: [[0., .02, .02, 0.]]}
+    evaporation = {0: [[0., .005, .005, 0.]], 1: [[0., .01, .01, 0.]]}
+    flopy.mf6.ModflowGwfrcha(model=gwf, recharge=recharge, auxiliary=['multiplier'], auxmultname='multiplier',
+                             aux=multipliers)
+    flopy.mf6.ModflowGwfevta(model=gwf, surface=10., depth=5., rate=evaporation,
+                             auxiliary=['multiplier'], auxmultname='multiplier', aux=multipliers)
+    flopy.mf6.ModflowGwfoc(model=gwf, head_filerecord='auxiliary.hds', budget_filerecord='auxiliary.cbc',
+                           saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    simulation.write_simulation(silent=True)
+    success, messages = simulation.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(messages)
+    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device, verbose=False)
+    assert report['accepted_steps'] == 5
+    with (flopy.utils.HeadFile(archive / 'auxiliary.hds', precision='double') as native,
+          flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
+        np.testing.assert_allclose(computed.get_alldata(), native.get_alldata(), atol=1.e-7, rtol=0.)
+    with flopy.utils.CellBudgetFile(archive / 'auxiliary.cbc', precision='double') as native:
+        for step in report['steps']:
+            index = (step['kstp'] - 1, step['kper'] - 1)
+            rates = native.get_data(kstpkper=index, text='EVTA')[0]['q']
+            assert step.get('evt', {}).get('outflow', 0.) == pytest.approx(-rates.sum(), abs=1.e-8)
+        rates = [native.get_data(kstpkper=(0, period), text='RCHA')[0]['q'].sum() for period in range(5)]
+        np.testing.assert_allclose(rates, [.06, 0., 0., .06, .06], atol=1.e-12, rtol=0.)
+
+
 @pytest.mark.parametrize('convertible', [False, True])
 def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible):
     """Match native barrier resistance, multipliers, closure, inheritance and removal.

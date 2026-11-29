@@ -325,7 +325,10 @@ against native MF6. The routing backend remains explicitly selectable.
   `6.05e-11`. Stock MF6 6.6.2 rejects the published multi-record binary
   starting-head array. The archive's MF6 6.1.0 accepts that layout and gives
   first-step maximum/RMS head differences of `1.24e-3`/`5.59e-5 ft`.
-  The regional history and the preferred head tolerance remain unqualified.
+  The archived 6.1.0 run reached all 661 timesteps. A separate 6.6.2 run
+  with equivalent binary headers exposed an RCHA/EVTA auxiliary reset
+  at period 2. The importer now follows the pinned 6.6.2 behavior.
+  Regional history and the preferred head tolerance remain unqualified.
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9 m` on CPU and `5.66e-7`/`3.61e-7 m` on CUDA.
   The original USGS `test036_twrihfb_nr` converges on both backends with

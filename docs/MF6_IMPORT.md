@@ -122,6 +122,9 @@ head is written to the accepted output.
   segments, optional surface-rate fraction and array receiving layers. The
   3D solver retains individual EVT records and sums their volumetric fluxes
   per cell. The result reports realised EVT inflow, outflow and net rate.
+- RCHA and EVTA with `AUXMULTNAME` follow MF6 6.6.2 array-loader semantics.
+  An explicit `PERIOD` block resets an omitted auxiliary multiplier to
+  zero. A stress period without a new block inherits the previous multiplier.
 - SFR supports wide and tabular channel sections, per-reach groundwater
   exchange, diversion priorities, separate rainfall, runoff and evaporation,
   fixed-stage and inactive reaches, and optional kinematic channel storage.

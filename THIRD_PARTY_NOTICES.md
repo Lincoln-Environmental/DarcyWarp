@@ -79,7 +79,8 @@ and `SmoothingFunctions.f90`. `physics/evt_3d.py` and the corresponding NPF
 kernels adapt the groundwater EVT equations in `gwf-evt.f90`.
 `physics/hfb_3d.py` follows `condsat_modify` in `gwf-hfb.f90`, and
 `physics/npf662_layers.py` follows the DIS vertical connection geometry in
-`Connections.f90`. These adaptations
+`Connections.f90`. Array auxiliary stress-period resets follow
+`bndgrid_reset` in `Mf6FileGridInput.f90`. These adaptations
 carry the AGPL-3.0-or-later licence. The upstream CC0-1.0 attribution and USGS
 licence qualifications are described above.
 

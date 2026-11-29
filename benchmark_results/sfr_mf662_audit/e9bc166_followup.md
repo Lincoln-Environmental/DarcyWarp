@@ -16,6 +16,7 @@ native MF6 6.6.2. Head and flow differences use the original model units.
 | Zero flow and zero absolute tolerance | `0/0` produced a rejected NaN despite zero residual | The scaled residual is exactly zero. A nonzero residual with zero allowance fails. |
 | Binary head gates | Per-record offsets hid drift. A calculated NaN could pass the maximum-error gate. | A verified floating component uses one initial offset, drift is reported separately, and missing or invalid calculated heads fail qualification. |
 | Segmented EVT | FloPy 3.12 exposed `pxdp1` where the importer read `pxdp_0` | The importer validates both actual field layouts and their paired fractions. The original native EVT/EVTA regression passes under FloPy 3.12. |
+| Array `AUXMULTNAME` | A new RCHA or EVTA period block inherited its omitted auxiliary multiplier | MF6 6.6.2 resets that multiplier to zero. Periods without a block keep the previous setting. Native head and package-budget tests confirm both transitions. |
 | Confined initial guesses | A normal Warp CPU transient could run the independent physical evaluator during setup | An anchor eligibility check bypasses that evaluation where storage or supported boundary restraint already grounds the system. |
 
 ## Native comparisons
@@ -34,6 +35,11 @@ fallback tests passed in a focused CUDA run of 176 tests. Its CPU counterpart
 passed 135 tests with 4 CUDA-only skips. The additional safeguard checks
 passed a 23-test focused run and the unchanged 101-step `p01` comparison on
 both backends.
+An immutable snapshot containing the final safeguard change passed 223
+tests in CPU mode, with 9 skips and 10 legacy-grid comparisons deselected.
+The matching frozen CUDA run passed 232 tests with 10 deselections.
+After the auxiliary reset change, the affected suites passed 140 on CUDA
+and 136 on CPU with four CUDA-only skips in CPU mode.
 
 | Model | Accepted steps CPU and CUDA | CUDA max / RMS head difference | Result |
 | --- | ---: | ---: | --- |
@@ -74,6 +80,10 @@ The corresponding maximum reach continuity residual was `6.00e-11`
 and maximum network residual was `8.06e-8` in model flow units. The
 wide model gave `8.34e-9 / 1.40e-9 m`, maximum reach continuity
 `3.46e-11` and network residual `5.49e-9`.
+Peak reported Warp pool use was 1,624 MiB on both million-cell CUDA
+routes. The sparse CPU backend performed 15 reach-head downloads and
+65 sparse uploads over four steps. Both CUDA runs recorded zero
+independent endpoint evaluations.
 
 On CPU, downstream-only sparse recovery reproduced every derivative
 from full routing on two synthetic 3,000-reach graphs. On 300 independent
@@ -88,19 +98,28 @@ approximation continues to use the local MF6-style derivative.
 The original Middle Humboldt model imports with HFB and vertical
 pass-through cells. MF6 6.6.2 rejects the archival starting-head binary
 because it contains six layer headers. The archive's MF6 6.1.0 reads it
-and saves native states. The original default DarcyWarp CUDA run stopped
+and reached normal termination after all 661 steps. The original default DarcyWarp CUDA run stopped
 at period 1, step 1 with a groundwater RMS residual of `1.298 ft³/day`
 and relative imbalance of `2.39e-4`. Evaluating the first 6.1.0 endpoint
 in DarcyWarp independently gave RMS `1.13e-3 ft³/day` and relative
 imbalance `3.31e-7`. With routed sparse recovery after stalled saturated
 directions, the original first timestep passed physical acceptance in 30
 iterations with relative cell imbalance `6.05e-11` and head-equivalent RMS
-residual `7.40e-12 ft`. The first-step head maximum/RMS differences were
+residual `7.40e-12 ft`. An independent evaluation at the saved endpoint
+gave RMS groundwater residual `1.69e-7 ft³/day` and signed imbalance
+`8.28e-8 ft³/day`. The first-step head maximum/RMS differences were
 `1.24e-3`/`5.59e-5 ft` against archived MF6 6.1.0 and
 `1.90e-3`/`7.14e-5 ft` against MF6 6.6.2. The second reference used a
 separate scratch copy with losslessly converted binary record headers and
-unchanged physical data. The full 661-step regional comparison and the
-preferred head tolerance remain open.
+unchanged physical data. The next step exposed RCHA and EVTA auxiliary
+multiplier inheritance. In the version with incorrect forcing, the
+period-2 head maximum/RMS differences against MF6 6.6.2 were `606.35`/
+`6.23 ft`. `bndgrid_reset` confirms that MF6 6.6.2 resets AUXVAR before
+reading each new block, so these two array packages apply zero flux in
+that period. With the corrected importer, the independent DarcyWarp
+groundwater RMS residual at the same native endpoint dropped from
+`841.83` to `1.35e-3 ft³/day`. The full 661-step regional comparison and
+the preferred head tolerance remain open.
 
 The original `Sfr2weltab` ran to normal termination under MODFLOW-NWT
 1.3.0. DarcyWarp covers legacy infiltration, moisture-dependent

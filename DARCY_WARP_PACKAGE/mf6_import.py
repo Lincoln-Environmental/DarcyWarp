@@ -857,6 +857,38 @@ def _array_auxiliary_index(*, package, auxiliary_name):
         raise UnsupportedMF6Model(f'{package.package_type.upper()}: unknown AUXMULTNAME {auxiliary_name}') from error
 
 
+def _array_multiplier_schedule(*, package, nper, fields):
+    """Apply the MF6 6.6.2 array-loader auxiliary reset at explicit PERIOD blocks.
+
+    MF6's BoundGridInputType resets AUXVAR to zero before reading a new
+    block. A stress period without a block retains the previous values.
+
+    :param package: FloPy RCHA or EVTA package.
+    :param nper: Number of stress periods.
+    :param fields: Transient native array names that can open a period block.
+    :return: Per-period multiplier fields or scalar defaults.
+    :raises UnsupportedMF6Model: If the selected auxiliary name is invalid.
+    """
+    name = _data(package, 'auxmultname')
+    if name is None:
+        return [1.] * nper
+    index = _array_auxiliary_index(package=package, auxiliary_name=str(name).lower())
+    explicit = package.aux.get_data(apply_mult=True) or {}
+    periods = {period for period, value in explicit.items() if value is not None}
+    for field in fields:
+        values = getattr(package, field).get_data() or {}
+        periods.update(period for period, value in values.items() if value is not None)
+    periods.update(header.get_transient_key() for header in package.blocks['period'].block_headers)
+    current = 0.
+    result = []
+    for period in range(nper):
+        if period in periods:
+            values = explicit.get(period)
+            current = values[index] if values is not None else 0.
+        result.append(current)
+    return result
+
+
 def _referenced_series(*, records, series):
     """Find TS6 values used by one inherited or explicit package list.
 
@@ -1112,23 +1144,14 @@ def _schedules(model):
         elif package.package_type == "rcha":
             recharge = _array_schedule(package.recharge, nper, 0.0)
             layers = _array_schedule(package.irch, nper, 0)
-            multiplier = _data(package, 'auxmultname')
-            if multiplier is not None:
-                index = _array_auxiliary_index(package=package, auxiliary_name=str(multiplier).lower())
-                auxiliary = _array_schedule(package.aux, nper, None)
-                recharge = [rate * values[index] if values is not None else 0.
-                            for rate, values in zip(recharge, auxiliary, strict=True)]
+            multiplier = _array_multiplier_schedule(package=package, nper=nper, fields=('recharge', 'irch'))
+            recharge = [rate * values for rate, values in zip(recharge, multiplier, strict=True)]
             result.append((package, recharge, layers))
         elif package.package_type == 'evta':
-            multiplier = _data(package, 'auxmultname')
-            multipliers = [1.] * nper
-            if multiplier is not None:
-                auxiliary = str(multiplier).lower()
-                index = _array_auxiliary_index(package=package, auxiliary_name=auxiliary)
-                multipliers = [values[index] if values is not None else 0.
-                               for values in _array_schedule(package.aux, nper, None)]
+            field_names = ('surface', 'rate', 'depth', 'ievt')
+            multipliers = _array_multiplier_schedule(package=package, nper=nper, fields=field_names)
             fields = [_array_schedule(getattr(package, name), nper, 0.)
-                      for name in ('surface', 'rate', 'depth', 'ievt')]
+                      for name in field_names]
             result.append((package, list(zip(*fields, multipliers, strict=True)), None))
         else:
             result.append((package, _list_schedule(package, nper), None))
