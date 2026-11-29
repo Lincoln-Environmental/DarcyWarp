@@ -433,6 +433,36 @@ def _list_schedule(package, nper):
     return result
 
 
+def _sfr_cross_section(*, package, filename, tables):
+    """Load dimensionless SFR TAB6 data without changing the model files.
+
+    :param package: FloPy SFR package owning the table reference.
+    :param filename: Table name relative to the groundwater model.
+    :param tables: Cache of parsed cross-section tables.
+    :return: Station fraction, bed height and roughness per cross-section point.
+    :raises ValueError: If the table cannot be loaded or has invalid dimensions.
+    """
+    from flopy.mf6 import ModflowUtlsfrtab
+
+    file = Path(str(filename)).as_posix()
+    if file not in tables:
+        table = next((entry for entry in package.parent.packagelist
+                      if entry.package_type == 'sfrtab' and Path(entry.filename).as_posix() == file), None)
+        if table is None:
+            table = ModflowUtlsfrtab(model=package.parent, loading_package=True, filename=file)
+            try:
+                table.load(strict=True)
+            except (OSError, ValueError, RuntimeError) as error:
+                raise ValueError(f'Could not load SFR TAB6 file {file}') from error
+        points = _data(table, 'table')
+        columns = _data(table, 'ncol')
+        if columns not in (2, 3) or points is None or len(points) != _data(table, 'nrow') or not len(points):
+            raise ValueError(f'Invalid SFR TAB6 dimensions in {file}')
+        roughness = points['manfraction'] if columns == 3 else np.ones(len(points))
+        tables[file] = tuple(zip(points['xfraction'], points['height'], roughness, strict=True))
+    return tables[file]
+
+
 def _sfr_schedule(*, package, shape, nper):
     """Translate an SFR network and its cumulative period settings.
 
@@ -447,21 +477,18 @@ def _sfr_schedule(*, package, shape, nper):
     count = int(_data(package, 'nreaches'))
     reaches = [None] * count
     fractions = np.zeros(count)
+    nominal_width = np.zeros(count)
     links = np.zeros(count, dtype=int)
     diversion_counts = np.zeros(count, dtype=int)
     try:
-        tables = {Path(table.filename).as_posix(): table for table in package.parent.packagelist
-                  if table.package_type == 'sfrtab'}
+        tables = {}
         cross_sections = {}
         for record in _data(package, 'crosssections', ()):
             index = int(record['ifno'])
-            file = Path(str(record['tab6_filename'])).as_posix()
-            if not 0 <= index < count or index in cross_sections or file not in tables:
-                raise ValueError(f'invalid or unavailable SFR TAB6 file {file} for reach {index + 1}')
-            table = tables[file]
-            points = _data(table, 'table')
-            roughness = points['manfraction'] if int(_data(table, 'ncol')) == 3 else np.ones(len(points))
-            cross_sections[index] = tuple(zip(points['xfraction'], points['height'], roughness, strict=True))
+            file = record['tab6_filename']
+            if not 0 <= index < count or index in cross_sections:
+                raise ValueError(f'invalid SFR TAB6 file {file} for reach {index + 1}')
+            cross_sections[index] = _sfr_cross_section(package=package, filename=file, tables=tables)
         for record in _data(package, 'packagedata'):
             idx = int(record['ifno'])
             if idx < 0 or idx >= count or reaches[idx] is not None:
@@ -471,6 +498,7 @@ def _sfr_schedule(*, package, shape, nper):
                         or (isinstance(cellid, (tuple, list)) and tuple(cellid) == (-1, -1, -1)))
             cell = None if external else _cell(cellid, shape)
             width = record['rwid']
+            nominal_width[idx] = width
             points = tuple((x * width, z, roughness) for x, z, roughness in cross_sections.get(idx, ()))
             if len(points) == 1:
                 width = points[0][0]
@@ -585,6 +613,9 @@ def _sfr_schedule(*, package, shape, nper):
                             raise ValueError(f'unknown DIVERSION {key}')
                         index = diversion_index[diversion_ids[key]]
                         value = entry['sfrsetting_data_1']
+                    elif keyword == 'CROSS_SECTION':
+                        points = _sfr_cross_section(package=package, filename=value, tables=tables)
+                        value = tuple((x * nominal_width[reach], z, roughness) for x, z, roughness in points)
                     elif keyword not in {'INFLOW', 'RAINFALL', 'EVAPORATION', 'RUNOFF', 'STATUS', 'STAGE',
                                          'UPSTREAM_FRACTION', 'MANNING', 'BEDK'}:
                         raise ValueError(f'unsupported period setting {keyword} {value}')
@@ -619,6 +650,7 @@ def _sfr_forcing(*, records, controls, series_values):
     fractions = controls['upstream_fraction'].copy()
     manning = None
     bed_k = None
+    cross_sections = None
     status_codes = {'INACTIVE': 0, 'ACTIVE': 1, 'SIMPLE': -1}
     for record in records:
         index = int(record['ifno'])
@@ -628,6 +660,11 @@ def _sfr_forcing(*, records, controls, series_values):
             if setting not in status_codes:
                 raise UnsupportedMF6Model(f'SFR: unsupported reach status {setting}')
             status[index] = status_codes[setting]
+            continue
+        if keyword == 'CROSS_SECTION':
+            if cross_sections is None:
+                cross_sections = [None] * len(inflow)
+            cross_sections[index] = record['sfrsetting_data']
             continue
         value = _number(record['sfrsetting_data'], f'SFR {keyword}', series_values=series_values)
         if value < 0.0 and keyword not in {'RUNOFF', 'STAGE'}:
@@ -653,14 +690,20 @@ def _sfr_forcing(*, records, controls, series_values):
                 bed_k = network.geometry[:, 4].copy()
             bed_k[index] = value
         else:
-            reach = network.reaches[index]
-            width = reach.width
-            if reach.cross_section:
-                width = reach.cross_section[-1][0] - reach.cross_section[0][0]
-            rainfall[index] = value * reach.length * width
+            rainfall[index] = value
     try:
+        for index in np.flatnonzero(rainfall):
+            reach = network.reaches[index]
+            table = None if cross_sections is None else cross_sections[index]
+            points = reach.cross_section if table is None else table
+            width = reach.width
+            if len(points) == 1:
+                width = points[0][0]
+            elif points:
+                width = points[-1][0] - points[0][0]
+            rainfall[index] *= reach.length * width
         return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values,
-            rainfall=rainfall, evaporation=evaporation,
+            rainfall=rainfall, evaporation=evaporation, cross_sections=cross_sections,
             reach_status=status, constant_stage=stage, manning_values=manning, bed_k_values=bed_k,
             **dict(controls, upstream_fraction=fractions))
     except ValueError as error:
@@ -1104,11 +1147,25 @@ def _sfr_step_output(*, schedules, results):
     """
     packages = [package for package, unused_rows, unused_controls in schedules
                 if package.package_type == 'sfr']
-    return {package.package_name: {name: getattr(result, name).tolist()
-                                  for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet', 'lateral', 'diversion',
-                                               'storage', 'storage_volume', 'kinematic_residual', 'connection_flows',
-                                               'rainfall', 'runoff', 'evaporation')}
+    fields = ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet', 'lateral', 'diversion',
+              'storage', 'storage_volume', 'kinematic_residual', 'connection_flows', 'rainfall', 'runoff', 'evaporation')
+    return {package.package_name: {name: getattr(result, name).tolist() for name in fields}
             for package, result in zip(packages, results, strict=True)}
+
+
+def _sfr_output_topology(*, schedules):
+    """Describe the zero-based edge order shared by all accepted stream budgets.
+
+    :param schedules: FloPy package schedule records and static geometry.
+    :return: Per-package ordinary and diversion edge coordinates.
+    """
+    topology = {}
+    for package, unused_records, controls in schedules:
+        if package.package_type == 'sfr':
+            network = controls['network']
+            topology[package.package_name] = dict(connection_sources=network.connection_sources.tolist(),
+                connection_targets=network.connection_targets.tolist(), diversion_edges=network.diversions)
+    return topology
 
 
 def _regional_anchored_cell_head_tolerance(*, model):
@@ -1582,6 +1639,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     partial_path.rename(head_path)
     output_seconds += perf_counter() - output_started
     report = dict(model=model.name, shape=list(model.shape), device=device,
+                  sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
                   model_construction_seconds=import_seconds + model_assignment_seconds,
                   head_output_seconds=output_seconds,

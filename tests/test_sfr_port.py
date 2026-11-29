@@ -234,6 +234,11 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
         first_period.append((2, 'INFLOW', 2.))
     final_period = [(0, 'INFLOW', 0.8), (1, 'UPSTREAM_FRACTION', .6),
                     (2, 'UPSTREAM_FRACTION', .4), (1, 'MANNING', .025), (3, 'BEDK', .003)]
+    if tabular:
+        replacement = [(x, z * .8, n) for x, z, n in table]
+        flopy.mf6.ModflowUtlsfrtab(gwf, nrow=len(replacement), ncol=3,
+                                  filename='updated.tab', table=replacement)
+        final_period.append((2, 'CROSS_SECTION', 'updated.tab'))
     flopy.mf6.ModflowGwfsfr(gwf, pname='stream', nreaches=4, packagedata=data,
         storage=storage or None, crosssections=cross_sections,
         initialstages=[(i, 10.7 - 0.1 * i) for i in range(4)] if storage else None,

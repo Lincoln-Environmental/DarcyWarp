@@ -706,13 +706,13 @@ class SFRRouter:
         self.modes = ReachModes()
         self.modes.status = wp.array(data=reach_status, dtype=wp.int32, device=self.device)
         self.modes.stage = wp.array(data=constant_stage, dtype=wp.float64, device=self.device)
-        sections = PackedSections()
-        sections.points = wp.array(data=section_points, dtype=wp.vec3d, device=self.device)
-        sections.offsets = wp.array(data=section_offsets, dtype=wp.int32, device=self.device)
+        self.sections = PackedSections()
+        self.sections.points = wp.array(data=section_points, dtype=wp.vec3d, device=self.device)
+        self.sections.offsets = wp.array(data=section_offsets, dtype=wp.int32, device=self.device)
         self.inputs = [wp.array(data=geometry, dtype=wp.float64, device=self.device),
                        self.connections,
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
-                       self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, sections, self.modes]
+                       self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, self.sections, self.modes]
         self.groups = []
         first = 0
         while first < len(levels):

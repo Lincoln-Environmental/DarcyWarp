@@ -128,6 +128,36 @@ def test_sfr_restart_and_rejected_timestep(*, solver_device):
                                    accepted['sfr_results'][0].outflow, atol=1.e-12, rtol=0.)
 
 
+def test_sfr_failed_resident_step_retains_previous_network_state(*, solver_device):
+    """Reject a resident reach failure and preserve accepted network identity.
+
+    :param solver_device: Warp CPU or CUDA backend fixture.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    network = SFRNetwork(reaches=[reach], connections=[])
+    original = SFRPackage(network=network, inflow=[1.], lateral=[0.], storage_weight=1.,
+                          initial_stage=[10.], depth_tolerance=1.e-10)
+    rejected = replace(original, inflow=[2.], max_iterations=1)
+    other = replace(original, network=SFRNetwork(reaches=[replace(reach, width=2.)], connections=[]))
+    initial = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device=solver_device, package=original, initial=initial) as model:
+        _, info = model.solve_transient_npf(head_prev=initial, dt=[30., 60.], ss=.001, sy=0.,
+                                           sfr_forcing=[(original,), (rejected,)], max_outer=5)
+        assert not info['converged']
+        assert info['accepted_steps'] == 1
+        state = info['sfr_states'][0]
+        np.testing.assert_array_equal(state.downstream, info['periods'][0]['sfr_results'][0].outflow)
+        model.update_sfr_packages(packages=[other, original])
+        assert model.sfr_state()[1] is state
+        model.update_sfr_packages(packages=[other])
+        with pytest.raises(ValueError, match='ordered network'):
+            model.restore_sfr_state(states=(state,))
+        model.update_sfr_packages(packages=[original])
+        np.testing.assert_array_equal(model.sfr_state()[0].downstream, original.initial_state().downstream)
+
+
 def test_tabular_depth_dry_start_fallback():
     """Check native Manning continuity when the dry-start derivative vanishes.
 

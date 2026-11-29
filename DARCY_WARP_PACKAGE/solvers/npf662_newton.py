@@ -13,6 +13,7 @@ from DARCY_WARP_PACKAGE.validation.head_checks import finite_diagnostics
 from DARCY_WARP_PACKAGE.solvers.work_counters_3d import increment_work
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
 from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor, validate_ghb_fields
+from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
 
 
 @dataclass(frozen=True)
@@ -555,6 +556,11 @@ class NPF662Workspace:
             key = (index, network, controls)
             previous, router = cached.get(key, (None, None))
             weights = package.connection_weights()
+            sections_changed = previous is None or previous.cross_sections != package.cross_sections
+            if sections_changed:
+                points, offsets = package.packed_sections()
+                if router is not None and len(router.sections.points) != len(points):
+                    router = None
             if router is None:
                 router = SFRRouter(geometry=package.hydraulic_geometry(), levels=network.levels,
                     predecessors=network.predecessors,
@@ -565,7 +571,7 @@ class NPF662Workspace:
                     storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
                     max_picard=package.max_picard, diversion_values=package.diversion_values,
                     diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
-                    section_points=network.section_points, section_offsets=network.section_offsets,
+                    section_points=points, section_offsets=offsets,
                     reach_status=package.reach_status, constant_stage=package.constant_stage, edge_weights=weights,
                     diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
             elif previous is not package:
@@ -575,7 +581,11 @@ class NPF662Workspace:
                 router.modes.stage.assign(package.constant_stage)
                 if weights.size:
                     router.connections.fractions.assign(weights)
-                if (previous.manning_values is not None or package.manning_values is not None
+                if sections_changed:
+                    if len(points):
+                        router.sections.points.assign(points)
+                    router.sections.offsets.assign(offsets)
+                if (sections_changed or previous.manning_values is not None or package.manning_values is not None
                         or previous.bed_k_values is not None or package.bed_k_values is not None):
                     router.inputs[0].assign(package.hydraulic_geometry())
                 if package.diversion_values.size:
@@ -695,12 +705,15 @@ class NPF662Workspace:
             upstream = router.upstream.numpy().copy()
             storage, residual, courant = router.diagnostics.numpy().T.copy()
             rainfall, runoff, evaporation = router.surface.budget.numpy().T.copy()
+            reaches = (None if package.cross_sections is None else tuple(
+                package.hydraulic_reach(index=i) for i in range(router.count)))
             result = package.network.assemble_result(head_shape=self.shape, cells=router.mapping.numpy(),
                 status=package.reach_status, depth=router.depth.numpy().copy(), upstream=upstream,
                 outflow=router.outflow.numpy().copy(), exchange=router.exchange.numpy().copy(),
                 rainfall=rainfall, runoff=runoff, evaporation=evaporation,
                 diversion=router.connections.diversion_rates.numpy().copy(),
-                edge_flows=router.connections.edge_rates.numpy().copy(), storage=storage, residual=residual, courant=courant)
+                edge_flows=router.connections.edge_rates.numpy().copy(), storage=storage, residual=residual, courant=courant,
+                hydraulic_reaches=reaches)
             results.append(result)
         return tuple(results)
 
@@ -1942,7 +1955,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if not accepted:
             if hasattr(reference, 'seed_unanchored_boundary_components'):
                 numerical_head = workspace.head.numpy().reshape(case.active.shape)
-                seeded, recovery_seeds = reference.seed_unanchored_boundary_components(head=numerical_head)
+                try:
+                    seeded, recovery_seeds = reference.seed_unanchored_boundary_components(head=numerical_head)
+                except SFRConvergenceError:
+                    recovery_seeds = ()
                 if recovery_seeds:
                     # This is a new numerical guess, never a change to the
                     # physical previous head or an accepted historical state.
@@ -2053,8 +2069,6 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                        ghb_budget.get('sfr_outflow', 0.))
     independent_seconds = 0.
     if independent_performed:
-        from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
-
         independent_started = perf_counter()
         try:
             checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,

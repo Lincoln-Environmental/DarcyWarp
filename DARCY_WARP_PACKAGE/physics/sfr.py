@@ -582,10 +582,7 @@ class SFRNetwork:
         self.geometry = np.asarray(
             [(r.length, r.width, r.bed_top, r.bed_thickness, r.bed_k,
               r.slope, r.manning_n) for r in self.reaches], dtype=np.float64)
-        self.section_offsets = np.zeros(n + 1, dtype=np.int32)
-        np.cumsum([len(reach.cross_section) for reach in self.reaches], out=self.section_offsets[1:])
-        self.section_points = np.array([point for reach in self.reaches for point in reach.cross_section],
-                                       dtype=np.float64).reshape(-1, 3)
+        self.section_points, self.section_offsets = self.pack_sections(reaches=self.reaches)
         digest = sha256()
         for array in (self.geometry.astype('<f8'), self.section_offsets.astype('<i4'), self.section_points.astype('<f8')):
             digest.update(array.tobytes())
@@ -593,6 +590,19 @@ class SFRNetwork:
         digest.update(repr(tuple(tuple(incoming) for incoming in self.predecessors)).encode())
         digest.update(repr(self.diversions).encode())
         self.fingerprint = digest.hexdigest()
+
+    @staticmethod
+    def pack_sections(*, reaches):
+        """Pack station, elevation and roughness tables in reach order.
+
+        :param reaches: Ordered sequence of validated reach geometry.
+        :return: Packed points and their per-reach CSR offsets.
+        """
+        offsets = np.zeros(len(reaches) + 1, dtype=np.int32)
+        np.cumsum([len(reach.cross_section) for reach in reaches], out=offsets[1:])
+        points = np.asarray([point for reach in reaches for point in reach.cross_section],
+                            dtype=np.float64).reshape(-1, 3)
+        return points, offsets
 
     def groundwater_mapping(self, *, active, fixed):
         """Find the flat, free groundwater cell associated with each reach.
@@ -782,8 +792,10 @@ class SFRNetwork:
         else:
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import route_network
             geometry = self.geometry.copy()
+            geometry[:, 1] = [reach.width for reach in hydraulic_reaches]
             geometry[:, 4] = [reach.bed_k for reach in hydraulic_reaches]
             geometry[:, 6] = [reach.manning_n for reach in hydraulic_reaches]
+            points, offsets = self.pack_sections(reaches=hydraulic_reaches)
             depth, upstream, outflow, exchange, diversion, edge_flows, diagnostics, surface = route_network(
                 geometry=geometry, levels=self.levels,
                 predecessors=self.predecessors, heads=reach_heads,
@@ -791,7 +803,7 @@ class SFRNetwork:
                 unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
                 max_iterations=max_iterations, device='cpu' if device is None else device, diversion_values=diversion_values,
                 diversion_offsets=self.diversion_offsets, diversion_priorities=self.diversion_priorities,
-                section_points=self.section_points, section_offsets=self.section_offsets,
+                section_points=points, section_offsets=offsets,
                 reach_status=reach_status, constant_stage=constant_stage, edge_weights=edge_weights,
                 diversion_targets=np.array([target for source, target, priority in self.diversions], dtype=np.int32),
                 previous=previous, timestep=timestep, storage_weight=storage_weight, max_picard=max_picard)
@@ -800,10 +812,12 @@ class SFRNetwork:
         return self.assemble_result(head_shape=heads.shape, cells=cells, status=reach_status, depth=depth,
             upstream=upstream, outflow=outflow, exchange=exchange, rainfall=actual_rain, runoff=actual_runoff,
             evaporation=actual_evaporation, diversion=diversion,
-            edge_flows=edge_flows, storage=storage, residual=residual, courant=courant)
+            edge_flows=edge_flows, storage=storage, residual=residual, courant=courant,
+            hydraulic_reaches=hydraulic_reaches)
 
     def assemble_result(self, *, head_shape, cells, status, depth, upstream, outflow, exchange,
-                        rainfall, runoff, evaporation, diversion, edge_flows, storage, residual, courant):
+                        rainfall, runoff, evaporation, diversion, edge_flows, storage, residual,
+                        courant, hydraulic_reaches=None):
         """Assemble common reach and GWF budgets from routed endpoint arrays.
 
         :param head_shape: Groundwater grid shape.
@@ -821,6 +835,7 @@ class SFRNetwork:
         :param storage: Numerical storage release rate.
         :param residual: Reach continuity residual in units of volume per time.
         :param courant: Courant number used for each reach.
+        :param hydraulic_reaches: Current reach cross sections when period inputs override the network.
         :return: Reach and cell-aggregated budgets.
         :raises SFRConvergenceError: If the hydraulic arrays contain nonfinite values.
         """
@@ -830,8 +845,9 @@ class SFRNetwork:
         rhs = np.bincount(cells[connected], weights=-exchange[connected], minlength=np.prod(head_shape)).reshape(head_shape)
         transferred = np.bincount(self.connection_sources, weights=edge_flows, minlength=len(depth))
         outlet = np.maximum(outflow - transferred, 0.0)
+        reaches = self.reaches if hydraulic_reaches is None else hydraulic_reaches
         storage_volume = np.asarray([_wetted_surface_area(reach=reach, depth=height) * height
-                                    for reach, height in zip(self.reaches, depth, strict=True)])
+                                    for reach, height in zip(reaches, depth, strict=True)])
         stage = np.where(status != 0, self.geometry[:, 2] + depth, 1.0e30)
         return NetworkResult(depth=depth, stage=stage, upstream=upstream,
             outflow=outflow, exchange=exchange, outlet=outlet, groundwater_rhs=rhs,
@@ -850,6 +866,7 @@ class SFRPackage:
     :param lateral: Signed runoff per reach [L3/T].
     :param rainfall: Volumetric rainfall per reach [L3/T].
     :param evaporation: Potential evaporation per reach [L/T].
+    :param cross_sections: Optional per-reach table replacements in absolute distance and elevation.
     :param unit_conversion: Combined Manning length and time conversion factor.
     :param depth_tolerance: Maximum reach depth change [L].
     :param max_iterations: Maximum native iterations per reach.
@@ -887,6 +904,7 @@ class SFRPackage:
     timestep: float | None = None
     rainfall: np.ndarray | None = None
     evaporation: np.ndarray | None = None
+    cross_sections: tuple | None = None
 
     def __post_init__(self):
         """Own forcing arrays and validate controls.
@@ -933,6 +951,15 @@ class SFRPackage:
             array.setflags(write=False)
             object.__setattr__(self, name, array)
         self.connection_weights()
+        if self.cross_sections is not None:
+            sections = tuple(None if section is None else tuple(tuple(point) for point in section)
+                             for section in self.cross_sections)
+            if len(sections) != n or any(section == () for section in sections):
+                raise ValueError('SFR cross-section settings must match the reach count and contain points')
+            object.__setattr__(self, 'cross_sections', sections)
+            for i, section in enumerate(sections):
+                if section is not None:
+                    self.hydraulic_reach(index=i)
         if (not math.isfinite(self.unit_conversion) or self.unit_conversion <= 0.0
                 or not math.isfinite(self.depth_tolerance) or self.depth_tolerance <= 0.0
                 or isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int)
@@ -987,11 +1014,16 @@ class SFRPackage:
         :return: Reach parameters for the current physical equation.
         """
         reach = self.network.reaches[index]
-        if self.manning_values is None and self.bed_k_values is None:
+        table = None if self.cross_sections is None else self.cross_sections[index]
+        if self.manning_values is None and self.bed_k_values is None and table is None:
             return reach
+        width, points = reach.width, reach.cross_section
+        if table is not None:
+            width, points = (table[0][0], ()) if len(table) == 1 else (reach.width, table)
         return replace(reach,
             manning_n=reach.manning_n if self.manning_values is None else self.manning_values[index],
-            bed_k=reach.bed_k if self.bed_k_values is None else self.bed_k_values[index])
+            bed_k=reach.bed_k if self.bed_k_values is None else self.bed_k_values[index],
+            width=width, cross_section=points)
 
     def hydraulic_geometry(self):
         """Build an upload table for current reach roughness and conductivity.
@@ -999,11 +1031,23 @@ class SFRPackage:
         :return: Reach geometry in the router's column order.
         """
         geometry = self.network.geometry.copy()
+        if self.cross_sections is not None:
+            geometry[:, 1] = [self.hydraulic_reach(index=i).width for i in range(len(geometry))]
         if self.manning_values is not None:
             geometry[:, 6] = self.manning_values
         if self.bed_k_values is not None:
             geometry[:, 4] = self.bed_k_values
         return geometry
+
+    def packed_sections(self):
+        """Return static-shape cross-section arrays for the current stress period.
+
+        :return: Packed three-column geometry and per-reach offsets.
+        """
+        if self.cross_sections is None:
+            return self.network.section_points, self.network.section_offsets
+        reaches = tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches)))
+        return self.network.pack_sections(reaches=reaches)
 
     def evaluate(self, *, head, active, fixed, device=None):
         """Route the complete package at a groundwater trial or endpoint.
@@ -1119,6 +1163,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     exchange = np.zeros(count)
     storage = np.zeros(count)
     depth_error = np.zeros(count)
+    volume_error = np.zeros(count)
     expected_edges = np.zeros_like(result.connection_flows)
     expected_diversions = np.zeros_like(result.diversion)
     remaining = result.outflow.copy()
@@ -1151,6 +1196,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
         qu, qd, lat = result.upstream[index], result.outflow[index], result.lateral[index]
         gain = result.exchange[index]
         depth = result.depth[index]
+        volume_error[index] = result.storage_volume[index] - _wetted_surface_area(reach=reach, depth=depth) * depth
         available = qu + lat
         expected_depth = max(package.constant_stage[index] - reach.bed_top, 0.) if package.reach_status[index] < 0 else depth
         potential = package.evaporation[index]
@@ -1209,10 +1255,17 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
         + np.abs(result.lateral) + np.abs(result.exchange) + np.abs(result.storage))
     edge_tolerance = absolute + relative * np.maximum(np.abs(expected_edges), np.abs(result.connection_flows))
     diversion_tolerance = absolute + relative * np.maximum(np.abs(expected_diversions), np.abs(result.diversion))
-    network_error = math.fsum(continuity) + math.fsum(incoming_error) + math.fsum(outgoing_error)
+    network_error = math.fsum(continuity) + math.fsum(incoming_error) - math.fsum(outgoing_error)
+    scaled_continuity = np.abs(continuity) / tolerance
+    continuity_rms = float(np.sqrt(np.mean(continuity ** 2)))
+    scaled_rms = float(np.sqrt(np.mean(scaled_continuity ** 2)))
+    volume_tolerance = absolute + relative * np.abs(result.storage_volume)
     check = (np.all(np.isfinite(result.depth) & (result.depth >= 0.) & (result.outflow >= 0.))
-        and np.all(np.abs(continuity) <= tolerance) and np.all(np.abs(exchange) <= tolerance)
+        and np.all(np.isfinite(result.courant) & (result.courant >= 0.))
+        and np.all(scaled_continuity <= 1.) and scaled_rms <= 1.
+        and np.all(np.abs(exchange) <= tolerance)
         and np.all(np.abs(storage) <= tolerance) and np.all(np.abs(depth_error) <= package.depth_tolerance)
+        and np.all(np.abs(volume_error) <= volume_tolerance)
         and np.all(np.abs(incoming_error) <= tolerance) and np.all(np.abs(outgoing_error) <= tolerance)
         and np.all(np.abs(surface_error) <= tolerance)
         and np.all(np.abs(result.connection_flows - expected_edges) <= edge_tolerance)
@@ -1220,6 +1273,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
         and np.all(np.abs(ground - expected_ground) <= absolute + relative * np.abs(expected_ground))
         and abs(network_error) <= math.fsum(tolerance))
     return dict(accepted=bool(check), continuity_max=float(np.max(np.abs(continuity))),
-        continuity_rms=float(np.sqrt(np.mean(continuity ** 2))), exchange_max=float(np.max(np.abs(exchange))),
+        continuity_rms=continuity_rms, continuity_scaled_rms=scaled_rms, exchange_max=float(np.max(np.abs(exchange))),
         network_residual=float(network_error), storage_max=float(np.max(np.abs(storage))),
+        storage_volume_max=float(np.max(np.abs(volume_error))), surface_max=float(np.max(surface_error)),
         depth_max=float(np.max(np.abs(depth_error))), exchange_balance_max=float(np.max(np.abs(ground - expected_ground))))

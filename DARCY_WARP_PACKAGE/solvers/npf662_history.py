@@ -14,6 +14,7 @@ import warp as wp
 
 from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
 from DARCY_WARP_PACKAGE.physics.recharge_3d import surface_recharge_cells
+from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
 from .npf662_3d import accept_sfr_step, case_from_model, prepare_sfr_step
 from .npf662_newton import NPF662NewtonControls, solve_newton_device
 from .npf662_kcycle import NPF662KCycleControls
@@ -513,7 +514,11 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 activation_case = replace(step_case, source=sources.host_source(index=index), source_gross=sources.host_gross_source(index=index))
                 activation_reference = NPF662TransientReference(case=activation_case,
                     previous=previous_host, dt=reference.dt, ss=state.ss, sy=state.sy)
-                seeded_head, step_seeds = activation_reference.seed_unanchored_boundary_components(head=previous_host)
+                try:
+                    seeded_head, step_seeds = activation_reference.seed_unanchored_boundary_components(head=previous_host)
+                except SFRConvergenceError:
+                    # The device solve diagnoses the reach failure at the trial head.
+                    step_seeds = []
                 if step_seeds:
                     workspace.head.assign(seeded_head.ravel())
                     workspace.refresh_previous_operator(activation_head=workspace.head)
