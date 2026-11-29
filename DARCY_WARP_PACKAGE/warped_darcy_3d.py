@@ -418,6 +418,7 @@ class WarpDarcySolver3D:
             drn_entries=drn_entries, riv_entries=riv_entries,
             reducing_wel_entries=case.reducing_wel_entries, evt_entries=case.evt_entries)
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
+        self._retain_sfr_states(packages=session.sfr_packages)
         # The layered contract already enforces positive active K; finite
         # inactive conductivity markers remain compatible with that schema.
         fields = self._validated_K_fields(kx_field=case.kx, ky_field=case.ky, kz_field=case.kz,
@@ -573,8 +574,33 @@ class WarpDarcySolver3D:
             raise RuntimeError('Build the model before updating SFR')
         validated = self._validate_sfr_packages(packages=packages, session=session)
         if validated != session.sfr_packages:
+            self._retain_sfr_states(packages=validated)
             session.sfr_packages = validated
             session.revision += 1
+
+    def _retain_sfr_states(self, *, packages):
+        """Drop removed states and retain the identity of reordered networks.
+
+        :param packages: New ordered tuple of installed packages.
+        :return: None.
+        """
+        counts = {}
+        for package in packages:
+            counts[package.network] = counts.get(package.network, 0) + 1
+        old_by_network = {}
+        for (index, network), state in self._sfr_states.items():
+            old_by_network.setdefault(network, []).append(state)
+        retained = {}
+        for index, package in enumerate(packages):
+            network = package.network
+            if package.storage_weight is None:
+                continue
+            matches = old_by_network.get(network, ())
+            if len(matches) == counts[network] == 1:
+                retained[index, network] = matches[0]
+            elif (index, network) in self._sfr_states:
+                retained[index, network] = self._sfr_states[index, network]
+        self._sfr_states = retained
 
     def sfr_state(self):
         """Return immutable accepted channel states in current package order.
@@ -609,8 +635,9 @@ class WarpDarcySolver3D:
             if package.storage_weight is None and state is None:
                 continue
             if (package.storage_weight is None or not isinstance(state, ChannelState)
-                    or len(state.upstream) != len(package.network.reaches)):
-                raise ValueError('SFR checkpoint does not match the current package reach counts and storage options')
+                    or len(state.upstream) != len(package.network.reaches)
+                    or state.network_id != package.network.fingerprint):
+                raise ValueError('SFR checkpoint does not match the ordered network or storage options')
             restored[index, package.network] = state
         self._sfr_states = restored
 
@@ -712,7 +739,7 @@ class WarpDarcySolver3D:
         self._tx_p, self._tx_m, self._ty_p, self._ty_m, self._tz_p, self._tz_m = self._session.faces
 
     def solve_transient_npf(self, *, dt, head_prev, ss, sy, source_factors=None,
-                            recharge_rates=None, wel_rates=None, **solver_options):
+                            recharge_rates=None, wel_rates=None, sfr_forcing=None, **solver_options):
         """Solve an NPF/STO history with intermediate heads retained on the GPU.
 
         K, geometry, cell types, storage and prescribed heads stay fixed within
@@ -731,13 +758,14 @@ class WarpDarcySolver3D:
         :param wel_rates: Optional sparse well schedule replacing the built
             entries. Supply None or one well-entry value per step in
             :meth:`build_from_K_fields` entry form.
+        :param sfr_forcing: Optional per-step SFR package settings for the built networks.
         :param solver_options: Additional options for the transient NPF solver.
         :return: History results and diagnostics from the transient solver.
         """
         from DARCY_WARP_PACKAGE.solvers.npf662_history import solve_transient_history
         return solve_transient_history(
             model=self, source_factors=source_factors, recharge_rates=recharge_rates,
-            wel_rates=wel_rates, dt=dt, head_prev=head_prev, ss=ss, sy=sy, **solver_options,
+            wel_rates=wel_rates, sfr_forcing=sfr_forcing, dt=dt, head_prev=head_prev, ss=ss, sy=sy, **solver_options,
         )
 
     def solve(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:

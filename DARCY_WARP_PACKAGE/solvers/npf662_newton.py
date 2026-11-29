@@ -554,6 +554,7 @@ class NPF662Workspace:
                         package.use_graph, package.storage_weight, package.max_picard)
             key = (index, network, controls)
             previous, router = cached.get(key, (None, None))
+            scale = network.active_connections(status=package.reach_status)
             if router is None:
                 router = SFRRouter(geometry=network.geometry, levels=network.levels,
                     predecessors=network.predecessors,
@@ -563,10 +564,16 @@ class NPF662Workspace:
                     device=self.device, use_graph=package.use_graph,
                     storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
                     max_picard=package.max_picard, diversion_values=package.diversion_values,
-                    diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities)
+                    diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
+                    section_points=network.section_points, section_offsets=network.section_offsets,
+                    reach_status=package.reach_status, constant_stage=package.constant_stage, ordinary_scale=scale,
+                    diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
             elif previous is not package:
                 router.inflow.assign(package.inflow)
                 router.lateral.assign(package.lateral)
+                router.modes.status.assign(package.reach_status)
+                router.modes.stage.assign(package.constant_stage)
+                router.connections.ordinary_scale.assign(scale)
                 if package.diversion_values.size:
                     router.connections.diversion_values.assign(package.diversion_values)
             router.update_channel(previous=package.previous, timestep=package.timestep)
@@ -672,6 +679,25 @@ class NPF662Workspace:
             inflow, outflow = self.sfr_totals.numpy()
             result.update(sfr_inflow=float(inflow), sfr_outflow=float(outflow))
         return result
+
+    def _sfr_endpoint(self, *, case):
+        """Read routed production arrays after evaluating the accepted candidate.
+
+        :param case: Groundwater geometry and current SFR packages.
+        :return: Stream budgets in package and reach order.
+        """
+        results = []
+        for router, package in zip(self.sfr_routers, case.sfr_packages, strict=True):
+            upstream = router.upstream.numpy().copy()
+            storage, residual, courant = router.diagnostics.numpy().T.copy()
+            result = package.network.assemble_result(head_shape=self.shape, cells=router.mapping.numpy(),
+                status=package.reach_status, depth=router.depth.numpy().copy(), upstream=upstream,
+                outflow=router.outflow.numpy().copy(), exchange=router.exchange.numpy().copy(),
+                lateral=np.where(package.reach_status != 0, np.maximum(package.lateral, -upstream), 0.0),
+                diversion=router.connections.diversion_rates.numpy().copy(),
+                edge_flows=router.connections.edge_rates.numpy().copy(), storage=storage, residual=residual, courant=courant)
+            results.append(result)
+        return tuple(results)
 
     def chd_budget(self):
         totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
@@ -2022,9 +2048,16 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                        ghb_budget.get('sfr_outflow', 0.))
     independent_seconds = 0.
     if independent_performed:
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
+
         independent_started = perf_counter()
-        checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
-            **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
+        try:
+            checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
+                **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
+        except SFRConvergenceError as error:
+            checks = dict(independent_accepted=False, ungrounded_current_components=0,
+                          requested_thresholds_met=False, sfr_convergence_error=str(error))
+            reason = 'sfr_reach_convergence_failed'
         independent_seconds = perf_counter() - independent_started
         accepted=checks['independent_accepted']
     else:
@@ -2032,6 +2065,25 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             and certificate['prescribed_head_error_max_m']<=1e-10)
         checks=dict(**current,**certificate,ungrounded_current_components=0,
             accepted=accepted,acceptance_source='device physical reductions and positive storage grounding certificate')
+    streams = ()
+    if accepted and device_passed and workspace.has_sfr:
+        from DARCY_WARP_PACKAGE.physics.sfr import audit_stream_endpoint
+
+        streams = workspace._sfr_endpoint(case=case)
+        audits = tuple(audit_stream_endpoint(package=package, result=routed, head=head,
+            active=case.active, fixed=case.fixed, absolute=physical_tolerance, relative=relative_tolerance)
+            for package, routed in zip(case.sfr_packages, streams, strict=True))
+        net_stream = float(sum(np.sum(stream.exchange) for stream in streams))
+        net_groundwater = ghb_budget['sfr_inflow'] - ghb_budget['sfr_outflow']
+        exchange_error = abs(net_stream + net_groundwater)
+        exchange_scale = ghb_budget['sfr_inflow'] + ghb_budget['sfr_outflow']
+        checks['sfr_physical_acceptance'] = audits
+        checks['sfr_groundwater_exchange_error'] = exchange_error
+        accepted = all(audit['accepted'] for audit in audits) and exchange_error <= (
+            physical_tolerance + relative_tolerance * exchange_scale)
+        if not accepted:
+            reason = 'sfr_physical_acceptance_failed'
+            checks['independent_accepted'] = False
     converged=bool(accepted and device_passed)
     requested_met=bool(current['finite'] and current['acceptance_head_residual_rms']<=1e-6 and
         (current['physical_rms']<=physical_tolerance or current['relative_cell_imbalance']<=relative_tolerance))
@@ -2119,9 +2171,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if not device_sequence:
             result['evt_entry_rates'] = workspace.evt_entry_rate.numpy().copy()
     if converged and workspace.has_sfr:
-        packages = tuple(package.evaluate(head=head, active=case.active, fixed=case.fixed)
-                         for package in case.sfr_packages)
-        result['sfr_results'] = packages
+        result['sfr_results'] = streams
         inflow = ghb_budget['sfr_inflow']
         outflow = ghb_budget['sfr_outflow']
         result['sfr_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)

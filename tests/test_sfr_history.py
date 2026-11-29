@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Channel checkpoint ownership and native SFR2 initialization checks."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from DARCY_WARP_PACKAGE.physics.sfr import (
+    Reach, SFRConvergenceError, SFRNetwork, SFRPackage, manning_depth, manning_flow, solve_transient_reach,
+)
+
+
+def build_history_model(*, solver_device, package, initial):
+    """Build a single transient SFR reach connected to a confined aquifer.
+
+    :param solver_device: Warp backend identifier.
+    :param package: Native SFR package to install on the groundwater model.
+    :param initial: Initial heads for the two groundwater cells.
+    :return: Built model owned by the caller.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    model = WarpDarcySolver3D(nx=2, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                            formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle')
+    conductivity = np.ones_like(initial)
+    model.build_from_layers(z_interfaces=np.array([[[15., 15.]], [[0., 0.]]]),
+        kx_field=conductivity, ky_field=conductivity, kz_field=conductivity,
+        active=np.ones_like(initial, dtype=bool), bc_mask=np.array([[[True, False]]]),
+        bc_values=initial, initial_head=initial, sfr_packages=[package])
+    return model
+
+
+def test_sfr_resident_history_and_restart(*, solver_device):
+    """Compare individual, contiguous, split and restarted resident histories.
+
+    :param solver_device: Warp backend identifier.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    network = SFRNetwork(reaches=[reach], connections=[])
+    original = SFRPackage(network=network, inflow=[1.], lateral=[0.], storage_weight=1.,
+                          depth_tolerance=1.e-10, initial_stage=[10.])
+    settings = tuple((replace(original, inflow=[flow]),) for flow in (1., 2., 1.5, 3.))
+    durations = [30., 60., 20., 80.]
+    head0 = np.full((1, 1, 2), 9.)
+    storage = dict(ss=.001, sy=0.)
+    expected_heads, expected_results = [], []
+    with build_history_model(solver_device=solver_device, package=original, initial=head0) as model:
+        previous = head0
+        for dt, packages in zip(durations, settings, strict=True):
+            model.update_sfr_packages(packages=packages)
+            model.update_initial_head(initial_head=previous)
+            previous, info = model.solve(head_prev=previous, dt=dt, transient=True, **storage)
+            assert info['converged']
+            expected_heads.append(previous)
+            expected_results.append(info['sfr_results'][0])
+
+    with build_history_model(solver_device=solver_device, package=original, initial=head0) as model:
+        contiguous, info = model.solve_transient_npf(head_prev=head0, dt=durations, sfr_forcing=settings, **storage)
+        assert info['converged']
+    np.testing.assert_allclose(contiguous, expected_heads, atol=1.e-9, rtol=0.)
+    for expected, period in zip(expected_results, info['periods'], strict=True):
+        actual = period['sfr_results'][0]
+        for name in ('stage', 'upstream', 'outflow', 'exchange', 'storage', 'storage_volume'):
+            np.testing.assert_allclose(getattr(actual, name), getattr(expected, name), atol=1.e-9, rtol=0.)
+
+    with build_history_model(solver_device=solver_device, package=original, initial=head0) as model:
+        first, prefix = model.solve_transient_npf(head_prev=head0, dt=durations[:2], sfr_forcing=settings[:2], **storage)
+        assert prefix['converged']
+        rest, suffix = model.solve_transient_npf(head_prev=first[-1], dt=durations[2:], sfr_forcing=settings[2:], **storage)
+        assert suffix['converged']
+    np.testing.assert_allclose(np.concatenate((first, rest)), contiguous, atol=1.e-9, rtol=0.)
+
+    with build_history_model(solver_device=solver_device, package=original, initial=head0) as model:
+        model.restore_sfr_state(states=prefix['sfr_states'])
+        restarted, replay = model.solve_transient_npf(head_prev=first[-1], dt=durations[2:], sfr_forcing=settings[2:], **storage)
+        assert replay['converged']
+    np.testing.assert_allclose(restarted, rest, atol=1.e-9, rtol=0.)
+    for name in ('upstream', 'downstream'):
+        np.testing.assert_allclose(getattr(replay['sfr_states'][0], name),
+                                   getattr(info['sfr_states'][0], name), atol=1.e-9, rtol=0.)
+
+
+def test_sfr_restart_and_rejected_timestep(*, solver_device):
+    """Restore accepted endpoint state and repeat a previously accepted step.
+
+    :param solver_device: Warp CPU or CUDA fixture device.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    network = SFRNetwork(reaches=[reach], connections=[])
+    first = SFRPackage(network=network, inflow=[1.], lateral=[0.], storage_weight=1.,
+                       depth_tolerance=1.e-10, initial_stage=[9.7])
+    second = replace(first, inflow=[3.])
+    shape = (1, 1, 2)
+    initial = np.full(shape, 9.)
+    conductivity = np.ones(shape)
+    with WarpDarcySolver3D(nx=2, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                          formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
+        model.build_from_layers(z_interfaces=np.array([[[15., 15.]], [[0., 0.]]]),
+            kx_field=conductivity, ky_field=conductivity, kz_field=conductivity,
+            active=np.ones(shape, dtype=bool), bc_mask=np.array([[[True, False]]]),
+            bc_values=initial, initial_head=initial, sfr_packages=[first])
+        controls = dict(transient=True, dt=20., ss=.0001, sy=0.)
+        head, info = model.solve(head_prev=initial, **controls)
+        assert info['converged']
+        checkpoint = model.sfr_state()
+        model.update_sfr_packages(packages=[second])
+        model.update_initial_head(initial_head=head)
+        _, rejected = model.solve(head_prev=head, max_outer=0, **controls)
+        assert not rejected['converged']
+        assert model.sfr_state() == checkpoint
+        expected, accepted = model.solve(head_prev=head, **controls)
+        assert accepted['converged']
+        model.restore_sfr_state(states=checkpoint)
+        model.update_initial_head(initial_head=head)
+        actual, repeated = model.solve(head_prev=head, **controls)
+        assert repeated['converged']
+        np.testing.assert_allclose(actual, expected, atol=1.e-12, rtol=0.)
+        np.testing.assert_allclose(repeated['sfr_results'][0].outflow,
+                                   accepted['sfr_results'][0].outflow, atol=1.e-12, rtol=0.)
+
+
+def test_tabular_depth_dry_start_fallback():
+    """Check native Manning continuity when the dry-start derivative vanishes.
+
+    :return: None.
+    """
+    reach = Reach(length=100., width=2., bed_top=10., bed_thickness=.5, bed_k=0.,
+        slope=.001, manning_n=.03, cross_section=((0., .8, 1.), (.4, .5, 1.2),
+            (.8, 0., .9), (1.2, 0., .7), (1.6, .3, 1.5), (2., .7, 2.)))
+    target = 2.5
+    depth = manning_depth(flow=target, reach=reach, depth_tolerance=1.e-10, max_iterations=200)
+    assert 0. < depth < 5.
+    np.testing.assert_allclose(manning_flow(depth=depth, reach=reach), target, atol=1.e-9, rtol=0.)
+
+
+@pytest.mark.parametrize('iteration_options', [(1, 100), (100, 1)])
+def test_sfr_transient_rejects_iteration_exhaustion(*, iteration_options):
+    """Reject independent exhaustion of the discharge and exchange iterations.
+
+    :param iteration_options: Native discharge and exchange iteration limits.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03)
+    max_iterations, max_picard = iteration_options
+    with pytest.raises(SFRConvergenceError):
+        solve_transient_reach(reach=reach, upstream=3., lateral=0., head=9., connected=True,
+            old_in=1., old_out=.8, dt=20., weight=1., unit_conversion=1.,
+            depth_tolerance=1.e-10, max_iterations=max_iterations, max_picard=max_picard)
+
+
+def test_zero_outflow_cannot_hide_transient_continuity_residual():
+    """Reject a dry step whose discrete storage demand exceeds its supply.
+
+    :return: None.
+    """
+    reach = Reach(length=100., width=2., bed_top=10., bed_thickness=.5, bed_k=0.,
+                  slope=.001, manning_n=.03)
+    with pytest.raises(SFRConvergenceError):
+        solve_transient_reach(reach=reach, upstream=1.5, lateral=0., head=10., connected=False,
+            old_in=0., old_out=0., dt=1., weight=1., unit_conversion=1.,
+            depth_tolerance=1.e-10, max_iterations=100, max_picard=100)
+
+
+@pytest.mark.parametrize('rates', [(0., 0.), (2., 3.), (2., 8.)])
+def test_diversion_only_routes_conserve_external_outflow(*, solver_device, rates):
+    """Conserve the released flow when a source has only diversion edges.
+
+    :param solver_device: Warp CPU or CUDA backend fixture.
+    :param rates: Two requested diversion allocations.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=0.,
+                  slope=.001, manning_n=.03)
+    network = SFRNetwork(reaches=[reach] * 4, connections=[(1, 3, 1.), (2, 3, 1.)],
+        diversions=[(0, 1, 'UPTO'), (0, 2, 'THRESHOLD')])
+    package = SFRPackage(network=network, inflow=[10., 0., 0., 0.], lateral=np.zeros(4),
+                         diversion_values=rates)
+    for device in (None, solver_device):
+        head = np.ones((1, 1))
+        result = package.evaluate(head=head, active=head == 1., fixed=head == 0., device=device)
+        transferred = np.zeros(4)
+        np.add.at(transferred, network.connection_sources, result.connection_flows)
+        np.testing.assert_allclose(result.outflow, transferred + result.outlet, atol=1.e-13, rtol=0.)
+        np.testing.assert_allclose(result.outlet, [10. - sum(rates), 0., 0., sum(rates)], atol=1.e-13, rtol=0.)
+        assert result.outlet.sum() == 10.
+
+
+def test_native_sfr2_trailing_wave_initialization(*, solver_device):
+    """Check dry-recession wave grouping and Brooks–Corey velocities.
+
+    :param solver_device: Warp CPU or CUDA fixture device.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr2_waves import initialize_trailing_waves
+
+    previous_theta = .3
+    residual, saturated = .1, .5
+    vertical_k, epsilon = .05, 4.
+    old_flux = vertical_k * ((previous_theta - residual) / (saturated - residual)) ** epsilon
+    counts, waves, flags = initialize_trailing_waves(previous_theta=[previous_theta, previous_theta],
+        new_flux=[0., old_flux - 1.e-12], residual=residual, saturated=saturated,
+        vertical_k=vertical_k, epsilon=epsilon, ntrail=4, device=solver_device)
+    np.testing.assert_array_equal(counts, [4, 1])
+    theta = previous_theta - 1.e-8 - np.array([0., 2., 5., 9.]) * (previous_theta - residual) / 9.
+    theta = np.maximum(theta, residual + 1.e-6)
+    np.testing.assert_allclose(waves[0, :, 0], theta, atol=1.e-14, rtol=0.)
+    relative = (theta - residual) / (saturated - residual)
+    np.testing.assert_allclose(waves[0, :, 1], vertical_k * relative ** epsilon, atol=1.e-14, rtol=0.)
+    np.testing.assert_allclose(waves[0, 0, 2], epsilon * vertical_k * relative[0] ** (epsilon - 1.)
+                               / (saturated - residual), atol=1.e-14, rtol=0.)
+    np.testing.assert_array_equal(waves[0, 1:, 2:], 0.)
+    np.testing.assert_array_equal(flags[0], [[0, 1], [3, 0], [0, 0], [0, 0]])

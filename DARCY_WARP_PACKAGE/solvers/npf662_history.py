@@ -14,7 +14,7 @@ import warp as wp
 
 from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
 from DARCY_WARP_PACKAGE.physics.recharge_3d import surface_recharge_cells
-from .npf662_3d import case_from_model
+from .npf662_3d import accept_sfr_step, case_from_model, prepare_sfr_step
 from .npf662_newton import NPF662NewtonControls, solve_newton_device
 from .npf662_kcycle import NPF662KCycleControls
 from . import npf662_kernels as kernels
@@ -403,7 +403,7 @@ def total_accepted_exchange_volumes(*, periods):
 
 
 def solve_transient_history(*, model, dt, head_prev, ss, sy,
-                            source_factors=None, recharge_rates=None, wel_rates=None,
+                            source_factors=None, recharge_rates=None, wel_rates=None, sfr_forcing=None,
                             **solver_options):
     """Solve a series of implicit NPF/STO steps using the supplied forcing.
 
@@ -420,6 +420,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     :param wel_rates: Optional replacement for the built sparse wells. Supply
         None or one entry value per step in ``build_from_K_fields`` entry form;
         a step value of None leaves that step without wells.
+    :param sfr_forcing: Optional per-timestep package settings for the existing SFR networks.
     :param solver_options: Options forwarded to the NPF solve.
     :return: Head history and per-step diagnostics.
     """
@@ -430,6 +431,17 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         dt=dt, source_factors=source_factors, recharge_rates=recharge_rates,
         wel_rates=wel_rates, surface_shape=(model.ny, model.nx), model=model,
     )
+    original_sfr = model._session.sfr_packages
+    if sfr_forcing is None:
+        stream_steps = (original_sfr,) * len(times)
+    else:
+        stream_steps = tuple(model._validate_sfr_packages(packages=packages, session=model._session)
+                             for packages in sfr_forcing)
+        signature = tuple((p.network, p.storage_weight is not None) for p in original_sfr)
+        if len(stream_steps) != len(times) or any(
+                tuple((p.network, p.storage_weight is not None) for p in packages) != signature
+                for packages in stream_steps):
+            raise ValueError('sfr_forcing must cover every step and preserve network order and storage activation')
     if wells is not None:
         model._track_well_sources = True
     options = dict(solver_options)
@@ -452,6 +464,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     was_running = getattr(model, '_npf_history_running', False)
     model._npf_history_running = True
     try:
+        model._session.sfr_packages = stream_steps[0]
         model._npf_history_sources = (sources, 0)
         model._session.update_rhs(sources.host_source(0))
         model.update_initial_head(initial_head=initial)
@@ -473,6 +486,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         nonlinear = NPF662NewtonControls(**first_info['controls'])
         multigrid = NPF662KCycleControls(**first_info['multigrid']['controls'])
         state = model._session._npf662_workspace_holder['native_state']
+        step_case = state.case
         reference = DeviceHistoryReference(case=base, workspace=workspace, ss=state.ss, sy=state.sy, sources=sources)
         thresholds = first_info['final_acceptance_thresholds']
         activation_watch = state.activation_watch_needed()
@@ -482,6 +496,11 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
             step_start = perf_counter()
             reference.dt = float(times[index])
             reference.index = index
+            step_case = replace(base, sfr_packages=prepare_sfr_step(
+                model=model, packages=stream_steps[index], timestep=reference.dt))
+            reference.case = step_case
+            if workspace.has_sfr:
+                workspace._load_sfr_packages(case=step_case)
             step_seeds = []
             activation_head = None
             # Freeze the accepted physical state and assemble the upcoming
@@ -491,8 +510,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
             if activation_watch:
                 previous_host = workspace.storage_previous.numpy().reshape(base.active.shape)
                 head_readbacks += 1
-                step_case = replace(base, source=sources.host_source(index=index), source_gross=sources.host_gross_source(index=index))
-                activation_reference = NPF662TransientReference(case=step_case,
+                activation_case = replace(step_case, source=sources.host_source(index=index), source_gross=sources.host_gross_source(index=index))
+                activation_reference = NPF662TransientReference(case=activation_case,
                     previous=previous_host, dt=reference.dt, ss=state.ss, sy=state.sy)
                 seeded_head, step_seeds = activation_reference.seed_unanchored_boundary_components(head=previous_host)
                 if step_seeds:
@@ -504,7 +523,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                             workspace.scale, workspace.maximum], device=workspace.device)
                     if workspace.maximum.numpy()[0] != 0.:
                         raise ValueError('Invalid seeded previous-state restraint diagonal')
-            head, info = solve_newton_device(model=model, case=base, reference=reference,
+            head, info = solve_newton_device(model=model, case=step_case, reference=reference,
                 max_outer=first_info['max_outer'], krylov_budget=first_info['max_krylov_per_outer'],
                 restart=first_info['krylov_restart'], controls=nonlinear,
                 physical_tolerance=thresholds['physical_rms_m3_day'],
@@ -519,6 +538,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 active_set_seeds=step_seeds, source_budgets=sources.component_budget(index),
                 public_step_seconds=perf_counter()-step_start))
             attach_accepted_exchange_volumes(period=periods[-1])
+            accept_sfr_step(model=model, packages=step_case.sfr_packages, info=info)
         count = len(periods)
         # One transfer for the output history. Internal acceptance has already
         # checked every step; this download is inside the public driver timer.
@@ -549,7 +569,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                         cell_area=sources.area, copy_arrays=False))
         last_previous = initial if count == 1 else heads[-2]
         state = model._session._npf662_workspace_holder['native_state']
-        state.refresh(model=model, case=replace(base, source=sources.host_source(count-1), source_gross=sources.host_gross_source(index=count-1), initial=last_previous),
+        state.refresh(model=model, case=replace(step_case, source=sources.host_source(count-1), source_gross=sources.host_gross_source(index=count-1), initial=last_previous),
             previous=last_previous, dt=float(times[count-1]), ss=ss, sy=sy)
         state.preconditioner_storage_device = workspace.previous_storage_tangent
         if workspace.predictor_checkpoint is not None:
@@ -565,6 +585,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     finally:
         model._npf_history_sources = None
         model._npf_history_running = was_running
+        model._session.sfr_packages = original_sfr
         model._session.update_rhs(source_host)
         model.update_initial_head(initial_head=old_initial)
     wp.synchronize_device(device=model.device)
@@ -573,6 +594,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         returned_steps=len(periods), accepted_steps=sum(row['converged'] for row in periods), seconds=perf_counter()-started,
         formulation='mf6_6_6_2_npf', device=model.device, precision='float64',
         numerical_seconds=sum(row['seconds'] for row in periods),
+        sfr_states=model.sfr_state(),
         solver_head_readbacks=head_readbacks, output_history_readbacks=1,
         accepted_exchange_volume_totals=total_accepted_exchange_volumes(periods=periods),
         fixed_inputs_within_history=['geometry', 'conductivity', 'cell_type', 'Ss', 'Sy', 'prescribed_heads', 'GHB conductance/head'],

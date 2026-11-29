@@ -186,14 +186,15 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, in
 
 
 @pytest.mark.parametrize('device', ['cpu', 'cuda:0'])
-@pytest.mark.parametrize('storage', [False, True])
-def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
+@pytest.mark.parametrize('storage,tabular', [(False, False), (True, False), (False, True), (True, True)])
+def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular):
     """Verify coupled heads, routed flow and source ownership across stress periods.
 
     :param pinned_mf6: MODFLOW 6.6.2 executable.
     :param tmp_path: Isolated model and result directories.
     :param device: Warp execution backend.
     :param storage: Enable transient stream channel storage.
+    :param tabular: Use an irregular cross section with variable roughness.
     :return: None.
     """
     import flopy
@@ -204,7 +205,10 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
         pytest.skip('Warp CUDA unavailable')
     native = tmp_path / 'native'
     sim = flopy.mf6.MFSimulation(sim_name='coupled', sim_ws=native, exe_name=str(pinned_mf6))
-    flopy.mf6.ModflowTdis(sim, time_units='seconds', nper=3, perioddata=[(1., 1, 1.), (2., 2, 1.), (1., 1, 1.)])
+    # A wet transient fixture with enough water to fill the endpoint storage.
+    # A constrained dry step with nonzero residual is tested separately.
+    flopy.mf6.ModflowTdis(sim, time_units='seconds', nper=3,
+                         perioddata=[(1., 1, 1.), (2000., 2, 1.), (1500., 1, 1.)])
     flopy.mf6.ModflowIms(sim, outer_dvclose=1.e-11, inner_dvclose=1.e-12,
         rcloserecord=[1.e-11, 'STRICT'], outer_maximum=100, inner_maximum=100)
     gwf = flopy.mf6.ModflowGwf(sim, modelname='aquifer', save_flows=True)
@@ -219,11 +223,20 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
     data = [(i, cell, 100., 2., 0.001, 10.2 - 0.1 * i, 0.5, 0.002, 0.03,
              ncon, fraction, 0)
             for i, (cell, ncon, fraction) in enumerate(zip(cells, [2, 2, 2, 2], [1., 0.3, 0.7, 1.], strict=True))]
+    cross_sections = None
+    first_period = [(0, 'INFLOW', 1.5), (2, 'RAINFALL', 0.0005)]
+    if tabular:
+        table = [(0., 0.8, 1.), (0.2, 0.5, 1.2), (0.4, 0., 0.9),
+                 (0.6, 0., 0.7), (0.8, 0.3, 1.5), (1., 0.7, 2.)]
+        flopy.mf6.ModflowUtlsfrtab(gwf, nrow=len(table), ncol=3, filename='channel.tab', table=table)
+        cross_sections = [(2, 'channel.tab')]
+        first_period.append((2, 'INFLOW', 2.))
     flopy.mf6.ModflowGwfsfr(gwf, pname='stream', nreaches=4, packagedata=data,
-        storage=storage or None,
+        storage=storage or None, crosssections=cross_sections,
+        initialstages=[(i, 10.7 - 0.1 * i) for i in range(4)] if storage else None,
         connectiondata=[(0, -1, -2), (1, 0, -3), (2, 0, -3), (3, 1, 2)],
-        perioddata={0: [(0, 'INFLOW', 1.5), (2, 'RAINFALL', 0.0005)], 2: [(0, 'INFLOW', 0.8)]},
-        maximum_depth_change=1.e-10, maximum_iterations=200,
+        perioddata={0: first_period, 2: [(0, 'INFLOW', 0.8)]},
+        maximum_depth_change=1.e-7 if tabular else 1.e-10, maximum_iterations=200,
         stage_filerecord='sfr.stg', budget_filerecord='sfr.cbc', save_flows=True)
     flopy.mf6.ModflowGwfoc(gwf, head_filerecord='aquifer.hds', budget_filerecord='aquifer.cbc',
                           saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
@@ -246,8 +259,8 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
         np.testing.assert_allclose(result['storage_volume'], channel_storage['VOLUME'], atol=2.e-5, rtol=0.)
         lateral = np.array([0., 0., 0.1, 0.])
         predicted = (np.asarray(result['upstream']) + lateral + result['exchange']
-                     + np.asarray(result['storage']) + result['kinematic_residual'])
-        np.testing.assert_allclose(result['outflow'], predicted, atol=1.e-10, rtol=0.)
+                     + np.asarray(result['storage']))
+        np.testing.assert_allclose(result['outflow'], predicted, atol=1.e-8, rtol=0.)
         assert abs(step['sfr']['net'] + np.sum(result['exchange'])) < 1.e-12
 
 

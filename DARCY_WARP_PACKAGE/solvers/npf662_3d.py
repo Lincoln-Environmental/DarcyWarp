@@ -63,6 +63,43 @@ def independent_reference(*, model, case):
     return reference, reused
 
 
+def prepare_sfr_step(*, model, packages, timestep):
+    """Bind current settings to the previously accepted channel endpoint flows.
+
+    :param model: Owning 3D groundwater model.
+    :param packages: Current package settings in the model's package order.
+    :param timestep: Duration for transient routing or None for a steady step.
+    :return: Package settings for the current physical equation.
+    """
+    if not packages:
+        return ()
+    return tuple(replace(package, previous=previous, timestep=timestep) if previous is not None else package
+                 for package, previous in zip(packages, model.sfr_state(), strict=True))
+
+
+def accept_sfr_step(*, model, packages, info):
+    """Publish channel state only after successful coupled acceptance.
+
+    :param model: Owning 3D groundwater model.
+    :param packages: Settings bound to the previous physical channel state.
+    :param info: Coupled solve diagnostics and accepted reach results.
+    :return: None.
+    """
+    if not info['converged'] or not packages:
+        return
+    from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+
+    updated = {}
+    for index, (package, routed) in enumerate(zip(packages, info['sfr_results'], strict=True)):
+        if package.previous is not None:
+            # MF6 usinflow is assigned by sfr_calc_transient alone.
+            upstream = (np.where(package.reach_status == 1, routed.upstream, package.previous.upstream)
+                        if package.timestep is not None else package.previous.upstream)
+            updated[index, package.network] = ChannelState(upstream=upstream, downstream=routed.outflow,
+                network_id=package.network.fingerprint)
+    model._sfr_states = updated
+
+
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=2000,rel_tol=None,
     abs_tol_min=1e-12,final_budget_relative_tol=1e-8,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
@@ -124,10 +161,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if progress_callback is not None:
         progress_callback("Preparing NPF physical inputs")
     case=case_from_model(model=model,top=0. if top_elevation is None else top_elevation,cell_type=types)
-    if case.sfr_packages:
-        case.sfr_packages = tuple(
-            replace(package, previous=previous, timestep=dt if transient else None) if previous is not None else package
-            for package, previous in zip(case.sfr_packages, model.sfr_state(), strict=True))
+    case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
     if anchored_head_tolerance is not None:
         thresholds['anchored_cell_head_error_m'] = anchored_head_tolerance
@@ -172,7 +206,14 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if not steady_continuation and hasattr(reference, 'seed_unanchored_boundary_components'):
         if progress_callback is not None:
             progress_callback("Preparing active-set initial guess")
-        case.initial, active_set_seeds = reference.seed_unanchored_boundary_components(head=case.initial)
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
+
+        try:
+            case.initial, active_set_seeds = reference.seed_unanchored_boundary_components(head=case.initial)
+        except SFRConvergenceError:
+            # Leave the trial heads intact. The coupled solver owns the
+            # rejection and reports the failed reach without advancing state.
+            pass
     if not unconfined and np.any(case.cell_types):raise ValueError('Convertible cell types require unconfined=True')
     if transient or unconfined or layered or has_head_dependent_boundary or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance:
         if model.implementation!='fast' or model.solver!='kcycle':
@@ -194,15 +235,6 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info,
             progress_callback=progress_callback)
         info['numerical_solution_seconds'] += preparation_seconds
-        if info['converged'] and case.sfr_packages:
-            from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
-
-            updated = {}
-            for index, (package, routed) in enumerate(zip(case.sfr_packages, info['sfr_results'], strict=True)):
-                if package.previous is not None:
-                    upstream = routed.upstream if package.timestep is not None else package.previous.upstream
-                    updated[index, package.network] = ChannelState(upstream=upstream, downstream=routed.outflow)
-            model._sfr_states = updated
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
             device=model.device,precision='float64',
@@ -237,6 +269,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     public_total_seconds=perf_counter()-started)
         info['active_set_seeds'] = active_set_seeds
         info['source_budgets'] = model.physical_source_budgets()
+        accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
         return (head,info) if return_info else head
     if iteration_overrides:
         raise ValueError('max_outer/krylov_restart require npf_krylov_method=gmres or fgmres; uniform confined default uses the historical direct K-cycle backend')

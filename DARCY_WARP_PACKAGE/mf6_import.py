@@ -276,7 +276,7 @@ def import_simulation(simulation):
     if not gwf.model_type.lower().startswith("gwf"):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
     supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel",
-                 "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "oc", "obs", "ts"}
+                 "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "sfrtab", "oc", "obs", "ts"}
     packages = tuple(gwf.packagelist)
     unsupported = sorted({p.package_type.lower() for p in packages} - supported)
     if unsupported:
@@ -365,7 +365,14 @@ def import_simulation(simulation):
                 transient = False
             if transient_flag:
                 transient = True
-        periods.append((transient, timestep_lengths(record[0], record[1], record[2])))
+        if record[0] == 0.0 and not transient:
+            # MF6 permits a zero-duration initialization period in steady flow.
+            if record[1] != 1 or not np.isfinite(record[2]) or record[2] <= 0.0:
+                raise UnsupportedMF6Model('Zero-duration steady TDIS periods require NSTP=1 and positive TSMULT')
+            lengths = np.zeros(1)
+        else:
+            lengths = timestep_lengths(record[0], record[1], record[2])
+        periods.append((transient, lengths))
     if not periods:
         raise UnsupportedMF6Model("TDIS contains no stress periods")
 
@@ -375,7 +382,7 @@ def import_simulation(simulation):
     time_series = {}
     for package in boundaries:
         if package.package_type == 'sfr':
-            _reject_options(package, "crosssections", "auxiliary")
+            _reject_options(package, "auxiliary")
         _reject_options(package, "auxdepthname", "mover",
                         "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
@@ -423,7 +430,7 @@ def _list_schedule(package, nper):
 
 
 def _sfr_schedule(*, package, shape, nper):
-    """Translate a one-point SFR network and its cumulative period settings.
+    """Translate an SFR network and its cumulative period settings.
 
     :param package: FloPy SFR package.
     :param shape: Structured groundwater grid dimensions.
@@ -439,6 +446,18 @@ def _sfr_schedule(*, package, shape, nper):
     links = np.zeros(count, dtype=int)
     diversion_counts = np.zeros(count, dtype=int)
     try:
+        tables = {Path(table.filename).as_posix(): table for table in package.parent.packagelist
+                  if table.package_type == 'sfrtab'}
+        cross_sections = {}
+        for record in _data(package, 'crosssections', ()):
+            index = int(record['ifno'])
+            file = Path(str(record['tab6_filename'])).as_posix()
+            if not 0 <= index < count or index in cross_sections or file not in tables:
+                raise ValueError(f'invalid or unavailable SFR TAB6 file {file} for reach {index + 1}')
+            table = tables[file]
+            points = _data(table, 'table')
+            roughness = points['manfraction'] if int(_data(table, 'ncol')) == 3 else np.ones(len(points))
+            cross_sections[index] = tuple(zip(points['xfraction'], points['height'], roughness, strict=True))
         for record in _data(package, 'packagedata'):
             idx = int(record['ifno'])
             if idx < 0 or idx >= count or reaches[idx] is not None:
@@ -447,9 +466,14 @@ def _sfr_schedule(*, package, shape, nper):
             external = (cellid is None or (isinstance(cellid, str) and cellid.lower() == 'none')
                         or (isinstance(cellid, (tuple, list)) and tuple(cellid) == (-1, -1, -1)))
             cell = None if external else _cell(cellid, shape)
-            reaches[idx] = Reach(length=record['rlen'], width=record['rwid'], bed_top=record['rtp'],
+            width = record['rwid']
+            points = tuple((x * width, z, roughness) for x, z, roughness in cross_sections.get(idx, ()))
+            if len(points) == 1:
+                width = points[0][0]
+                points = ()
+            reaches[idx] = Reach(length=record['rlen'], width=width, bed_top=record['rtp'],
                 bed_thickness=record['rbth'], bed_k=record['rhk'], slope=record['rgrd'],
-                manning_n=_number(record['man'], 'SFR Manning roughness'), cell=cell)
+                manning_n=_number(record['man'], 'SFR Manning roughness'), cell=cell, cross_section=points)
             fractions[idx] = record['ustrf']
             links[idx] = record['ncon']
             diversion_counts[idx] = record['ndv']
@@ -522,11 +546,15 @@ def _sfr_schedule(*, package, shape, nper):
             if not storage:
                 raise ValueError('INITIALSTAGES requires STORAGE')
             stage = network.geometry[:, 2].copy()
+            specified = set()
             for record in initial_stages:
                 idx = int(record['ifno'])
-                if not 0 <= idx < count:
-                    raise ValueError('invalid reach in INITIALSTAGES')
+                if not 0 <= idx < count or idx in specified:
+                    raise ValueError('duplicate or invalid reach in INITIALSTAGES')
+                specified.add(idx)
                 stage[idx] = float(record['initialstage'])
+            if len(specified) != count:
+                raise ValueError('INITIALSTAGES must specify every reach when the block is present')
         controls = dict(network=network, unit_conversion=conversion,
                         depth_tolerance=float(_data(package, 'maximum_depth_change', 1.0e-5)),
                         max_iterations=int(_data(package, 'maximum_iterations', 100)),
@@ -546,8 +574,6 @@ def _sfr_schedule(*, package, shape, nper):
                     value = entry['sfrsetting_data']
                     if not 0 <= reach < count:
                         raise ValueError(f'invalid reach {reach + 1} in period {period + 1}')
-                    if keyword == 'STATUS' and str(value).upper() == 'ACTIVE':
-                        continue
                     index = -1
                     if keyword == 'DIVERSION':
                         key = (reach, int(value))
@@ -555,7 +581,7 @@ def _sfr_schedule(*, package, shape, nper):
                             raise ValueError(f'unknown DIVERSION {key}')
                         index = diversion_index[diversion_ids[key]]
                         value = entry['sfrsetting_data_1']
-                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF'}:
+                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF', 'STATUS', 'STAGE'}:
                         raise ValueError(f'unsupported period setting {keyword} {value}')
                     inherited[reach, keyword, index] = (reach, keyword, value, index)
             schedules.append(np.array(list(inherited.values()), dtype=dtype)
@@ -567,7 +593,7 @@ def _sfr_schedule(*, package, shape, nper):
 
 
 def _sfr_forcing(*, records, controls, series_values):
-    """Resolve active rectangular reach forcings for a single timestep.
+    """Resolve inherited reach forcings over one timestep.
 
     :param records: Inherited period settings.
     :param controls: Network and its numerical controls.
@@ -581,11 +607,20 @@ def _sfr_forcing(*, records, controls, series_values):
     inflow = np.zeros(len(network.reaches))
     lateral = np.zeros_like(inflow)
     diversion_values = np.zeros(len(network.diversions))
+    status = np.ones(len(inflow), dtype=np.int32)
+    stage = network.geometry[:, 2].copy()
+    status_codes = {'INACTIVE': 0, 'ACTIVE': 1, 'SIMPLE': -1}
     for record in records:
         index = int(record['ifno'])
         keyword = str(record['sfrsetting']).upper()
+        if keyword == 'STATUS':
+            setting = str(record['sfrsetting_data']).upper()
+            if setting not in status_codes:
+                raise UnsupportedMF6Model(f'SFR: unsupported reach status {setting}')
+            status[index] = status_codes[setting]
+            continue
         value = _number(record['sfrsetting_data'], f'SFR {keyword}', series_values=series_values)
-        if value < 0.0 and keyword != 'RUNOFF':
+        if value < 0.0 and keyword not in {'RUNOFF', 'STAGE'}:
             raise UnsupportedMF6Model(f'SFR: negative {keyword} is unsupported')
         if keyword == 'INFLOW':
             inflow[index] = value
@@ -593,11 +628,17 @@ def _sfr_forcing(*, records, controls, series_values):
             diversion_values[record['diversion_index']] = value
         elif keyword == 'RUNOFF':
             lateral[index] += value
+        elif keyword == 'STAGE':
+            stage[index] = value
         else:
             reach = network.reaches[index]
-            lateral[index] += value * reach.length * reach.width
+            width = reach.width
+            if reach.cross_section:
+                width = reach.cross_section[-1][0] - reach.cross_section[0][0]
+            lateral[index] += value * reach.length * width
     try:
-        return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values, **controls)
+        return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values,
+                          reach_status=status, constant_stage=stage, **controls)
     except ValueError as error:
         raise UnsupportedMF6Model(str(error)) from error
 
@@ -1041,7 +1082,7 @@ def _sfr_step_output(*, schedules, results):
                 if package.package_type == 'sfr']
     return {package.package_name: {name: getattr(result, name).tolist()
                                   for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet', 'lateral', 'diversion',
-                                               'storage', 'storage_volume', 'kinematic_residual')}
+                                               'storage', 'storage_volume', 'kinematic_residual', 'connection_flows')}
             for package, result in zip(packages, results, strict=True)}
 
 
@@ -1449,6 +1490,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                 outer_history=info.get("outer_history"),
                                 physical_acceptance=_numeric_summary(
                                     info.get("physical_acceptance")),
+                                sfr_physical_acceptance=info.get('physical_acceptance', {}).get('sfr_physical_acceptance'),
                                 balanced_nullspace_datum=_serialisable_controls(
                                     info.get("balanced_nullspace_datum", [])),
                                 effective_solver_settings=info.get("effective_solver_settings"),
@@ -1501,6 +1543,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     if "sfr_results" in info:
                         steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
+                        steps[-1]['sfr_physical_acceptance'] = info['physical_acceptance']['sfr_physical_acceptance']
                     if has_transient:
                         state_started = perf_counter()
                         previous = head.copy()
