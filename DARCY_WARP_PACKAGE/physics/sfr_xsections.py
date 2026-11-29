@@ -27,6 +27,20 @@ class PackedSections:
 
 
 @wp.func
+def wide_manning_power(value: wp.float64, exponent: wp.float64) -> wp.float64:
+    """Evaluate the wide-channel Manning power entirely in FP64.
+
+    :param value: Nonnegative depth or normalized discharge.
+    :param exponent: Positive native Manning exponent.
+    :return: Powered value, with zero retained for a dry reach.
+    """
+    if value == wp.float64(0.0):
+        return value
+    # The input domain only needs the positive-base branch of libdevice pow.
+    return wp.exp(exponent * wp.log(value))
+
+
+@wp.func
 def section_terms(depth: wp.float64, reach: ReachHydraulics, include_conveyance: bool = False) -> wp.vec4d:
     """Evaluate the native wetted area, perimeter, width and conveyance.
 
@@ -42,7 +56,7 @@ def section_terms(depth: wp.float64, reach: ReachHydraulics, include_conveyance:
         width = wp.float64(reach.width)
         discharge = zero
         if include_conveyance:
-            discharge = wp.float64(reach.manning) * width * wetted ** (wp.float64(1.0) + two_thirds)
+            discharge = wp.float64(reach.manning) * width * wide_manning_power(wetted, wp.float64(1.0) + two_thirds)
         return wp.vec4d(width * wetted, width, width, discharge)
 
     area = wp.float64(0.0)

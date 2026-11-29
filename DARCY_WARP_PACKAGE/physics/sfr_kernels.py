@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.physics.sfr_xsections import PackedSections, ReachHydraulics, section_terms
+from DARCY_WARP_PACKAGE.physics.sfr_xsections import PackedSections, ReachHydraulics, section_terms, wide_manning_power
 
 
 KinematicResult = wp.types.vector(length=7, dtype=wp.float64)
@@ -40,7 +40,7 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
     if flow <= zero:
         return zero
     if reach.last - reach.first < 2:
-        return (flow / (wp.float64(reach.manning) * wp.float64(reach.width))) ** wp.float64(0.6)
+        return wide_manning_power(flow / (wp.float64(reach.manning) * wp.float64(reach.width)), wp.float64(0.6))
     step = wp.float64(2.0) * wp.float64(0.999) * tolerance
     depth = wp.float64(0.0)
     discharge = wp.float64(0.0)
@@ -599,6 +599,23 @@ def _gather_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.i
     cell = mapping[reach]
     if cell >= 0:
         reach_head[reach] = head[cell]
+
+
+@wp.kernel(enable_backward=False)
+def compare_reach_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.int32),
+                        routed: wp.array(dtype=wp.float64), changed: wp.array(dtype=wp.int32)):
+    """Detect a changed groundwater head at any connected reach.
+
+    :param head: Current groundwater heads in solver order.
+    :param mapping: Owning free groundwater cell per reach or -1.
+    :param routed: Reach heads from the current stream route.
+    :param changed: Output flag set when any mapped head differs.
+    :return: None.
+    """
+    i = wp.tid()
+    cell = mapping[i]
+    if cell >= 0 and head[cell] != routed[i]:
+        wp.atomic_max(changed, 0, 1)
 
 
 @wp.kernel(enable_backward=False)

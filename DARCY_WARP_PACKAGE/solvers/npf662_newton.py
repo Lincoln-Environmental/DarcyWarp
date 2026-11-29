@@ -127,6 +127,8 @@ class NPF662Workspace:
         self.sfr_cells = wp.zeros(shape=self.n if self.has_sfr else 0, dtype=wp.vec4d, device=self.device)
         self.sfr_failed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
         self.sfr_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device) if self.has_sfr else None
+        self.sfr_heads_changed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
+        self.sfr_activation_routed = False
         self.sfr_routers = ()
         self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel or self.has_evt or self.has_sfr
         self.evt = kernels.EvtData()
@@ -546,6 +548,7 @@ class NPF662Workspace:
         """
         from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
 
+        self.sfr_activation_routed = False
         routers = []
         cached = getattr(self, '_sfr_geometry', {})
         current = {}
@@ -607,6 +610,22 @@ class NPF662Workspace:
         for router in self.sfr_routers:
             router.assemble(head=head, cells=self.sfr_cells, failed=self.sfr_failed)
 
+    def _matches_sfr_activation(self, *, head):
+        """Check the candidate heads against the preconditioner activation route.
+
+        :param head: Candidate groundwater heads in device solver order.
+        :return: Whether all coupled reach heads are unchanged on this timestep.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr_kernels import compare_reach_heads
+
+        if not self.sfr_activation_routed:
+            return False
+        self.sfr_heads_changed.zero_()
+        for router in self.sfr_routers:
+            wp.launch(kernel=compare_reach_heads, dim=router.count, device=self.device,
+                      inputs=[head, router.mapping, router.head, self.sfr_heads_changed])
+        return self.sfr_heads_changed.numpy()[0] == 0
+
     def refresh_previous_operator(self, *, activation_head=None):
         """Rebuild the previous-state diagonal from storage, GHB, DRN and RIV.
 
@@ -639,6 +658,7 @@ class NPF662Workspace:
             has_ghb = int(self.ghb_conductance is not None)
             if self.has_sfr:
                 self._route_sfr(head=self.activation_head)
+                self.sfr_activation_routed = True
             wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
                     self.ghb_conductance if has_ghb else self.zero,
@@ -731,6 +751,12 @@ class NPF662Workspace:
         return dict(chd_inflow=float(inflow), chd_outflow=float(outflow))
 
     def evaluate(self,*,trial,linearize=False):
+        """Assemble the physical equation at the current or proposed head.
+
+        :param trial: Evaluate the trial head and keep accepted buffers intact.
+        :param linearize: Compute derivatives for the selected head.
+        :return: Physical and scaled residual metrics.
+        """
         head=self.trial if trial else self.head
         q=self.trial_q if trial else self.q;c=self.trial_c if trial else self.c
         r=self.trial_residual if trial else self.residual;rhs=self.trial_rhs if trial else self.rhs
@@ -755,7 +781,9 @@ class NPF662Workspace:
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
         if self.has_sfr:
-            self._route_sfr(head=head)
+            if not self._matches_sfr_activation(head=head):
+                self._route_sfr(head=head)
+            self.sfr_activation_routed = False
         if self.has_head_dependent_boundary:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
             row_inputs.extend((
