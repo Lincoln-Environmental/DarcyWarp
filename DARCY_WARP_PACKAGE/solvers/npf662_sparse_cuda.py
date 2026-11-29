@@ -4,6 +4,10 @@
 from contextlib import contextmanager
 
 
+class CudaSparseMemoryError(RuntimeError):
+    """The CUDA sparse correction could not be allocated."""
+
+
 @contextmanager
 def factor_cuda_correction(*, device, matrix, rhs):
     """Factor one equilibrated Newton matrix on CUDA for its correction solves.
@@ -12,11 +16,12 @@ def factor_cuda_correction(*, device, matrix, rhs):
     :param matrix: Equilibrated, potentially nonsymmetric SciPy CSR Jacobian.
     :param rhs: Initial equilibrated right-hand side.
     :yields: A function that solves for a new equilibrated right-hand side.
+    :raises CudaSparseMemoryError: If the device cannot accommodate the sparse solve.
     :raises RuntimeError: If GPU sparse recovery is unavailable or fails.
     """
     try:
-        from cuda.core import CUDAError
-        from nvmath.bindings.cudss import cuDSSError
+        from cuda.core import CUDAError, CUDAOutOfMemoryError
+        from nvmath.bindings.cudss import Status, cuDSSError
         from nvmath.sparse.advanced import DirectSolver, ExecutionCUDA
     except (ImportError, OSError) as error:
         raise RuntimeError('CUDA sparse recovery requires nvmath-python and NVIDIA cuDSS') from error
@@ -29,8 +34,8 @@ def factor_cuda_correction(*, device, matrix, rhs):
             required = int(plan.memory_estimates['peak_device_memory'])
             available = device.free_memory
             if required > available:
-                raise RuntimeError(f'cuDSS estimates {required} bytes for GPU sparse recovery '
-                                   f'with {available} bytes free')
+                raise CudaSparseMemoryError(f'cuDSS estimates {required} bytes for sparse recovery '
+                                            f'with {available} bytes free on the GPU')
             solver.factorize()
             initial_rhs = rhs
 
@@ -40,5 +45,11 @@ def factor_cuda_correction(*, device, matrix, rhs):
                 return solver.solve()
 
             yield solve
-    except (CUDAError, cuDSSError, MemoryError, OSError) as error:
+    except CUDAOutOfMemoryError as error:
+        raise CudaSparseMemoryError(f'CUDA ran out of memory: {error}') from error
+    except cuDSSError as error:
+        if error.status == Status.ALLOC_FAILED:
+            raise CudaSparseMemoryError(f'cuDSS could not allocate sparse solver memory: {error}') from error
+        raise RuntimeError(f'cuDSS sparse recovery failed: {error}') from error
+    except (CUDAError, MemoryError, OSError) as error:
         raise RuntimeError(f'cuDSS sparse recovery failed: {error}') from error

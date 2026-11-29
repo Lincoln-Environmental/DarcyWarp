@@ -1,8 +1,10 @@
 """Independent hydraulic checks through the public Cartesian and NPF solvers."""
 
 from copy import copy
+from contextlib import nullcontext
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,11 +38,12 @@ def groundwater_model(device, shape=(1, 1, 1), *, spacing=(1., 1., 1.),
     return model
 
 
-def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch):
+@pytest.mark.parametrize('memory_failure', [None, 'estimate', 'allocation'])
+def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memory_failure):
     """Force checked recovery and verify its backend and physical endpoint."""
     import warp as wp
 
-    from DARCY_WARP_PACKAGE.solvers import npf662_newton
+    from DARCY_WARP_PACKAGE.solvers import npf662_newton, npf662_sparse_cuda
     from DARCY_WARP_PACKAGE.validation import npf662_reference
 
     search = npf662_newton.search_direction
@@ -55,10 +58,31 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch):
         pytest.fail('CUDA sparse recovery invoked a CPU sparse solver')
 
     on_cuda = wp.get_device(ident=solver_device).is_cuda
+    if memory_failure is not None and not on_cuda:
+        pytest.skip('CUDA memory recovery requires a GPU')
+    warning = nullcontext()
     if on_cuda:
-        pytest.importorskip('nvmath.sparse.advanced')
-        monkeypatch.setattr(npf662_reference, 'splu', forbid_cpu_factor)
-        monkeypatch.setattr(npf662_reference, 'spsolve', forbid_cpu_factor)
+        sparse_api = pytest.importorskip('nvmath.sparse.advanced')
+        if memory_failure is None:
+            monkeypatch.setattr(npf662_reference, 'splu', forbid_cpu_factor)
+            monkeypatch.setattr(npf662_reference, 'spsolve', forbid_cpu_factor)
+        else:
+            warning = pytest.warns(RuntimeWarning, match='Retrying the sparse correction on the CPU')
+            if memory_failure == 'estimate':
+                factorize = npf662_sparse_cuda.factor_cuda_correction
+
+                def no_free_memory(*, device, matrix, rhs):
+                    limited_device = SimpleNamespace(ordinal=device.ordinal, free_memory=0)
+                    return factorize(device=limited_device, matrix=matrix, rhs=rhs)
+
+                monkeypatch.setattr(npf662_sparse_cuda, 'factor_cuda_correction', no_free_memory)
+            else:
+                from cuda.core import CUDAOutOfMemoryError
+
+                def allocation_failed(*args, **kwargs):
+                    raise CUDAOutOfMemoryError('simulated device allocation failure')
+
+                monkeypatch.setattr(sparse_api.DirectSolver, 'factorize', allocation_failed)
     monkeypatch.setattr(npf662_newton, 'search_direction', reject_krylov)
     shape = (1, 1, 4)
     with groundwater_model(device=solver_device, shape=shape,
@@ -66,15 +90,19 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch):
             initial_head=np.full(shape, 11.5), bc_mask=np.array([[[1, 0, 0, 1]]]),
             bc_values=np.array([[[13., 0., 0., 10.]]])) as model:
         model._mf6_backtracking = (4, 1.05, 0.1, 1e-8)
-        head, info = model.solve(unconfined=True, npf_krylov_method='fgmres', max_outer=4, max_cycles=16,
-            npf_newton_controls=npf662_newton.NPF662NewtonControls(steady_initial_shift=0.1))
+        with warning:
+            head, info = model.solve(unconfined=True, npf_krylov_method='fgmres', max_outer=4, max_cycles=16,
+                npf_newton_controls=npf662_newton.NPF662NewtonControls(steady_initial_shift=0.1))
     attempts = [attempt for outer in info['outer_history'] for attempt in outer['attempts']
                 if attempt['direction'] == 'checked_sparse_newton']
     assert info['converged'], (info['stop_reason'], attempts)
     np.testing.assert_allclose(head, [[[13., 12., 11., 10.]]], atol=1e-12, rtol=0.)
     assert len(attempts) == 1
     assert attempts[0]['linear_accepted']
-    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda else 'scipy_superlu')
+    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda and memory_failure is None else 'scipy_superlu')
+    if memory_failure is not None:
+        reason = '0 bytes free on the GPU' if memory_failure == 'estimate' else 'CUDA ran out of memory'
+        assert reason in attempts[0]['linear_fallback_reason']
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["vertical", "north-south", "east-west"])

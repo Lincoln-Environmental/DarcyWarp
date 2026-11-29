@@ -2,6 +2,7 @@
 from dataclasses import asdict,dataclass
 from functools import partial
 from time import perf_counter
+from warnings import warn
 import numpy as np
 import warp as wp
 from warp.optim.linear import LinearOperator
@@ -1075,22 +1076,29 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells):
     from DARCY_WARP_PACKAGE.validation.npf662_reference import (
         ReferenceLinearControls, solve_reference_correction,
     )
+    from .npf662_sparse_cuda import CudaSparseMemoryError, factor_cuda_correction
 
     device = wp.get_device(ident=workspace.device)
     backend = 'cudss' if device.is_cuda else 'scipy_superlu'
-    factorize = None
-    if device.is_cuda:
-        from .npf662_sparse_cuda import factor_cuda_correction
-
-        factorize = partial(factor_cuda_correction, device=device)
+    factorize = partial(factor_cuda_correction, device=device) if device.is_cuda else None
+    options = dict(matrix=matrix, rhs=residual, controls=ReferenceLinearControls(), grid_ordering=True)
+    fallback_reason = None
     workspace.sparse_recovery_solves += 1
     try:
-        correction, checks = solve_reference_correction(
-            matrix=matrix, rhs=residual, controls=ReferenceLinearControls(),
-            grid_ordering=True, factorize=factorize)
+        try:
+            correction, checks = solve_reference_correction(**options, factorize=factorize)
+        except CudaSparseMemoryError as error:
+            fallback_reason = str(error)
+            backend = 'scipy_superlu'
+            warn(f'{device}: CUDA sparse recovery could not allocate enough memory ({error}). '
+                 'Retrying the sparse correction on the CPU with SciPy SuperLU.',
+                 RuntimeWarning, stacklevel=2)
+            correction, checks = solve_reference_correction(**options)
     except (MatrixRankWarning, MemoryError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
-        return dict(linear_accepted=False, linear_backend=backend, stopping=f'{type(error).__name__}: {error}')
+        checks = dict(linear_accepted=False, stopping=f'{type(error).__name__}: {error}')
     checks['linear_backend'] = backend
+    if fallback_reason is not None:
+        checks['linear_fallback_reason'] = fallback_reason
     if checks['linear_accepted']:
         delta = np.zeros(workspace.n)
         delta[cells] = correction

@@ -77,14 +77,16 @@ Checked sparse recovery on CUDA uses NVIDIA cuDSS for FP64 factorisation and
 solution. The host assembles the sparse Jacobian and checks the correction in
 the original equations using the existing backward-error and residual gates.
 The GPU allocation is checked against cuDSS's memory estimate before
-factorisation. Missing CUDA dependencies, insufficient device memory or a
-failed factorisation are recorded as rejected sparse directions. CPU solves
-use SciPy SuperLU for the same recovery.
+factorisation. An insufficient memory estimate or an allocation failure
+emits a runtime warning and retries the correction on the CPU with SciPy
+SuperLU. The linear diagnostics record the CPU backend and the reason for
+the retry. Missing CUDA dependencies and other factorisation failures reject
+the sparse direction. CPU solves use SciPy SuperLU for the same recovery.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 
 ```sh
-python -m pip install 'nvmath-python==1.0.1' 'nvidia-cudss-cu12==0.8.0.10'
+python -m pip install 'nvmath-python==1.0.1' 'nvidia-cudss-cu12==0.8.0.10' 'cuda-core>=1.3,<2'
 ```
 
 Pass `unconfined=True` and a binary `npf_cell_type` array for mixed
