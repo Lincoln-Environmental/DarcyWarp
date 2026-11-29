@@ -109,7 +109,7 @@ class NPF662TransientReference(NPF662Reference):
             boundary_throughput=fields['boundary_throughput'], storage=storage)
         active_labels = set(labels[(self.case.active.ravel() != 0) & ~dry_zero.ravel()])
         boundary_tangent = fields['boundary_tangent']
-        grounded_mask, nullspaces, sfr_floating = self.component_nullspaces(head=head, labels=labels,
+        grounded_mask, nullspaces, sfr_floating, sfr_datum_modes = self.component_nullspaces(head=head, labels=labels,
             boundary_tangent=boundary_tangent, boundary_throughput=fields['boundary_throughput'],
             sfr_terms=fields['sfr_terms'], dl=fields['dflux_left'], dr=fields['dflux_right'],
             storage=storage, storage_tangent=tangent, verify_sfr_grounding=verify_sfr_grounding)
@@ -161,5 +161,5 @@ class NPF662TransientReference(NPF662Reference):
             apply_roundoff_acceptance(checks=checks,certificate=self.certify_roundoff(
                 head=head,residual=residual,conductance=fields['conductance'],storage=storage,tangent=tangent))
         fields.update(residual=residual, principal_diagonal=diagonal, storage_rate=storage, storage_tangent=tangent,
-                      physical_nullspaces=nullspaces, sfr_floating=sfr_floating)
+                      physical_nullspaces=nullspaces, sfr_floating=sfr_floating, sfr_datum_modes=sfr_datum_modes)
         return checks, fields

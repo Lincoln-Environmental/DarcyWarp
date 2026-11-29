@@ -1129,8 +1129,39 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
     return outflow, slope, gross, np.concatenate(reach_rates)
 
 
-def sfr_routed_restraint(*, packages, head, active, fixed, labels, candidate_labels, exchange, gross):
-    """Test a constant-head perturbation against the fully routed groundwater fluxes.
+@dataclass(frozen=True)
+class RoutedRestraint:
+    """Component exchange sensitivities and jointly floating head modes."""
+
+    labels: np.ndarray
+    component_exchange_response: np.ndarray
+    modes: np.ndarray
+
+    @property
+    def floating(self):
+        """Return labels that can move along a verified nullspace mode."""
+        return set(self.labels[np.any(self.modes != 0., axis=1)])
+
+    @property
+    def restrained(self):
+        """Return independently constrained labels."""
+        return set(self.labels) - self.floating
+
+
+def _routed_exchange(*, packages, mapping, head, active, fixed, device, cells):
+    """Route the same backend and accumulate net and absolute exchange at each occupied cell."""
+    exchange = np.zeros(cells.size)
+    gross = np.zeros(cells.size)
+    for package, (reaches, indices) in zip(packages, mapping, strict=True):
+        result = package.evaluate(head=head, active=active, fixed=fixed, device=device)
+        rates = result.exchange[reaches]
+        np.add.at(exchange, indices, rates)
+        np.add.at(gross, indices, np.abs(rates))
+    return exchange, gross
+
+
+def sfr_routed_restraint(*, packages, head, active, fixed, labels, candidate_labels, device='cpu'):
+    """Find joint nullspaces of fully routed exchange for SFR-only components.
 
     :param packages: Current SFR settings and accepted channel history.
     :param head: Candidate groundwater head field.
@@ -1138,45 +1169,87 @@ def sfr_routed_restraint(*, packages, head, active, fixed, labels, candidate_lab
     :param fixed: Prescribed-head groundwater cells.
     :param labels: Current hydraulic component labels in cell order.
     :param candidate_labels: Components without independent hydraulic restraint.
-    :param exchange: Baseline cell-aggregated outward groundwater exchange.
-    :param gross: Baseline absolute reach exchange accumulated by cell.
-    :return: Restrained and floating component labels tested by the SFR routes.
+    :param device: Warp backend used for the baseline and all perturbations.
+    :return: Exchange response at component level and verified joint datum modes.
     :raises SFRConvergenceError: If a perturbed reach does not converge.
     """
-    candidates = set(candidate_labels)
-    restrained, floating = set(), set()
-    if not candidates:
-        return restrained, floating
-    label_field = np.asarray(labels).reshape(head.shape)
-    exchange = np.asarray(exchange).reshape(head.shape)
-    gross = np.asarray(gross).reshape(head.shape)
+    if len(candidate_labels) == 0:
+        return RoutedRestraint(labels=np.empty(0, dtype=int), component_exchange_response=np.empty((0, 0)),
+                               modes=np.empty((0, 0)))
+    label_field = np.asarray(labels).ravel()
     occupied = set()
+    mapped_reaches = []
     for package in packages:
         cells = package.network.groundwater_mapping(active=active, fixed=fixed)
         conductivity = package.hydraulic_geometry()[:, 4]
         eligible = (cells >= 0) & (package.reach_status != 0) & (conductivity > 0.)
-        occupied.update(label_field.ravel()[cells[eligible]])
-    for label in sorted(candidates & occupied):
-        component = (label_field == label) & np.asarray(active, dtype=bool)
-        step = max(1.e-4, 32. * np.finfo(float).eps * np.max(np.abs(head[component])))
+        occupied.update(label_field[cells[eligible]])
+        mapped_reaches.append((np.flatnonzero(eligible), cells[eligible]))
+    candidates = np.asarray(sorted(set(candidate_labels) & occupied), dtype=int)
+    count = candidates.size
+    if not count:
+        return RoutedRestraint(labels=candidates, component_exchange_response=np.empty((0, 0)),
+                               modes=np.empty((0, 0)))
+    cells = np.unique(np.concatenate([indices for _, indices in mapped_reaches]))
+    mapping = [(reaches, np.searchsorted(cells, indices)) for reaches, indices in mapped_reaches]
+    options = dict(packages=packages, mapping=mapping, active=active, fixed=fixed, device=device, cells=cells)
+    baseline, gross = _routed_exchange(head=head, **options)
+    component_cells = [np.flatnonzero((label_field == label) & np.asarray(active).ravel())
+                       for label in candidates]
+    epsilon = np.finfo(np.float64).eps
+    step = max(1.e-4, 32. * epsilon * np.max(np.abs(head.ravel()[np.concatenate(component_cells)])))
+    forward = np.empty((cells.size, count))
+    backward = np.empty_like(forward)
+    noise = np.zeros(cells.size)
+    for column, indices in enumerate(component_cells):
+        trial = head.copy()
+        trial.flat[indices] += step
+        positive, positive_gross = _routed_exchange(head=trial, **options)
+        trial.flat[indices] = head.flat[indices] - step
+        negative, negative_gross = _routed_exchange(head=trial, **options)
+        forward[:, column] = positive - baseline
+        backward[:, column] = baseline - negative
+        np.maximum(noise, 32. * epsilon * (gross + np.maximum(positive_gross, negative_gross)), out=noise)
+    cell_response = 0.5 * (forward + backward) / step
+    component_response = np.zeros((count, count))
+    row_labels = label_field[cells]
+    selected = np.isin(row_labels, candidates)
+    np.add.at(component_response, np.searchsorted(candidates, row_labels[selected]), cell_response[selected])
+
+    # Use both sides of the perturbation so a branch switch cannot cancel a
+    # genuine restraint. Retain cell rows to catch redistribution within a
+    # component even when its total exchange is unchanged.
+    scale = np.maximum.reduce((np.max(np.abs(forward), axis=1), np.max(np.abs(backward), axis=1), noise))
+    informative = scale > 0.
+    if np.any(informative):
+        scale = scale[informative, None]
+        response = np.concatenate((forward[informative] / scale, backward[informative] / scale))
+        if response.shape[0] < count:
+            response = np.pad(response, ((0, count - response.shape[0]), (0, 0)))
+        _, singular, vectors = np.linalg.svd(response, full_matrices=False)
+        uncertainty = np.linalg.norm(noise[informative, None] / scale) * np.sqrt(2. * count)
+        threshold = max(uncertainty, 32. * epsilon * max(response.shape) * singular[0])
+        possible_modes = vectors[singular <= threshold].T
+    else:
+        possible_modes = np.eye(count)
+
+    # Verify the actual combined perturbation as well as the linear response.
+    # Columns are mode amplitudes in head units, not per-cell flow weights.
+    verified = []
+    for mode in possible_modes.T:
+        mode = np.where(np.abs(mode) > 32. * epsilon * count, mode, 0.)
+        mode /= np.max(np.abs(mode))
         for direction in (1., -1.):
-            trial = np.array(head, copy=True)
-            trial[component] += direction * step
-            result = np.zeros_like(trial)
-            trial_gross = np.zeros(trial.size)
-            for package in packages:
-                routed = package.evaluate(head=trial, active=active, fixed=fixed, device='cpu')
-                result -= routed.groundwater_rhs
-                cells = package.network.groundwater_mapping(active=active, fixed=fixed)
-                mapped = cells >= 0
-                np.add.at(trial_gross, cells[mapped], np.abs(routed.exchange[mapped]))
-            roundoff = 32. * np.finfo(float).eps * (gross + trial_gross.reshape(head.shape))
-            if np.any(np.abs(result - exchange) > roundoff):
-                restrained.add(label)
+            trial = head.copy()
+            for indices, amplitude in zip(component_cells, mode, strict=True):
+                trial.flat[indices] += direction * step * amplitude
+            exchange, trial_gross = _routed_exchange(head=trial, **options)
+            if np.any(np.abs(exchange - baseline) > 32. * epsilon * (gross + trial_gross)):
                 break
         else:
-            floating.add(label)
-    return restrained, floating
+            verified.append(mode)
+    modes = np.column_stack(verified) if verified else np.empty((count, 0))
+    return RoutedRestraint(labels=candidates, component_exchange_response=component_response, modes=modes)
 
 
 def _section_endpoint(*, flow, reach, unit_conversion):

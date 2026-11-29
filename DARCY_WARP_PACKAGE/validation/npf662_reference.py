@@ -721,13 +721,22 @@ class NPF662Reference:
         :return: Whether residuals, physical flows, boundary branches and
             storage are unchanged, plus the evaluated fields at ``after_head``.
         """
-        unused_checks, after_fields = self.evaluate(head=after_head)
+        unused_checks, after_fields = self.evaluate(head=after_head, verify_sfr_grounding=False)
         fields = ('residual', 'flux', 'ghb_outflow', 'drn_outflow', 'riv_outflow',
                   'reducing_wel_outflow', 'evt_outflow', 'boundary_exchange', 'storage_rate', 'storage_tangent')
-        if not sfr_recirculation:
+        if sfr_recirculation:
+            before_exchange, _, before_gross = before_fields['sfr_terms']
+            after_exchange, _, after_gross = after_fields['sfr_terms']
+            noise = 32. * np.finfo(float).eps * (before_gross + after_gross)
+            unchanged = np.all(np.abs(before_exchange - after_exchange) <= noise)
+            for name in ('residual', 'boundary_exchange'):
+                unchanged &= np.all(np.abs(before_fields[name] - after_fields[name]) <= noise)
+            fields = tuple(name for name in fields if name not in ('residual', 'boundary_exchange'))
+        else:
             fields += ('boundary_throughput',)
-        unchanged = all(name not in before_fields or name not in after_fields or
-                        np.array_equal(before_fields[name], after_fields[name]) for name in fields)
+            unchanged = True
+        unchanged &= all(name not in before_fields or name not in after_fields or
+                         np.array_equal(before_fields[name], after_fields[name]) for name in fields)
         before_drn_entries, before_drain, before_riv_entries, before_river = (
             self.boundary_terms(head=before_head))
         after_drn_entries, after_drain, after_riv_entries, after_river = (
@@ -1021,7 +1030,7 @@ class NPF662Reference:
         :param storage: Current groundwater accumulation by cell.
         :param storage_tangent: Current groundwater storage derivatives.
         :param verify_sfr_grounding: Test SFR-only restraints using routed perturbations.
-        :return: Grounded mask, valid nullspaces, and floating SFR component labels.
+        :return: Grounded mask, balanced components, floating SFR labels and verified datum modes.
         """
         case = self.case
         active = case.active.ravel() != 0
@@ -1030,6 +1039,7 @@ class NPF662Reference:
         if storage_tangent is not None:
             anchors |= storage_tangent.ravel() > 0.
         floating = set()
+        routed_modes = []
         if sfr_terms is not None and verify_sfr_grounding:
             exchange, tangent, gross = sfr_terms
             outside_sfr = boundary_tangent - tangent
@@ -1037,9 +1047,10 @@ class NPF662Reference:
             candidate_labels = set(labels[active]) - set(labels[active & anchors])
             from DARCY_WARP_PACKAGE.physics.sfr import sfr_routed_restraint
 
-            restrained, floating = sfr_routed_restraint(packages=case.sfr_packages, head=head, active=case.active,
-                fixed=case.fixed, labels=labels, candidate_labels=candidate_labels, exchange=exchange, gross=gross)
-            anchors |= np.isin(labels, list(restrained))
+            restraint = sfr_routed_restraint(packages=case.sfr_packages, head=head, active=case.active,
+                fixed=case.fixed, labels=labels, candidate_labels=candidate_labels)
+            floating = restraint.floating
+            anchors |= np.isin(labels, list(restraint.restrained))
             if floating:
                 selected = np.isin(labels, list(floating)).reshape(self.shape)
                 source = np.where(selected, source - exchange, source)
@@ -1048,12 +1059,48 @@ class NPF662Reference:
         else:
             anchors |= boundary_tangent.ravel() > 0.
         grounded = active & anchors
-        nullspaces = balanced_nullspace_components(labels=labels, active=case.active,
-            grounded=grounded, source=source, left=self.left, right=self.right,
+        components = dict(labels=labels, active=case.active, grounded=grounded,
+            left=self.left, right=self.right,
             face_left_derivative=dl, face_right_derivative=dr,
             boundary_tangent=boundary_tangent, boundary_throughput=boundary_throughput,
             storage=storage, storage_tangent=storage_tangent)
-        return grounded, nullspaces, floating
+        nullspaces = balanced_nullspace_components(source=source, **components)
+        if floating:
+            # Require the groundwater faces and non-stream packages to admit
+            # a uniform displacement on every moving component. Individual
+            # component flows can balance by transfer through another one.
+            eligible = balanced_nullspace_components(source=np.where(selected, 0., source), **components)
+            ordered = np.isin(restraint.labels, list(floating))
+            active_labels = restraint.labels[ordered]
+            modes = restraint.modes[ordered]
+            # An orthogonal projector keeps independent nullspace groups
+            # separate even when the SVD returns a mixture of their modes.
+            epsilon = np.finfo(float).eps
+            projector = modes @ np.linalg.pinv(modes)
+            _, groups = connected_components(
+                csgraph=sparse.csr_matrix(np.abs(projector) > 32. * epsilon * len(active_labels)),
+                directed=False)
+            for label in floating:
+                nullspaces.pop(label, None)
+            from scipy.linalg import null_space, orth
+
+            response = restraint.component_exchange_response[np.ix_(ordered, ordered)]
+            for group in np.unique(groups):
+                selected_group = groups == group
+                group_labels = active_labels[selected_group]
+                if any(label not in eligible for label in group_labels):
+                    continue
+                cells = [eligible[label] for label in group_labels]
+                group_response = response[np.ix_(selected_group, selected_group)]
+                net = np.array([stable_sum(values=source.ravel()[indices]) for indices in cells])
+                rate_scale = np.array([stable_sum(values=np.abs(case.source.ravel()[indices])
+                                                  + gross.ravel()[indices]) for indices in cells])
+                compatibility = null_space(group_response.T)
+                if np.all(np.abs(compatibility.T @ net) <=
+                          64. * epsilon * (np.abs(compatibility).T @ rate_scale)):
+                    nullspaces.update(zip(group_labels, cells, strict=True))
+                    routed_modes.append((cells, orth(modes[selected_group])))
+        return grounded, nullspaces, floating, routed_modes
 
     def evaluate(self,*,head,physical_tolerance=1e-12,relative_tolerance=1e-8,
                  head_tolerance_m=1e-6,boundary_tolerance_m=1e-10,roundoff_acceptance=False,
@@ -1164,7 +1211,7 @@ class NPF662Reference:
         dry_zero = exact_zero_equation_rows(case=c, head=head, free=self.free,
             diagonal=diagonal, residual=residual, boundary_throughput=boundary_gross)
         active_labels=set(labels[active.ravel() & ~dry_zero.ravel()])
-        grounded_mask, nullspaces, sfr_floating = self.component_nullspaces(head=head, labels=labels,
+        grounded_mask, nullspaces, sfr_floating, sfr_datum_modes = self.component_nullspaces(head=head, labels=labels,
             boundary_tangent=boundary_tangent, boundary_throughput=boundary_gross, sfr_terms=sfr_terms,
             dl=dl, dr=dr, verify_sfr_grounding=verify_sfr_grounding)
         grounded_labels=set(labels[grounded_mask])
@@ -1217,7 +1264,7 @@ class NPF662Reference:
             principal_diagonal=diagonal,saturation=saturation,ghb_outflow=ghb_exchange,
             drn_outflow=drain.discharge,riv_outflow=river.discharge,boundary_throughput=boundary_gross,
             boundary_exchange=boundary_exchange, boundary_tangent=boundary_tangent, sfr_terms=sfr_terms,
-            physical_nullspaces=nullspaces, sfr_floating=sfr_floating,
+            physical_nullspaces=nullspaces, sfr_floating=sfr_floating, sfr_datum_modes=sfr_datum_modes,
             reducing_wel_outflow=None if well is None else well.discharge,
             evt_outflow=None if evt is None else evt.discharge,
             conductance=conductance,dflux_left=dl,dflux_right=dr)
@@ -1287,9 +1334,30 @@ class NPF662Reference:
                 candidate = original.copy()
                 records = []
                 current_fields = fields
+        for cells, modes in fields['sfr_datum_modes']:
+            # Project the previous datum onto the joint nullspace. Weight
+            # each component by the number of cells displaced by its mode.
+            weights = np.sqrt([indices.size for indices in cells])
+            differences = np.array([np.mean(datum_heads[indices] - candidate.flat[indices])
+                                    for indices in cells])
+            amplitudes, _, _, _ = np.linalg.lstsq(modes * weights[:, None], differences * weights, rcond=None)
+            shifts = modes @ amplitudes
+            if np.any(shifts != 0.):
+                trial = candidate.copy()
+                for indices, shift in zip(cells, shifts, strict=True):
+                    trial.flat[indices] += shift
+                unchanged, trial_fields = self._datum_state_is_unchanged(
+                    before_head=candidate, before_fields=current_fields, after_head=trial,
+                    sfr_recirculation=True)
+                if unchanged:
+                    candidate = trial
+                    current_fields = trial_fields
+                    records.append(dict(kind='routed_sfr_nullspace', components=len(cells),
+                                        independent_modes=modes.shape[1], cells=sum(i.size for i in cells),
+                                        applied_shifts_m=shifts.tolist()))
         if checks['balanced_nullspace_components'] > 0:
             for label, cells in fields['physical_nullspaces'].items():
-                if np.all(zero_rows.ravel()[cells]):
+                if label in fields['sfr_floating'] or np.all(zero_rows.ravel()[cells]):
                     continue
                 current_flat = candidate.ravel()
                 current_mean = stable_sum(values=current_flat[cells]) / cells.size
@@ -1300,8 +1368,7 @@ class NPF662Reference:
                 trial = candidate.copy()
                 trial.ravel()[cells] += shift
                 unchanged, trial_fields = self._datum_state_is_unchanged(
-                    before_head=candidate, before_fields=current_fields, after_head=trial,
-                    sfr_recirculation=label in fields['sfr_floating'])
+                    before_head=candidate, before_fields=current_fields, after_head=trial)
                 if not unchanged:
                     continue
                 candidate = trial

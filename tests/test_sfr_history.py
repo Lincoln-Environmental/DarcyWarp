@@ -108,6 +108,56 @@ def test_internal_stream_recirculation_does_not_ground_cell(*, solver_device, ac
     np.testing.assert_array_equal(stream.outlet, [0., 0.])
 
 
+@pytest.mark.parametrize("acceptance_mode", ["device", "independent"])
+def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptance_mode):
+    """Two opposing stream routes exchange groundwater without fixing its mean head."""
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    gain = Reach(length=10., width=3., bed_top=7.9, bed_thickness=.5, bed_k=.01,
+                 slope=.001, manning_n=.03, cell=(0, 0, 0))
+    lose = replace(gain, bed_top=9., bed_k=.1, cell=(0, 0, 2))
+    reaches = [gain, lose, replace(gain, cell=lose.cell), replace(lose, cell=gain.cell)]
+    network = SFRNetwork(reaches=reaches, connections=[(0, 1, 1.), (2, 3, 1.)])
+    package = SFRPackage(network=network, inflow=[0.] * 4, lateral=[0.] * 4,
+                         reach_status=[-1, 1, -1, 1], constant_stage=[8., 9., 8., 9.],
+                         depth_tolerance=1e-10)
+    active = np.array([[[True, False, True]]])
+    initial = np.full(active.shape, 8.02)
+    previous = np.full(active.shape, 8.05)
+    with WarpDarcySolver3D(nx=3, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle") as model:
+        model.build_from_layers(z_interfaces=np.array([[[15.] * 3], [[0.] * 3]]),
+            kx_field=np.ones_like(initial), ky_field=np.ones_like(initial), kz_field=np.ones_like(initial),
+            active=active, bc_mask=np.zeros_like(active), bc_values=initial,
+            initial_head=initial, sfr_packages=[package])
+        head, info = model.solve(transient=True, head_prev=previous, dt=1., ss=0., sy=0.,
+                                 acceptance_mode=acceptance_mode)
+    assert info["converged"]
+    np.testing.assert_allclose(head[active], previous[active], rtol=0., atol=1e-12)
+    assert info["physical_acceptance"]["sfr_floating_components"] == 2
+    stream = info["sfr_results"][0]
+    assert stream.exchange[0] > 0.
+    np.testing.assert_array_equal(stream.outlet, [0.] * 4)
+    np.testing.assert_array_equal(stream.groundwater_rhs, np.zeros_like(initial))
+
+
+def test_routed_restraint_resolves_weak_external_exchange(*, solver_device):
+    """Resolve an absolute SFR datum even when the bed has very low conductance."""
+    from DARCY_WARP_PACKAGE.physics.sfr import sfr_routed_restraint
+
+    reach = Reach(length=10., width=3., bed_top=7.9, bed_thickness=.5, bed_k=1e-14,
+                  slope=.001, manning_n=.03, cell=(0, 0, 0))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]),
+                         inflow=[0.], lateral=[0.], reach_status=[-1], constant_stage=[8.])
+    head = np.full((1, 1, 1), 8.03)
+    result = sfr_routed_restraint(packages=[package], head=head, active=np.ones_like(head, dtype=bool),
+                                 fixed=np.zeros_like(head, dtype=bool), labels=[0], candidate_labels={0},
+                                 device=solver_device)
+    assert result.restrained == {0}
+    assert not result.floating
+    np.testing.assert_allclose(result.component_exchange_response, [[6e-13]], rtol=1e-10, atol=0.)
+
+
 @pytest.mark.parametrize('use_graph', [True, False])
 @pytest.mark.parametrize('native_reference', [False, True])
 def test_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):

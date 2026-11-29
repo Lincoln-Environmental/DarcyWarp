@@ -1121,11 +1121,10 @@ class NPF662Workspace:
 
         labels = self.component_labels.numpy()
         candidates = np.flatnonzero(self.component_sums.numpy() == 1.)
-        cells = self.sfr_cells.numpy()
-        restrained, floating = sfr_routed_restraint(packages=case.sfr_packages, head=head, active=case.active,
-            fixed=case.fixed, labels=labels, candidate_labels=candidates, exchange=cells[:, 0],
-            gross=cells[:, 2] + cells[:, 3])
-        certificate['sfr_routed_grounded_components'] = len(restrained)
+        restraint = sfr_routed_restraint(packages=case.sfr_packages, head=head, active=case.active,
+            fixed=case.fixed, labels=labels, candidate_labels=candidates, device=self.device)
+        floating = restraint.floating
+        certificate['sfr_routed_grounded_components'] = len(restraint.restrained)
         certificate['sfr_floating_components'] = len(floating)
         certificate['ungrounded_free_rows'] += int(np.count_nonzero(np.isin(labels[case.active.ravel() != 0], list(floating))))
 
