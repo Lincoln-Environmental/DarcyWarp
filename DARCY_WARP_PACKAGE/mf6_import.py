@@ -1300,6 +1300,8 @@ def _import_solver_options(*, model, device, precision, solver_options):
     path = Path(__file__).resolve().parents[1] / "working_tests" / profile
     saved = json.loads(path.read_text())
     overrides = dict(solver_options or {})
+    override_cudss_order = "sfr_cudss_first" in overrides
+    sfr_cudss_first = overrides.pop("sfr_cudss_first", False)
     options = dict(saved["solve"], npf_preconditioner="kcycle", npf_krylov_method="fgmres")
     if steady_convertible:
         # The qualified regional steady profile is a numerical starting
@@ -1327,6 +1329,8 @@ def _import_solver_options(*, model, device, precision, solver_options):
             newton = replace(newton, steady_initial_shift=shift,
                              max_head_change_m=5. * thickness, inner_forcing=0.01)
         options["npf_newton_controls"] = newton
+    if override_cudss_order:
+        options["npf_newton_controls"] = replace(options["npf_newton_controls"], sfr_cudss_first=sfr_cudss_first)
     return profile, options
 
 
@@ -1481,7 +1485,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param precision: 'mixed_fast' (FP32 K-cycle, FP64 physical state) or
         'float64' (FP64 K-cycle and physical state). Explicit solver options
         override the corresponding profile controls.
-    :param solver_options: Optional native NPF solver controls, not MF6 IMS controls.
+    :param solver_options: Optional native NPF solver controls. Set
+        ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
+        first on CUDA while preserving the other profile settings.
     :param acceptance_mode: Device, independent or periodic physical acceptance.
     :param acceptance_interval: Positive timestep interval for periodic verification.
     :param sfr_routing_backend: Use the groundwater device or Warp CPU for routing.
@@ -1567,6 +1573,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
              preconditioner=options.get("npf_preconditioner"),
              restart=options.get("krylov_restart"),
              krylov_per_outer=options.get("max_cycles"), max_outer=options.get("max_outer"),
+             sfr_cudss_first=options["npf_newton_controls"].sfr_cudss_first,
              initial_linear_shift=options["npf_newton_controls"].steady_initial_shift)
     progress("Reading stress-period schedules")
     schedules = _schedules(model)

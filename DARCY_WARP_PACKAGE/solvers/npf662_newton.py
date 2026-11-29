@@ -28,6 +28,9 @@ class NPF662NewtonControls:
         on committed heads.
     :param ptc_recovery_fraction: Experimental retry shift as a fraction of
         the initial continuation shift. Zero disables the retry.
+    :param sfr_cudss_first: Try the checked routed SFR sparse Newton direction
+        before Krylov on CUDA solves. A rejected direction leaves
+        the usual Newton directions available.
     """
     inner_forcing: float = .01
     newton_budget_fraction: float = .75
@@ -48,6 +51,7 @@ class NPF662NewtonControls:
     steady_initial_shift: float = 0.
     dbd_recovery: bool = False
     ptc_recovery_fraction: float = 0.
+    sfr_cudss_first: bool = False
 
     def validate(self):
         if not isinstance(self.line_search_steps, (int, np.integer)):
@@ -62,6 +66,8 @@ class NPF662NewtonControls:
             raise ValueError('The steady continuation shift must be finite and nonnegative')
         if not isinstance(self.dbd_recovery, (bool, np.bool_)):
             raise ValueError('dbd_recovery must be Boolean')
+        if not isinstance(self.sfr_cudss_first, (bool, np.bool_)):
+            raise ValueError('sfr_cudss_first must be Boolean')
         if not np.isfinite(self.ptc_recovery_fraction) or not 0. <= self.ptc_recovery_fraction <= 1.:
             raise ValueError('ptc_recovery_fraction must lie in [0,1]')
         if not 0. < self.forcing_min <= self.forcing_max < 1. or not np.isfinite(self.forcing_power) or self.forcing_power <= 0.:
@@ -1510,7 +1516,7 @@ def steady_sfr_stage_guess(*, case, head):
 
 def stream_recovery_step(*, workspace, reference, case, current, controls,
                          physical_tolerance, relative_tolerance, use_cuda=False):
-    """Try the routed SFR derivative after failure of the usual local direction.
+    """Try a sparse Newton direction that includes the routed SFR derivative.
 
     :param workspace: Accepted groundwater state and separate trial buffers.
     :param reference: Existing groundwater evaluator for recovery.
@@ -1519,7 +1525,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     :param controls: Unchanged Newton and line search controls.
     :param physical_tolerance: Absolute flow tolerance.
     :param relative_tolerance: Relative flow tolerance.
-    :param use_cuda: Permit the optional CUDA sparse factorization for an exhausted solve.
+    :param use_cuda: Permit the optional CUDA sparse factorization.
     :return: Correction and checked production line-search diagnostics.
     """
     started = perf_counter()
@@ -1857,6 +1863,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     sparse_recovery_seconds = 0.
     stream_recovery_records = []
     last_stream_recovery_outer = -1
+    prioritize_routed = (controls.sfr_cudss_first and workspace.has_sfr
+                         and wp.get_device(ident=workspace.device).is_cuda)
     stream_stage_tried = False
     local_regularised_updates = 0
     corrected_recovery_updates = 0
@@ -1968,13 +1976,47 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         # preconditioner is an approximate inverse, not saturated physics.
         retry_newton = False
         ptc_trigger = None
+        linear_budget_exhausted = False
         directions = [(1, 'selected'), (1, 'saturated_retry'),
                       (1, 'diagonal_retry'), (0, 'selected'), (2, 'selected')]
         if polishing:
             directions = directions[:1]
-        elif ptc_enabled and current['relative_cell_imbalance'] > relative_tolerance:
-            directions.insert(1, (1, 'ptc_retry'))
+        else:
+            if ptc_enabled and current['relative_cell_imbalance'] > relative_tolerance:
+                directions.insert(1, (1, 'ptc_retry'))
+            if workspace.has_sfr and krylov_budget > 0:
+                position = 0 if prioritize_routed else len(directions)
+                directions.insert(position, (None, 'routed_sfr_recovery'))
         for mode, pc_choice in directions:
+            if pc_choice == 'routed_sfr_recovery':
+                if last_stream_recovery_outer == outer:
+                    continue
+                last_stream_recovery_outer = outer
+                sparse_recovery_attempts += 1
+                recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
+                    current=current, controls=controls, physical_tolerance=physical_tolerance,
+                    relative_tolerance=relative_tolerance, use_cuda=True)
+                attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
+                stream_recovery_records.append(stream_recovery_record(recovery=recovery))
+                sparse_recovery_seconds += recovery['recovery_seconds']
+                backend = recovery.get('linear_backend')
+                if backend == 'scipy_superlu':
+                    prioritize_routed = False
+                corrected = recovery.get('search')
+                if corrected is not None:
+                    backtracks += max(len(corrected['trials']) - 1, 0)
+                    if corrected['accepted']:
+                        current = workspace.accept_trial(metrics=corrected['metrics'])
+                        sparse_recovery_updates += 1
+                        accepted = True
+                if progress_callback is not None:
+                    progress_callback('Checked routed SFR recovery', accepted=accepted,
+                                      backend=backend, physical_rms=current['physical_rms'])
+                if accepted:
+                    break
+                continue
+            if linear_budget_exhausted:
+                continue
             retry_ptc = pc_choice == 'ptc_retry'
             if retry_ptc:
                 if (remaining <= 0 or ptc_trigger is None or current['physical_rms'] >= ptc_retry_after
@@ -1994,7 +2036,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 saturated_preconditioner_retries += 1
             elif pc_choice == 'diagonal_retry':
                 diagonal_preconditioner_retries += 1
-            if remaining<=0:reason='krylov_budget';break
+            if remaining <= 0:
+                reason = 'krylov_budget'
+                linear_budget_exhausted = True
+                continue
             direction={1:'newton',0:'picard',2:'full_saturated_safeguard'}[mode]
             if mode!=1:fallbacks+=1
             workspace.maximum.zero_()
@@ -2238,26 +2283,6 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if search['accepted']:
                 current=workspace.accept_trial(metrics=search['metrics'])
                 accepted=True;break
-        if (not accepted and not polishing and workspace.has_sfr and krylov_budget > 0
-                and last_stream_recovery_outer != outer):
-            last_stream_recovery_outer = outer
-            sparse_recovery_attempts += 1
-            recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
-                current=current, controls=controls, physical_tolerance=physical_tolerance,
-                relative_tolerance=relative_tolerance, use_cuda=True)
-            attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
-            stream_recovery_records.append(stream_recovery_record(recovery=recovery))
-            sparse_recovery_seconds += recovery['recovery_seconds']
-            corrected = recovery.get('search')
-            if corrected is not None:
-                backtracks += max(len(corrected['trials']) - 1, 0)
-                if corrected['accepted']:
-                    current = workspace.accept_trial(metrics=corrected['metrics'])
-                    sparse_recovery_updates += 1
-                    accepted = True
-            if progress_callback is not None:
-                progress_callback('Checked routed SFR recovery', accepted=accepted,
-                                  backend=recovery.get('linear_backend'), physical_rms=current['physical_rms'])
         if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
             sparse_started = perf_counter()
             sparse_recovery_attempts += 1

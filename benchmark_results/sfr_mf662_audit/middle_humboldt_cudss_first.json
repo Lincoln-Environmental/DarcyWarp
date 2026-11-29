@@ -1,0 +1,138 @@
+{
+  "model": "hrb_tr6",
+  "device": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "precision": "mixed_fast",
+  "cuda_graphs": true,
+  "max_cycles": 128,
+  "acceptance_mode": "device",
+  "identical_physical_inputs": true,
+  "gpu_shared_between_processes": true,
+  "previous_run": {
+    "status": "stopped_by_request",
+    "output_directory": "/tmp/dw-humboldt-qualification",
+    "accepted_timesteps": 48,
+    "last_accepted_period": 48,
+    "last_accepted_timestep": 1,
+    "last_accepted_totim_days": 1432.0,
+    "checkpoint_sha256": "32a359f8dd18182b69e88062296efdb7cc63399756c830c46a3197ff52beeccb"
+  },
+  "restart_from_original_initial_conditions": {
+    "status": "running",
+    "expected_timesteps": 661,
+    "service": "darcywarp-middle-humboldt-cudss.service",
+    "workspace": "/tmp/dw-e9-humboldt/model/tr_mf6_sim",
+    "output_directory": "/tmp/dw-humboldt-cudss-from-start",
+    "log": "/tmp/dw-humboldt-cudss-from-start.log",
+    "native_reference": "/tmp/dw-e9-humboldt-modern-diagnostic/output/output.tr_mf6_sim/output__hrb_tr6.hds",
+    "checkpoint": "darcywarp_checkpoint.npz",
+    "head_history": "darcywarp.hds.partial",
+    "accepted_step_journal": "darcywarp_steps.jsonl",
+    "solver_options": {"max_cycles": 128, "sfr_cudss_first": true},
+    "first_accepted_steps": [
+      {
+        "period": 1,
+        "transient": false,
+        "solve_seconds": 10.903081743977964,
+        "outer_iterations": 7,
+        "krylov_iterations": 0,
+        "routed_cudss_factorizations": 7,
+        "groundwater_head_residual_rms_ft": 7.40117863774085e-12,
+        "groundwater_relative_cell_imbalance": 6.076174236480709e-11,
+        "stream_network_residual_ft3_per_day": -2.7386904299930848e-8
+      },
+      {
+        "period": 2,
+        "transient": true,
+        "solve_seconds": 41.49499630299397,
+        "outer_iterations": 26,
+        "krylov_iterations": 0,
+        "routed_cudss_factorizations": 26,
+        "groundwater_head_residual_rms_ft": 7.289358824064443e-12,
+        "groundwater_relative_cell_imbalance": 4.0154704215955086e-11,
+        "stream_network_residual_ft3_per_day": 1.150052497678189e-9
+      }
+    ]
+  },
+  "focused_tests": {
+    "cpu": {"passed": 2, "cuda_only_skipped": 4},
+    "cuda": {"passed": 6, "skipped": 0}
+  },
+  "trial_comparisons": [
+    {
+      "period": 45,
+      "start_period": 44,
+      "checkpoint_sha256": "e37ad7b8f7ac5bf5d10af2f0543ce73c82008bc0036eadeef5f1fdca8d6d735d",
+      "cudss_first": {
+        "solve_seconds": 27.639789628970902,
+        "outer_iterations": 12,
+        "krylov_iterations": 0,
+        "routed_cudss_factorizations": 12,
+        "accepted": true,
+        "head_residual_rms_ft": 2.6488626252973913e-13,
+        "relative_cell_imbalance": 3.2898334921704026e-11
+      },
+      "live_krylov_first": {
+        "solve_seconds": 93.44570168899372,
+        "outer_iterations": 174,
+        "krylov_iterations": 16626,
+        "routed_cudss_factorizations": 1,
+        "accepted": true,
+        "head_residual_rms_ft": 1.0230191794401651e-10,
+        "relative_cell_imbalance": 3.951931440633909e-11
+      },
+      "head_difference_between_directions": {
+        "cells": 249996,
+        "maximum_mm": 0.07424713116852218,
+        "rms_mm": 0.00025720167818954844
+      },
+      "cudss_first_vs_native_mf662": {
+        "cells": 249996,
+        "maximum_mm": 1.3700720078821178,
+        "rms_mm": 0.019566059934865272
+      },
+      "live_krylov_first_vs_native_mf662": {
+        "cells": 249996,
+        "maximum_mm": 1.3700720078821178,
+        "rms_mm": 0.01956774149574714
+      }
+    },
+    {
+      "period": 47,
+      "start_period": 46,
+      "checkpoint_sha256": "aded0f2c4e45f8830095ba6b595803dcbfe84d83ba781a86ed063c1c9431986c",
+      "cudss_first": {
+        "solve_seconds": 43.552686940005515,
+        "outer_iterations": 15,
+        "krylov_iterations": 0,
+        "routed_cudss_factorizations": 15,
+        "accepted": true,
+        "head_residual_rms_ft": 2.4596751771287634e-12,
+        "relative_cell_imbalance": 3.565374092437827e-11
+      },
+      "live_krylov_first": {
+        "solve_seconds": 115.00883160199737,
+        "outer_iterations": 174,
+        "krylov_iterations": 16128,
+        "routed_cudss_factorizations": 1,
+        "accepted": true,
+        "head_residual_rms_ft": 6.051327053297376e-11,
+        "relative_cell_imbalance": 3.905348748309573e-11
+      },
+      "head_difference_between_directions": {
+        "cells": 249996,
+        "maximum_mm": 0.04487853824757622,
+        "rms_mm": 0.00015546506731924269
+      },
+      "cudss_first_vs_native_mf662": {
+        "cells": 249996,
+        "maximum_mm": 1.5215443301625784,
+        "rms_mm": 0.019679190561696203
+      },
+      "live_krylov_first_vs_native_mf662": {
+        "cells": 249996,
+        "maximum_mm": 1.5215443301625784,
+        "rms_mm": 0.019679736976141737
+      }
+    }
+  ]
+}

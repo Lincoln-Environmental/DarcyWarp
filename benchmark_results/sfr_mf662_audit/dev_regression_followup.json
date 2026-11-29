@@ -61,9 +61,17 @@
   },
   "missing_filelock_rerun": {
     "cpu": {
-      "status": "running",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 3,
+      "status": "finished",
       "revision": "c0b4104",
-      "log": "/tmp/dw-qualification-500-cpu.log"
+      "seconds": 2090.94,
+      "failures_and_errors": [],
+      "log": "/tmp/dw-qualification-500-cpu.log",
+      "junit": "/tmp/dw-qualification-500-cpu.xml"
     },
     "cuda": {
       "tests": 3,

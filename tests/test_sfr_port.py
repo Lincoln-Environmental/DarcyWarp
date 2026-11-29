@@ -163,6 +163,69 @@ def test_coupled_sfr_recovers_after_unusable_linear_directions(*, solver_device)
     assert any(entry['accepted'] for entry in actual['routed_sfr_recovery'])
 
 
+@pytest.mark.parametrize('reject_first', [False, True])
+@pytest.mark.parametrize('transient', [False, True])
+def test_sfr_cudss_first_uses_checked_directions(*, solver_device, monkeypatch, reject_first, transient):
+    """Check CUDA direction ordering, fallback and the coupled endpoint.
+
+    :param solver_device: Warp test device.
+    :param monkeypatch: Pytest fixture for first-direction rejection.
+    :param reject_first: Reject the first sparse correction before its line search.
+    :param transient: Include groundwater storage in the coupled solve.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+    from DARCY_WARP_PACKAGE.solvers import npf662_newton
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    if not wp.get_device(ident=solver_device).is_cuda:
+        pytest.skip('cuDSS-first direction ordering requires CUDA')
+    pytest.importorskip('nvmath.sparse.advanced')
+    shape = (1, 1, 4)
+    conductivity = np.ones(shape)
+    initial = np.array([[[12., 11.2, 10.5, 10.]]])
+    fixed = np.array([[[True, False, False, True]]])
+    network = SFRNetwork(reaches=[make_reach(cell=(0, 0, i)) for i in (1, 2)],
+                         connections=[(0, 1, 1.)])
+    package = SFRPackage(network=network, inflow=np.array([4., 0.]), lateral=np.zeros(2),
+                         depth_tolerance=1.e-9)
+    sparse_step = npf662_newton.stream_recovery_step
+
+    def reject_once(**options):
+        monkeypatch.setattr(npf662_newton, 'stream_recovery_step', sparse_step)
+        return dict(linear_accepted=False, stopping='test rejection', recovery_seconds=0.)
+
+    solve_options = dict(return_info=True, npf_krylov_method='fgmres', npf_preconditioner='diagonal')
+    if transient:
+        solve_options.update(transient=True, head_prev=initial, dt=1., ss=.1, sy=0.)
+    with WarpDarcySolver3D(nx=4, ny=1, nz=1, dx=1., dy=1., device=solver_device,
+                           implementation='fast', formulation='mf6_6_6_2_npf') as model:
+        model.build_from_layers(z_interfaces=np.array([[[14.] * 4], [[0.] * 4]]),
+            kx_field=conductivity, ky_field=conductivity, kz_field=conductivity,
+            active=np.ones(shape, dtype=bool), bc_mask=fixed, bc_values=initial,
+            initial_head=initial, sfr_packages=(package,))
+        expected_head, expected = model.solve(**solve_options)
+        model.update_initial_head(initial_head=initial)
+        if reject_first:
+            monkeypatch.setattr(npf662_newton, 'stream_recovery_step', reject_once)
+        actual_head, actual = model.solve(**solve_options,
+            npf_newton_controls=npf662_newton.NPF662NewtonControls(sfr_cudss_first=True))
+    assert expected['converged'] and actual['converged']
+    np.testing.assert_allclose(actual_head, expected_head, atol=1.e-8, rtol=0.)
+    np.testing.assert_allclose(actual['sfr_results'][0].exchange, expected['sfr_results'][0].exchange,
+                               atol=1.e-8, rtol=0.)
+    first, *following = actual['outer_history'][0]['attempts']
+    assert first['direction'] == 'routed_sfr_recovery'
+    if reject_first:
+        assert first['stopping'] == 'test rejection'
+        assert any(attempt['krylov'] > 0 for attempt in following)
+    else:
+        assert first['linear_backend'] == 'cudss' and first['search']['accepted']
+        assert not following
+
+
 def test_network_rejects_cycle_and_incomplete_split():
     reaches = [make_reach(), make_reach()]
     with pytest.raises(ValueError, match="cycle"):

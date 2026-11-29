@@ -77,11 +77,18 @@ Checked sparse recovery on CUDA uses NVIDIA cuDSS for FP64 factorisation and
 solution. The host assembles the sparse Jacobian and checks the correction in
 the original equations using the existing backward-error and residual gates.
 The GPU allocation is checked against cuDSS's memory estimate before
-factorisation. An insufficient memory estimate or an allocation failure
-emits a runtime warning and retries the correction on the CPU with SciPy
-SuperLU. The linear diagnostics record the CPU backend and the reason for
-the retry. Missing CUDA dependencies and other factorisation failures reject
-the sparse direction. CPU solves use SciPy SuperLU for the same recovery.
+factorisation. The solver warns and retries the correction with SciPy SuperLU
+if CUDA dependencies are unavailable, available device memory is insufficient
+or the allocation fails. The linear diagnostics record the CPU backend and
+the reason for the retry. CPU solves use SciPy SuperLU for the same recovery.
+
+For a CUDA model with coupled MF6 SFR, set
+`NPF662NewtonControls(sfr_cudss_first=True)` to try a sparse Newton direction
+that includes downstream SFR routing before Krylov. For an imported model,
+pass `solver_options={"sfr_cudss_first": True}` to apply the same change to
+the selected profile. The ordinary directions remain available if the
+coupled line search rejects the sparse correction. Physical acceptance uses
+the same tolerances in both orders. The option defaults to `False`.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 
