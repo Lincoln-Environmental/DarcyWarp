@@ -1224,8 +1224,8 @@ def _import_solver_options(*, model, device, precision, solver_options):
         # point for every convertible steady DIS model, not a size-, device-
         # or package-specific exception. Explicit controls still take precedence.
         options.update(krylov_restart=16, max_cycles=500)
-    # The saved runtime profiles are for CUDA transient histories. Steady
-    # solves use the independent endpoint audit; CPU uses host acceptance.
+    # The saved runtime profiles use device-resident transient storage on
+    # CUDA. Endpoint verification is selected independently.
     options["npf_device_native"] = bool(
         options["npf_device_native"] and str(device).startswith("cuda")
     )

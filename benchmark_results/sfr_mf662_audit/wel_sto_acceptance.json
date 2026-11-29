@@ -1,0 +1,51 @@
+{
+  "device": {
+    "import_seconds": 0.9935614298447035,
+    "output_seconds": 0.01738148304866627,
+    "setup_seconds": 1.247264483885374,
+    "solve_seconds": 4.141483742103446,
+    "public_seconds": 5.467509926937055,
+    "end_to_end_seconds": 6.7925483520375565,
+    "acceptance_seconds": 0.0050375579739920795,
+    "independent_seconds": 0.0,
+    "independent_audits": 0,
+    "physical_rms": 1.3482947842597212e-10,
+    "signed_imbalance": 1.358239427361658e-06,
+    "accepted_steps": 12,
+    "head": {
+      "steps": 12,
+      "reference_steps": 12,
+      "count": 6984300,
+      "maximum": 1.0150706941658427e-08,
+      "rms": 1.900829706276457e-09
+    }
+  },
+  "independent": {
+    "import_seconds": 0.31064978503854945,
+    "output_seconds": 0.01785434002522379,
+    "setup_seconds": 0.9101579384296201,
+    "solve_seconds": 4.218282841087785,
+    "public_seconds": 14.84738025785191,
+    "end_to_end_seconds": 15.405578933015931,
+    "acceptance_seconds": 0.005383137904573232,
+    "independent_seconds": 9.676492171071004,
+    "independent_audits": 12,
+    "physical_rms": 1.3482947842597212e-10,
+    "signed_imbalance": 1.358239427361658e-06,
+    "accepted_steps": 12,
+    "head": {
+      "steps": 12,
+      "reference_steps": 12,
+      "count": 6984300,
+      "maximum": 1.0150706941658427e-08,
+      "rms": 1.900829706276457e-09
+    }
+  },
+  "mode_head_difference": {
+    "steps": 12,
+    "reference_steps": 12,
+    "count": 6984300,
+    "maximum": 0.0,
+    "rms": 0.0
+  }
+}

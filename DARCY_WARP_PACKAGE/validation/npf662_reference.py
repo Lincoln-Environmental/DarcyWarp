@@ -692,12 +692,28 @@ class NPF662Reference:
         drn_occupied, riv_occupied = self.boundary_occupancy()
         grounded=(self.case.fixed.ravel()!=0)|(self.ghb_conductance.ravel()>0.)
         grounded|=drn_occupied|riv_occupied
+        if self.case.sfr_packages:
+            grounded |= self.sfr_boundary_potential()
         unbalanced=unbalanced_ungrounded_components(labels=labels,active=self.case.active,
             grounded=grounded,source=self.case.source)
         if unbalanced:
             label,cells,net_source=unbalanced[0]
             raise ValueError(f'Ungrounded active component {label} with {cells} cells has '
                              f'nonzero net source={net_source:.17g}')
+
+    def sfr_boundary_potential(self):
+        """Find free cells which may be grounded by enabled streambed exchange.
+
+        :return: Flat potential restraint mask. Final acceptance checks the
+            actual exchange tangent after routing, clipping and water limits.
+        """
+        occupied = np.zeros(self.case.active.size, dtype=bool)
+        for package in self.case.sfr_packages:
+            cells = package.network.groundwater_mapping(active=self.case.active, fixed=self.case.fixed)
+            bed_k = (np.fromiter((reach.bed_k for reach in package.network.reaches), dtype=float,
+                                count=cells.size) if package.bed_k_values is None else package.bed_k_values)
+            occupied[cells[(cells >= 0) & (package.reach_status != 0) & (bed_k > 0.)]] = True
+        return occupied
 
     def certify_roundoff(self, *, head, residual, conductance, storage=None, tangent=None):
         from .npf662_metrics import componentwise_roundoff
@@ -774,8 +790,7 @@ class NPF662Reference:
             (self.left[connected], self.right[connected])), shape=(n, n)).tocsr()
         unused, labels = connected_components(csgraph=graph, directed=False)
         checks, fields = self.evaluate(head=candidate)
-        unused_drn_ed, drain, unused_riv_ed, river = self.boundary_terms(head=candidate)
-        package_tangent = drain.diagonal + river.diagonal
+        package_tangent = fields['boundary_tangent']
         storage_tangent = np.zeros(self.shape)
         if hasattr(self, 'storage'):
             unused_storage, storage_tangent = self.storage(head=candidate)

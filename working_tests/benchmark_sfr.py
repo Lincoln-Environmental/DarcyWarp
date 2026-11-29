@@ -136,22 +136,41 @@ def compare_sfr(*, model, steps, topology):
                     if reference_volume:
                         values['storage_volume'] = dict(
                             errors(actual=actual_volume, reference=reference_volume), quantity='storage_volume')
-                if 'FLOW-JA-FACE' in labels and name in topology:
+                if name in topology and {'EXT-INFLOW', 'EXT-OUTFLOW'} <= labels:
                     metadata = topology[name]
                     edges = tuple(zip(metadata['connection_sources'], metadata['connection_targets'], strict=True))
-                    actual, reference = [], []
+                    sources = np.asarray(metadata['connection_sources'], dtype=np.intp)
+                    targets = np.asarray(metadata['connection_targets'], dtype=np.intp)
+                    diverted = tuple((src, dst) for src, dst, priority in metadata['diversion_edges'])
+                    fields = ('upstream', 'outflow', 'connection_flows', 'diversion')
+                    actual = {field: [] for field in fields}
+                    reference = {field: [] for field in fields}
                     for key in native.get_kstpkper():
-                        if key not in lookup or not edges:
+                        if key not in lookup or (edges and 'FLOW-JA-FACE' not in labels):
                             continue
-                        records = native.get_data(text='FLOW-JA-FACE', kstpkper=key)
-                        if records:
-                            rates = {(int(row['node']) - 1, int(row['node2']) - 1): -row['q']
-                                     for row in records[0]}
-                            actual.extend(lookup[key]['sfr_reaches'][name]['connection_flows'])
-                            reference.extend(rates[edge] for edge in edges)
-                    if reference:
-                        values['connection_flows'] = dict(
-                            errors(actual=actual, reference=reference), quantity='connection_flows')
+                        records = native.get_data(text='FLOW-JA-FACE', kstpkper=key) if edges else ()
+                        if edges and not records:
+                            continue
+                        rates = {(int(row['node']) - 1, int(row['node2']) - 1): -row['q']
+                                 for row in records[0]} if records else {}
+                        connections = np.array([rates[edge] for edge in edges])
+                        routed = lookup[key]['sfr_reaches'][name]
+                        count = len(routed['upstream'])
+                        incoming = native.get_data(text='EXT-INFLOW', kstpkper=key)[0]
+                        outlet = native.get_data(text='EXT-OUTFLOW', kstpkper=key)[0]
+                        upstream = np.bincount(incoming['node'] - 1, weights=incoming['q'], minlength=count)
+                        outflow = np.bincount(outlet['node'] - 1, weights=-outlet['q'], minlength=count)
+                        np.add.at(upstream, targets, connections)
+                        np.add.at(outflow, sources, connections)
+                        reference['upstream'].extend(upstream)
+                        reference['outflow'].extend(outflow)
+                        reference['connection_flows'].extend(connections)
+                        reference['diversion'].extend(rates[pair] for pair in diverted)
+                        for field in fields:
+                            actual[field].extend(routed[field])
+                    for field in fields:
+                        if reference[field]:
+                            values[field] = dict(errors(actual=actual[field], reference=reference[field]), quantity=field)
         observation_fields = {'stage': ('stage', 1.), 'depth': ('depth', 1.),
                               'downstream-flow': ('outflow', -1.), 'ext-outflow': ('outlet', -1.),
                               'sfr': ('exchange', 1.), 'rainfall': ('rainfall', 1.),

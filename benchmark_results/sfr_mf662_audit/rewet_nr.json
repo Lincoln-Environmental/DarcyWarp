@@ -1,0 +1,320 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 0.08899677597219124
+  },
+  "runs": {
+    "cpu": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.3663700029719621,
+      "setup_seconds": 1.4796755688730627,
+      "solve_seconds": 1.3487753756926395,
+      "production_acceptance_seconds": 0.055381256563123316,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 2.981113804737106,
+      "output_seconds": 0.004026685142889619,
+      "end_to_end_seconds": 3.4666513549746014,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 593,
+      "krylov_iterations": 593,
+      "accepted_steps": 200,
+      "failure": null,
+      "sfr": {
+        "sfr_1": {
+          "GAGE1STAGE": {
+            "count": 200,
+            "maximum": 3.14037018611657e-10,
+            "rms": 5.321729015125301e-11,
+            "reference_peak": 1.70703838262853,
+            "quantity": "stage"
+          },
+          "GAGE2STAGE": {
+            "count": 200,
+            "maximum": 1.384371950408081e-09,
+            "rms": 2.3311539658851887e-10,
+            "reference_peak": 1.611794502428079,
+            "quantity": "stage"
+          },
+          "GAGE3STAGE": {
+            "count": 200,
+            "maximum": 2.2937567401015713e-09,
+            "rms": 4.019098968102556e-10,
+            "reference_peak": 1.468937687651833,
+            "quantity": "stage"
+          },
+          "GAGE4STAGE": {
+            "count": 200,
+            "maximum": 3.262634828971045e-09,
+            "rms": 5.615984320418577e-10,
+            "reference_peak": 1.326080764068096,
+            "quantity": "stage"
+          },
+          "GAGE5STAGE": {
+            "count": 200,
+            "maximum": 4.883331627958398e-09,
+            "rms": 9.010910112487955e-10,
+            "reference_peak": 1.183223926816398,
+            "quantity": "stage"
+          },
+          "GAGE6STAGE": {
+            "count": 200,
+            "maximum": 1.0778981596182291e-08,
+            "rms": 2.685108059394701e-09,
+            "reference_peak": 1.04036696540421,
+            "quantity": "stage"
+          },
+          "GAGE7STAGE": {
+            "count": 200,
+            "maximum": 2.6294973309859415e-08,
+            "rms": 6.094964959868432e-09,
+            "reference_peak": 0.8975100426139226,
+            "quantity": "stage"
+          },
+          "GAGE8STAGE": {
+            "count": 200,
+            "maximum": 4.226725736078407e-08,
+            "rms": 9.929419964211542e-09,
+            "reference_peak": 0.7546579997356624,
+            "quantity": "stage"
+          }
+        }
+      },
+      "physical": {
+        "continuity_max": 7.275957614183426e-12,
+        "surface_max": 0.0,
+        "storage_max": 0.0,
+        "continuity_scaled_rms": 2.872850558104673e-10,
+        "exchange_max": 0.0,
+        "continuity_rms": 4.993877782353944e-12,
+        "network_residual": 4.986677737406353e-11,
+        "depth_max": 0.0
+      },
+      "head": {
+        "steps": 41,
+        "reference_steps": 41,
+        "count": 2583,
+        "maximum": 5.526167214942035e-07,
+        "rms": 5.487321458462209e-08
+      },
+      "detail": "/tmp/darcywarp-sfr-original-test028_sfr_rewet_nr-results/cpu/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 200,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 5.526167214942035e-07,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_1/GAGE1STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 3.14037018611657e-10
+          },
+          "sfr_1/GAGE2STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.384371950408081e-09
+          },
+          "sfr_1/GAGE3STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 2.2937567401015713e-09
+          },
+          "sfr_1/GAGE4STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 3.262634828971045e-09
+          },
+          "sfr_1/GAGE5STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 4.883331627958398e-09
+          },
+          "sfr_1/GAGE6STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.0778981596182291e-08
+          },
+          "sfr_1/GAGE7STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 2.6294973309859415e-08
+          },
+          "sfr_1/GAGE8STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 4.226725736078407e-08
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    },
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.016624850977677852,
+      "setup_seconds": 0.5502231672871858,
+      "solve_seconds": 1.223025428596884,
+      "production_acceptance_seconds": 0.1690561588620767,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 2.0766571134445257,
+      "output_seconds": 0.0038267701165750623,
+      "end_to_end_seconds": 2.2118033099686727,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": 0.10037994384765625,
+      "outer_iterations": 593,
+      "krylov_iterations": 593,
+      "accepted_steps": 200,
+      "failure": null,
+      "sfr": {
+        "sfr_1": {
+          "GAGE1STAGE": {
+            "count": 200,
+            "maximum": 3.142985871562587e-10,
+            "rms": 5.3261509083962675e-11,
+            "reference_peak": 1.70703838262853,
+            "quantity": "stage"
+          },
+          "GAGE2STAGE": {
+            "count": 200,
+            "maximum": 1.3847356594709481e-09,
+            "rms": 2.331772299349666e-10,
+            "reference_peak": 1.611794502428079,
+            "quantity": "stage"
+          },
+          "GAGE3STAGE": {
+            "count": 200,
+            "maximum": 2.2939492527740413e-09,
+            "rms": 4.019488948886986e-10,
+            "reference_peak": 1.468937687651833,
+            "quantity": "stage"
+          },
+          "GAGE4STAGE": {
+            "count": 200,
+            "maximum": 3.2629652313431734e-09,
+            "rms": 5.616644752036332e-10,
+            "reference_peak": 1.326080764068096,
+            "quantity": "stage"
+          },
+          "GAGE5STAGE": {
+            "count": 200,
+            "maximum": 4.884127990933962e-09,
+            "rms": 9.011797932731407e-10,
+            "reference_peak": 1.183223926816398,
+            "quantity": "stage"
+          },
+          "GAGE6STAGE": {
+            "count": 200,
+            "maximum": 1.077918443392889e-08,
+            "rms": 2.6851662462268018e-09,
+            "reference_peak": 1.04036696540421,
+            "quantity": "stage"
+          },
+          "GAGE7STAGE": {
+            "count": 200,
+            "maximum": 2.6295053690006398e-08,
+            "rms": 6.095007098426714e-09,
+            "reference_peak": 0.8975100426139226,
+            "quantity": "stage"
+          },
+          "GAGE8STAGE": {
+            "count": 200,
+            "maximum": 4.226671546092575e-08,
+            "rms": 9.929364011678546e-09,
+            "reference_peak": 0.7546579997356624,
+            "quantity": "stage"
+          }
+        }
+      },
+      "physical": {
+        "continuity_max": 7.275957614183426e-12,
+        "surface_max": 0.0,
+        "storage_max": 0.0,
+        "continuity_scaled_rms": 2.7023029568216673e-10,
+        "exchange_max": 0.0,
+        "continuity_rms": 5.404466943194501e-12,
+        "network_residual": 5.5136339938144374e-11,
+        "depth_max": 0.0
+      },
+      "head": {
+        "steps": 41,
+        "reference_steps": 41,
+        "count": 2583,
+        "maximum": 5.52663577790824e-07,
+        "rms": 5.487487463458848e-08
+      },
+      "detail": "/tmp/darcywarp-sfr-original-test028_sfr_rewet_nr-results/cuda_0/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 200,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 5.52663577790824e-07,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_1/GAGE1STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 3.142985871562587e-10
+          },
+          "sfr_1/GAGE2STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.3847356594709481e-09
+          },
+          "sfr_1/GAGE3STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 2.2939492527740413e-09
+          },
+          "sfr_1/GAGE4STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 3.2629652313431734e-09
+          },
+          "sfr_1/GAGE5STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 4.884127990933962e-09
+          },
+          "sfr_1/GAGE6STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.077918443392889e-08
+          },
+          "sfr_1/GAGE7STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 2.6295053690006398e-08
+          },
+          "sfr_1/GAGE8STAGE": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 4.226671546092575e-08
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    }
+  }
+}

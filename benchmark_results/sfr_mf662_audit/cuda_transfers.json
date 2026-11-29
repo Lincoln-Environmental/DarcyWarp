@@ -1,0 +1,56 @@
+{
+  "scope": "Whole public run including setup and outputs. An FP64 groundwater grid has 8,000,000 bytes.",
+  "runs": {
+    "device": {
+      "host_to_device": {
+        "copies": 138,
+        "total_bytes": 472835044,
+        "full_grid_sized_or_larger": 45
+      },
+      "device_to_host": {
+        "copies": 206,
+        "total_bytes": 57310984,
+        "full_grid_sized_or_larger": 7
+      },
+      "device_to_device": {
+        "copies": 2059,
+        "total_bytes": 2481247008,
+        "full_grid_sized_or_larger": 179
+      }
+    },
+    "independent": {
+      "host_to_device": {
+        "copies": 138,
+        "total_bytes": 472835044,
+        "full_grid_sized_or_larger": 45
+      },
+      "device_to_host": {
+        "copies": 206,
+        "total_bytes": 57310984,
+        "full_grid_sized_or_larger": 7
+      },
+      "device_to_device": {
+        "copies": 2059,
+        "total_bytes": 2481247008,
+        "full_grid_sized_or_larger": 179
+      }
+    },
+    "hybrid": {
+      "host_to_device": {
+        "copies": 203,
+        "total_bytes": 474599012,
+        "full_grid_sized_or_larger": 45
+      },
+      "device_to_host": {
+        "copies": 228,
+        "total_bytes": 57672440,
+        "full_grid_sized_or_larger": 7
+      },
+      "device_to_device": {
+        "copies": 2269,
+        "total_bytes": 2507581344,
+        "full_grid_sized_or_larger": 179
+      }
+    }
+  }
+}

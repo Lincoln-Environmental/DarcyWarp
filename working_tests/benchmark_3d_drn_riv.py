@@ -61,14 +61,15 @@ def build_case_fields(*, shape: tuple[int, int, int], boundary_case: str) -> dic
 
 
 def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
-    repeats: int, device: str) -> dict:
+    repeats: int, device: str, acceptance_mode: str = 'device') -> tuple[dict, np.ndarray]:
     """Benchmark one fixed grid and boundary pattern on the selected device.
 
     :param shape: Cell counts in (nz, ny, nx) order.
     :param boundary_case: Boundary configuration passed to :func:`build_case_fields`.
     :param repeats: Number of timed solve and update/re-solve repetitions.
     :param device: Warp device identifier, expected to be CUDA for this benchmark.
-    :return: JSON-serialisable timings, convergence results and solver counts.
+    :param acceptance_mode: Device or independent physical acceptance.
+    :return: JSON-serialisable timings and convergence results, followed by accepted heads.
     """
     field_preparation_start = perf_counter()
     fields = build_case_fields(shape=shape, boundary_case=boundary_case)
@@ -82,7 +83,7 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
     build_seconds = perf_counter() - build_start
     warmup_start = perf_counter()
     accepted_head, last_info = model.solve(npf_preconditioner="kcycle", max_outer=40,
-        max_cycles=400, krylov_restart=30)
+        max_cycles=400, krylov_restart=30, acceptance_mode=acceptance_mode)
     wp.synchronize_device(device=device)
     warmup_seconds = perf_counter() - warmup_start
     solve_rows = []
@@ -91,6 +92,8 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
     reference_setup_rows = []
     update_rows = []
     workspace_setup_rows = []
+    production_acceptance_rows = []
+    independent_acceptance_rows = []
     reference_head = accepted_head.copy()
     package_fields = any(name in fields for name in ("drn_conductance", "riv_conductance"))
     for repeat in range(repeats):
@@ -111,7 +114,7 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
             update_seconds = 0.0
         solve_start = perf_counter()
         accepted_head, last_info = model.solve(npf_preconditioner="kcycle", max_outer=40,
-            max_cycles=400, krylov_restart=30)
+            max_cycles=400, krylov_restart=30, acceptance_mode=acceptance_mode)
         wp.synchronize_device(device=device)
         solve_seconds = perf_counter() - solve_start
         solve_rows.append(solve_seconds)
@@ -120,12 +123,15 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
         reference_setup_rows.append(float(last_info.get("reference_setup_seconds", 0.0)))
         update_rows.append(update_seconds)
         workspace_setup_rows.append(float(last_info.get("setup_seconds", 0.0)))
+        production_acceptance_rows.append(last_info["production_acceptance_seconds"])
+        independent_acceptance_rows.append(last_info["independent_acceptance_seconds"])
         if not last_info["converged"]:
             break
     result = dict(
         shape=list(shape),
         active_cells=int(np.prod(shape)),
         boundary_case=boundary_case,
+        acceptance_mode=acceptance_mode,
         package_fields=package_fields,
         zero_exchange_solution_equivalent_to_no_package=True,
         field_preparation_seconds=field_preparation_seconds,
@@ -137,6 +143,8 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
         reference_setup_seconds=reference_setup_rows,
         update_api_seconds=update_rows,
         workspace_setup_seconds=workspace_setup_rows,
+        production_acceptance_seconds=production_acceptance_rows,
+        independent_acceptance_seconds=independent_acceptance_rows,
         converged=bool(last_info and last_info["converged"]),
         outer_iterations=None if last_info is None else last_info["outer_iterations"],
         krylov_iterations=None if last_info is None else last_info["krylov_iterations"],
@@ -153,24 +161,30 @@ if __name__ == "__main__":
     grid_shapes = [(3, 200, 200), (5, 450, 450)]
     boundary_cases = ["none", "sparse_drn", "distributed_riv", "overlap"]
     repeats = 3
-    output_path = Path("benchmark_results/drn_riv_3d/cuda_runtime.json")
+    acceptance_modes = ("device", "independent")
+    output_path = Path("benchmark_results/drn_riv_3d/cuda_acceptance_runtime.json")
 
     wp.init()
     if not wp.is_cuda_available():
         raise RuntimeError("CUDA is required for the 3D DRN/RIV performance benchmark")
     rows = []
     for shape in grid_shapes:
-        baseline_head = None
+        unbounded_heads = {}
         for boundary_case in boundary_cases:
-            result, accepted_head = benchmark_one(shape=shape, boundary_case=boundary_case,
-                repeats=repeats, device=device)
-            if boundary_case == "none":
-                baseline_head = accepted_head
-                result["maximum_head_difference_from_no_package_m"] = 0.0
-            else:
+            production_head = None
+            for mode in acceptance_modes:
+                result, accepted_head = benchmark_one(shape=shape, boundary_case=boundary_case,
+                    repeats=repeats, device=device, acceptance_mode=mode)
+                if mode == 'device':
+                    production_head = accepted_head
+                if production_head is not None:
+                    result["maximum_head_difference_from_device_m"] = float(
+                        np.max(np.abs(accepted_head - production_head)))
+                if boundary_case == 'none':
+                    unbounded_heads[mode] = accepted_head
                 result["maximum_head_difference_from_no_package_m"] = float(
-                    np.max(np.abs(accepted_head - baseline_head)))
-            rows.append(result)
+                    np.max(np.abs(accepted_head - unbounded_heads[mode])))
+                rows.append(result)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(rows, indent=2) + "\n")
     print(output_path)

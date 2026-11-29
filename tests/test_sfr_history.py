@@ -31,6 +31,45 @@ def build_history_model(*, solver_device, package, initial):
     return model
 
 
+@pytest.mark.parametrize('transient', [False, True])
+@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
+def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mode):
+    """Balance a groundwater source through the only physical outlet, an SFR reach.
+
+    :param solver_device: Warp backend identifier.
+    :param transient: Include a zero-storage STO step in the solution.
+    :param acceptance_mode: Production-only or additional independent verification.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 0))
+    source = .02
+    inflow = 1.
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]),
+                         inflow=[inflow], lateral=[0.], depth_tolerance=1.e-11)
+    initial = np.full((1, 1, 1), 10.5)
+    conductivity = np.ones_like(initial)
+    with WarpDarcySolver3D(nx=1, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                           formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
+        model.build_from_layers(z_interfaces=np.array([[[15.]], [[0.]]]),
+            kx_field=conductivity, ky_field=conductivity, kz_field=conductivity, rhs=np.full_like(initial, source),
+            active=np.ones_like(initial, dtype=bool), bc_mask=np.zeros_like(initial, dtype=bool),
+            bc_values=initial, initial_head=initial, sfr_packages=[package])
+        controls = dict(transient=True, head_prev=initial, dt=1., ss=0., sy=0.,
+                        npf_device_native=True) if transient else {}
+        head, info = model.solve(acceptance_mode=acceptance_mode, **controls)
+    assert info['converged']
+    assert info['independent_audit_performed'] == (acceptance_mode == 'independent')
+    solved = info['sfr_results'][0]
+    conductance = reach.length * reach.width * reach.bed_k / reach.bed_thickness
+    expected_head = solved.stage[0] + source / conductance
+    assert head.item() == pytest.approx(expected_head, abs=1.e-7)
+    assert solved.exchange[0] == pytest.approx(source, abs=1.e-9)
+    assert solved.outflow[0] == pytest.approx(inflow + source, abs=1.e-9)
+
+
 @pytest.mark.parametrize('use_graph', [True, False])
 @pytest.mark.parametrize('native_reference', [False, True])
 def test_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):

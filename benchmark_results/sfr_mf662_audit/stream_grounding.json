@@ -1,0 +1,152 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 0.012154274969361722
+  },
+  "runs": {
+    "cpu": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.31429727299837396,
+      "setup_seconds": 0.1619178699911572,
+      "solve_seconds": 0.007580764999147505,
+      "production_acceptance_seconds": 0.06919091107556596,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0.24159479700028896,
+      "output_seconds": 4.117604112252593e-05,
+      "end_to_end_seconds": 0.5589920550119132,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 2,
+      "krylov_iterations": 6,
+      "accepted_steps": 1,
+      "failure": null,
+      "sfr": {
+        "sfr_0": {
+          "stage": {
+            "count": 1,
+            "maximum": 1.3526957332032907e-11,
+            "rms": 1.3526957332032907e-11,
+            "reference_peak": 10.004188370694981,
+            "quantity": "stage"
+          }
+        }
+      },
+      "physical": {
+        "continuity_scaled_rms": 0.0,
+        "continuity_max": 0.0,
+        "storage_max": 0.0,
+        "continuity_rms": 0.0,
+        "surface_max": 0.0,
+        "exchange_max": 0.0,
+        "depth_max": 0.0,
+        "network_residual": 0.0
+      },
+      "head": {
+        "steps": 1,
+        "reference_steps": 1,
+        "count": 3,
+        "maximum": 1.5178382994918138e-09,
+        "rms": 1.5178382994918138e-09
+      },
+      "detail": "/tmp/darcywarp-native-sfr-grounding/comparison/cpu/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 1,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 1.5178382994918138e-09,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_0/stage": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.3526957332032907e-11
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    },
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.012182656966615468,
+      "setup_seconds": 0.13407362601719797,
+      "solve_seconds": 0.007637903967406601,
+      "production_acceptance_seconds": 0.00138952792622149,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0.14359994500409812,
+      "output_seconds": 3.622600343078375e-05,
+      "end_to_end_seconds": 0.1584153529838659,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": 0.0048065185546875,
+      "outer_iterations": 2,
+      "krylov_iterations": 6,
+      "accepted_steps": 1,
+      "failure": null,
+      "sfr": {
+        "sfr_0": {
+          "stage": {
+            "count": 1,
+            "maximum": 1.3526957332032907e-11,
+            "rms": 1.3526957332032907e-11,
+            "reference_peak": 10.004188370694981,
+            "quantity": "stage"
+          }
+        }
+      },
+      "physical": {
+        "continuity_scaled_rms": 0.0,
+        "continuity_max": 0.0,
+        "storage_max": 0.0,
+        "continuity_rms": 0.0,
+        "surface_max": 0.0,
+        "exchange_max": 0.0,
+        "depth_max": 0.0,
+        "network_residual": 0.0
+      },
+      "head": {
+        "steps": 1,
+        "reference_steps": 1,
+        "count": 3,
+        "maximum": 1.5178382994918138e-09,
+        "rms": 1.5178382994918138e-09
+      },
+      "detail": "/tmp/darcywarp-native-sfr-grounding/comparison/cuda_0/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 1,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 1.5178382994918138e-09,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_0/stage": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 1.3526957332032907e-11
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    }
+  }
+}

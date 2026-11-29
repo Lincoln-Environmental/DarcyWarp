@@ -1,0 +1,10 @@
+{
+  "example": "Sfr2weltab",
+  "version": "MODFLOW-NWT 1.3.0",
+  "executable_sha256": "8e117fa1df6ee358a0bbe45be50854fac1d76cb48122c2fc6439303dafa1d532",
+  "returncode": 0,
+  "native_normal_termination": true,
+  "darcywarp_coupled_comparison": false,
+  "source_isfropt": 5,
+  "unsaturated_zone_budgets": 51
+}

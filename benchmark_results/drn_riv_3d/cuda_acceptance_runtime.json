@@ -1,0 +1,1442 @@
+[
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "none",
+    "acceptance_mode": "device",
+    "package_fields": false,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0013594310148619115,
+    "build_seconds": 0.0889983189990744,
+    "warmup_seconds": 7.51056303497171,
+    "solve_seconds": [
+      0.19443339598365128,
+      0.19588525302242488,
+      0.19635971199022606
+    ],
+    "solver_seconds": [
+      0.18231814203318208,
+      0.1841967370128259,
+      0.18446501798462123
+    ],
+    "public_total_seconds": [
+      0.1942524440237321,
+      0.1957228070241399,
+      0.19618877698667347
+    ],
+    "reference_setup_seconds": [
+      0.0028212720062583685,
+      0.0020936139626428485,
+      0.0021152200060896575
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "workspace_setup_seconds": [
+      0.002755477966275066,
+      0.0026453040190972388,
+      0.002616296987980604
+    ],
+    "production_acceptance_seconds": [
+      0.0006266409764066339,
+      0.0011669019586406648,
+      0.0013582350220531225
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293975e-11,
+      "head_residual_rms": 7.44239361872358e-16,
+      "acceptance_head_residual_rms": 7.442393618723589e-16,
+      "relative_cell_imbalance": 5.669829792250336e-10,
+      "gross_throughput": 2376.000000001276,
+      "equation_throughput": 2376.000000001276,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985075,
+      "scaled_l2": 2.565197782977146e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985075,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.9999999985052
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "none",
+    "acceptance_mode": "independent",
+    "package_fields": false,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005006360006518662,
+    "build_seconds": 0.011196942010428756,
+    "warmup_seconds": 0.36839644599240273,
+    "solve_seconds": [
+      0.2611463619978167,
+      0.27783781598554924,
+      0.2753890359890647
+    ],
+    "solver_seconds": [
+      0.16324414499104023,
+      0.18272075901040807,
+      0.1806348689715378
+    ],
+    "public_total_seconds": [
+      0.26096791203599423,
+      0.2776625180267729,
+      0.275209243001882
+    ],
+    "reference_setup_seconds": [
+      0.001975574006792158,
+      0.0020186699694022536,
+      0.0019561740336939692
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "workspace_setup_seconds": [
+      0.002791132021229714,
+      0.00255036901216954,
+      0.0026637159753590822
+    ],
+    "production_acceptance_seconds": [
+      0.0005913350032642484,
+      0.0006026270566508174,
+      0.0005923770368099213
+    ],
+    "independent_acceptance_seconds": [
+      0.0862596399965696,
+      0.08364462899044156,
+      0.0833707459969446
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293973e-11,
+      "head_residual_rms": 7.442393618723639e-16,
+      "acceptance_head_residual_rms": 7.442393618723638e-16,
+      "relative_cell_imbalance": 5.669829792250521e-10,
+      "gross_throughput": 2376.0000000011987,
+      "equation_throughput": 2376.0000000011987,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985066,
+      "scaled_l2": 2.5651977829771634e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985066,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.9999999985057
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "sparse_drn",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005148060154169798,
+    "build_seconds": 0.011942808981984854,
+    "warmup_seconds": 0.35516214004019275,
+    "solve_seconds": [
+      0.27454640803625807,
+      0.2734270120272413,
+      0.2760253279702738
+    ],
+    "solver_seconds": [
+      0.18445549596799538,
+      0.18147732800571248,
+      0.18505564099177718
+    ],
+    "public_total_seconds": [
+      0.2743250629864633,
+      0.27321546303573996,
+      0.2758041890338063
+    ],
+    "reference_setup_seconds": [
+      0.003943867981433868,
+      0.003734297992195934,
+      0.003712797013577074
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0009451679652556777,
+      0.00091223802883178
+    ],
+    "workspace_setup_seconds": [
+      0.004906808026134968,
+      0.007262185972649604,
+      0.0063155340030789375
+    ],
+    "production_acceptance_seconds": [
+      0.0015645040548406541,
+      0.001597998954821378,
+      0.0016063229995779693
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293972e-11,
+      "head_residual_rms": 7.442393618723619e-16,
+      "acceptance_head_residual_rms": 7.442393618723648e-16,
+      "relative_cell_imbalance": 5.66982979225056e-10,
+      "gross_throughput": 2376.0000000011823,
+      "equation_throughput": 2376.0000000011823,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985089,
+      "scaled_l2": 2.5651977829771664e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985089,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.999999998507
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "sparse_drn",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005165149923413992,
+    "build_seconds": 0.012437697034329176,
+    "warmup_seconds": 0.4361387530225329,
+    "solve_seconds": [
+      0.35287426895229146,
+      0.3482560169650242,
+      0.34513320500263944
+    ],
+    "solver_seconds": [
+      0.18358647299464792,
+      0.18454460095381364,
+      0.18274458998348564
+    ],
+    "public_total_seconds": [
+      0.35264136700425297,
+      0.3480346509604715,
+      0.34489659796236083
+    ],
+    "reference_setup_seconds": [
+      0.0040375079843215644,
+      0.003652919956948608,
+      0.0036537020350806415
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.000886383990291506,
+      0.0009074500412680209
+    ],
+    "workspace_setup_seconds": [
+      0.0049338770331814885,
+      0.006304936017841101,
+      0.0062298079719766974
+    ],
+    "production_acceptance_seconds": [
+      0.0016414780402556062,
+      0.001585480000358075,
+      0.0016007449594326317
+    ],
+    "independent_acceptance_seconds": [
+      0.08221786300418898,
+      0.07955206098267809,
+      0.07852249999996275
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293973e-11,
+      "head_residual_rms": 7.442393618723588e-16,
+      "acceptance_head_residual_rms": 7.442393618723614e-16,
+      "relative_cell_imbalance": 5.669829792250294e-10,
+      "gross_throughput": 2376.0000000012938,
+      "equation_throughput": 2376.0000000012938,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985075,
+      "scaled_l2": 2.5651977829771457e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985075,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.999999998508
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "distributed_riv",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0004952939925715327,
+    "build_seconds": 0.013084937003441155,
+    "warmup_seconds": 0.356822800997179,
+    "solve_seconds": [
+      0.2783842060016468,
+      0.27178867196198553,
+      0.2748199659981765
+    ],
+    "solver_seconds": [
+      0.1862127379863523,
+      0.17823840101482347,
+      0.17872366902884096
+    ],
+    "public_total_seconds": [
+      0.2781674370053224,
+      0.27156711101997644,
+      0.2745863260352053
+    ],
+    "reference_setup_seconds": [
+      0.004842041002120823,
+      0.005177297978661954,
+      0.004380550992209464
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0013573520118370652,
+      0.001413683989085257
+    ],
+    "workspace_setup_seconds": [
+      0.005354387976694852,
+      0.0068338289856910706,
+      0.008251153980381787
+    ],
+    "production_acceptance_seconds": [
+      0.0016444699722342193,
+      0.001558433985337615,
+      0.0015894019743427634
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293959e-11,
+      "head_residual_rms": 7.442393618723601e-16,
+      "acceptance_head_residual_rms": 7.442393618723635e-16,
+      "relative_cell_imbalance": 5.66982979225061e-10,
+      "gross_throughput": 2376.0000000011614,
+      "equation_throughput": 2376.0000000011614,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.999999998508,
+      "scaled_l2": 2.5651977829771533e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.999999998508,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.9999999985052
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "distributed_riv",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005214759730733931,
+    "build_seconds": 0.013666790968272835,
+    "warmup_seconds": 0.4462221449939534,
+    "solve_seconds": [
+      0.36281294299988076,
+      0.3585789750213735,
+      0.36061982897808775
+    ],
+    "solver_seconds": [
+      0.1799327409826219,
+      0.1843574739759788,
+      0.18295602599391714
+    ],
+    "public_total_seconds": [
+      0.36258083500433713,
+      0.35786577803082764,
+      0.3603878649882972
+    ],
+    "reference_setup_seconds": [
+      0.004787590994965285,
+      0.004398682038299739,
+      0.00440914201317355
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0013679169933311641,
+      0.0013786529889330268
+    ],
+    "workspace_setup_seconds": [
+      0.0053685400052927434,
+      0.007314120011869818,
+      0.006957370962481946
+    ],
+    "production_acceptance_seconds": [
+      0.001860467018559575,
+      0.0015931580564938486,
+      0.0015653200098313391
+    ],
+    "independent_acceptance_seconds": [
+      0.08749928697943687,
+      0.08424591302173212,
+      0.08391117100836709
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293972e-11,
+      "head_residual_rms": 7.442393618723645e-16,
+      "acceptance_head_residual_rms": 7.442393618723666e-16,
+      "relative_cell_imbalance": 5.669829792250296e-10,
+      "gross_throughput": 2376.0000000012933,
+      "equation_throughput": 2376.0000000012933,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985062,
+      "scaled_l2": 2.565197782977172e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985062,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.9999999985066
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "overlap",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005042919656261802,
+    "build_seconds": 0.014106077956967056,
+    "warmup_seconds": 0.35967160697327927,
+    "solve_seconds": [
+      0.26526472403202206,
+      0.2811745710205287,
+      0.2742586910026148
+    ],
+    "solver_seconds": [
+      0.17539752897573635,
+      0.17962171300314367,
+      0.18131568800890818
+    ],
+    "public_total_seconds": [
+      0.2650127239758149,
+      0.2809498049900867,
+      0.2740308800130151
+    ],
+    "reference_setup_seconds": [
+      0.006729366956278682,
+      0.007873180031310767,
+      0.006705542036797851
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0015532239922322333,
+      0.0014441069797612727
+    ],
+    "workspace_setup_seconds": [
+      0.006769191008061171,
+      0.008856407017447054,
+      0.008179353957530111
+    ],
+    "production_acceptance_seconds": [
+      0.0010550160077400506,
+      0.002129665983375162,
+      0.001576022943481803
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.4302420355293977e-11,
+      "head_residual_rms": 7.442393618723651e-16,
+      "acceptance_head_residual_rms": 7.442393618723679e-16,
+      "relative_cell_imbalance": 5.66982979225023e-10,
+      "gross_throughput": 2376.0000000013206,
+      "equation_throughput": 2376.0000000013206,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985089,
+      "scaled_l2": 2.565197782977171e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985089,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.999999998508
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      3,
+      200,
+      200
+    ],
+    "active_cells": 120000,
+    "boundary_case": "overlap",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0005152359954081476,
+    "build_seconds": 0.014133164018858224,
+    "warmup_seconds": 0.4862798719550483,
+    "solve_seconds": [
+      0.3420959790237248,
+      0.35166696197120473,
+      0.3440318839857355
+    ],
+    "solver_seconds": [
+      0.17839303996879607,
+      0.18211947300005704,
+      0.18072285200469196
+    ],
+    "public_total_seconds": [
+      0.3412109030177817,
+      0.3514387820032425,
+      0.3437875770032406
+    ],
+    "reference_setup_seconds": [
+      0.006603515997994691,
+      0.006222458963748068,
+      0.006125924992375076
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0013415649882517755,
+      0.0013204209972172976
+    ],
+    "workspace_setup_seconds": [
+      0.0066123600117862225,
+      0.00862376601435244,
+      0.008371454023290426
+    ],
+    "production_acceptance_seconds": [
+      0.0014336040476337075,
+      0.0016304700402542949,
+      0.001591208972968161
+    ],
+    "independent_acceptance_seconds": [
+      0.07632787898182869,
+      0.07837944995844737,
+      0.07724216300994158
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 20,
+    "multigrid_cycles": 20,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 1.430242035529398e-11,
+      "head_residual_rms": 7.44239361872361e-16,
+      "acceptance_head_residual_rms": 7.442393618723605e-16,
+      "relative_cell_imbalance": 5.669829792250673e-10,
+      "gross_throughput": 2376.000000001135,
+      "equation_throughput": 2376.000000001135,
+      "residual_l1": 1.3471515586394034e-06,
+      "signed_imbalance": 1.48977705172193e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 1187.9999999985052,
+      "scaled_l2": 2.5651977829771523e-13,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 1187.9999999985052,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 1187.9999999985057
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "none",
+    "acceptance_mode": "device",
+    "package_fields": false,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.0062197219813242555,
+    "build_seconds": 0.1826159720076248,
+    "warmup_seconds": 1.1916940080118366,
+    "solve_seconds": [
+      0.5568514110054821,
+      0.5600485120085068,
+      0.5551910889917053
+    ],
+    "solver_seconds": [
+      0.4410151059855707,
+      0.43827520502964035,
+      0.4396894720266573
+    ],
+    "public_total_seconds": [
+      0.5557272589649074,
+      0.5589642710401677,
+      0.5540746959741227
+    ],
+    "reference_setup_seconds": [
+      0.020746160007547587,
+      0.019510064972564578,
+      0.020274592039640993
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "workspace_setup_seconds": [
+      0.025238360045477748,
+      0.024954686989076436,
+      0.022544833947904408
+    ],
+    "production_acceptance_seconds": [
+      0.0020576430251821876,
+      0.0019233710481785238,
+      0.00219309504609555
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.7698228820647088e-11,
+      "head_residual_rms": 1.2885906716301296e-15,
+      "acceptance_head_residual_rms": 1.2885906716301248e-15,
+      "relative_cell_imbalance": 9.034720334865688e-10,
+      "gross_throughput": 20159.999999860163,
+      "equation_throughput": 20159.999999860163,
+      "residual_l1": 1.821399619496289e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.00000000503,
+      "scaled_l2": 1.2937347666211385e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.00000000503,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005048
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "none",
+    "acceptance_mode": "independent",
+    "package_fields": false,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004515937005635351,
+    "build_seconds": 0.18337934400187805,
+    "warmup_seconds": 2.0033522699959576,
+    "solve_seconds": [
+      1.3948635990382172,
+      1.3747953650308773,
+      1.3949433920206502
+    ],
+    "solver_seconds": [
+      0.4422647409955971,
+      0.4314737330423668,
+      0.43978848500410095
+    ],
+    "public_total_seconds": [
+      1.3937205680413172,
+      1.3737213390413672,
+      1.3938140330137685
+    ],
+    "reference_setup_seconds": [
+      0.021227240038570017,
+      0.019815923005808145,
+      0.019887512957211584
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "workspace_setup_seconds": [
+      0.024955698987469077,
+      0.024887189967557788,
+      0.024637648020870984
+    ],
+    "production_acceptance_seconds": [
+      0.0022487000096589327,
+      0.0027325149858370423,
+      0.0037501969491131604
+    ],
+    "independent_acceptance_seconds": [
+      0.8268056649831124,
+      0.8215043630334549,
+      0.8313621889683418
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.769738686842187e-11,
+      "head_residual_rms": 1.288551524970775e-15,
+      "acceptance_head_residual_rms": 1.2885515249707537e-15,
+      "relative_cell_imbalance": 9.034269196620872e-10,
+      "gross_throughput": 20159.99999985991,
+      "equation_throughput": 20159.99999985991,
+      "residual_l1": 1.8213086700261116e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.00000000506,
+      "scaled_l2": 1.2936954636870707e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.00000000506,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005044
+    },
+    "maximum_head_difference_from_device_m": 7.105427357601002e-15,
+    "maximum_head_difference_from_no_package_m": 0.0
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "sparse_drn",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004463103017769754,
+    "build_seconds": 0.16713883500779048,
+    "warmup_seconds": 1.9310478580300696,
+    "solve_seconds": [
+      1.2891560629941523,
+      1.2994531199801713,
+      1.2827223719796166
+    ],
+    "solver_seconds": [
+      0.43868387199472636,
+      0.4448345939745195,
+      0.43518619396490976
+    ],
+    "public_total_seconds": [
+      1.2867240399937145,
+      1.2959539519506507,
+      1.2802792370202951
+    ],
+    "reference_setup_seconds": [
+      0.043196937011089176,
+      0.04136443295283243,
+      0.04140700900461525
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.0077394890249706805,
+      0.007772148004733026
+    ],
+    "workspace_setup_seconds": [
+      0.04238432401325554,
+      0.05648092302726582,
+      0.05846500600455329
+    ],
+    "production_acceptance_seconds": [
+      0.010377743979915977,
+      0.009881046949885786,
+      0.009883710939902812
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.7701338903379934e-11,
+      "head_residual_rms": 1.2887356258674136e-15,
+      "acceptance_head_residual_rms": 1.2887356258674223e-15,
+      "relative_cell_imbalance": 9.037019966954635e-10,
+      "gross_throughput": 20159.999999859556,
+      "equation_throughput": 20159.999999859556,
+      "residual_l1": 1.8218632253253625e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.00000000508,
+      "scaled_l2": 1.2938802995203725e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.00000000508,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005048
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "sparse_drn",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004675692005548626,
+    "build_seconds": 0.1583089929772541,
+    "warmup_seconds": 2.5953057320439257,
+    "solve_seconds": [
+      2.006354974990245,
+      2.0183495620149188,
+      2.0349852219806053
+    ],
+    "solver_seconds": [
+      0.4363175770267844,
+      0.4395939109963365,
+      0.4440115340403281
+    ],
+    "public_total_seconds": [
+      2.003926644974854,
+      2.0148382059996948,
+      2.0325499739847146
+    ],
+    "reference_setup_seconds": [
+      0.04218470101477578,
+      0.041677384986542165,
+      0.04251506202854216
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.008291039033792913,
+      0.00787944602780044
+    ],
+    "workspace_setup_seconds": [
+      0.04204660595860332,
+      0.057401037018280476,
+      0.05574079696089029
+    ],
+    "production_acceptance_seconds": [
+      0.011355513066519052,
+      0.010200356016866863,
+      0.009737499000038952
+    ],
+    "independent_acceptance_seconds": [
+      0.7451413599774241,
+      0.7355065610026941,
+      0.7385205570026301
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.7698736583586613e-11,
+      "head_residual_rms": 1.2886154009764771e-15,
+      "acceptance_head_residual_rms": 1.2886154009764728e-15,
+      "relative_cell_imbalance": 9.035383869005452e-10,
+      "gross_throughput": 20159.999999858246,
+      "equation_throughput": 20159.999999858246,
+      "residual_l1": 1.821533387978691e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.000000005082,
+      "scaled_l2": 1.293759594687837e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.000000005082,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005046
+    },
+    "maximum_head_difference_from_device_m": 7.105427357601002e-15,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "distributed_riv",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004766454978380352,
+    "build_seconds": 0.16479189501842484,
+    "warmup_seconds": 1.935060927993618,
+    "solve_seconds": [
+      1.3284878639969975,
+      1.3315213070018217,
+      1.303264216054231
+    ],
+    "solver_seconds": [
+      0.44510132702998817,
+      0.44416098395595327,
+      0.4391019950271584
+    ],
+    "public_total_seconds": [
+      1.3260271709877998,
+      1.3280024899868295,
+      1.3008434500079602
+    ],
+    "reference_setup_seconds": [
+      0.05777317297179252,
+      0.05735045700566843,
+      0.054325971053913236
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.012394235003739595,
+      0.011986708967015147
+    ],
+    "workspace_setup_seconds": [
+      0.0535331440041773,
+      0.061205748992506415,
+      0.06121204298688099
+    ],
+    "production_acceptance_seconds": [
+      0.011357153998687863,
+      0.009903580008540303,
+      0.009788296010810882
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.7697618335502108e-11,
+      "head_residual_rms": 1.2885622443500401e-15,
+      "acceptance_head_residual_rms": 1.2885622443500454e-15,
+      "relative_cell_imbalance": 9.034643257900817e-10,
+      "gross_throughput": 20159.99999985984,
+      "equation_throughput": 20159.99999985984,
+      "residual_l1": 1.8213840807801418e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.000000005057,
+      "scaled_l2": 1.2937062258584521e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.000000005057,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005042
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "distributed_riv",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004704050021246076,
+    "build_seconds": 0.20136781397741288,
+    "warmup_seconds": 2.6976202509831637,
+    "solve_seconds": [
+      2.055903828004375,
+      2.01684308599215,
+      2.06974106002599
+    ],
+    "solver_seconds": [
+      0.44303026399575174,
+      0.4323982130154036,
+      0.4399818800156936
+    ],
+    "public_total_seconds": [
+      2.0533861269941553,
+      2.0124962590052746,
+      2.0673138829879463
+    ],
+    "reference_setup_seconds": [
+      0.05336780200013891,
+      0.05343091202666983,
+      0.05340669001452625
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.01234081998700276,
+      0.011882219987455755
+    ],
+    "workspace_setup_seconds": [
+      0.04743216198403388,
+      0.06454597297124565,
+      0.06328229297650978
+    ],
+    "production_acceptance_seconds": [
+      0.009888260043226182,
+      0.00991500896634534,
+      0.009758029016666114
+    ],
+    "independent_acceptance_seconds": [
+      0.7469699709909037,
+      0.7297886590240523,
+      0.766252479981631
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.769916188213324e-11,
+      "head_residual_rms": 1.2886351251859614e-15,
+      "acceptance_head_residual_rms": 1.2886351251859525e-15,
+      "relative_cell_imbalance": 9.034894451668456e-10,
+      "gross_throughput": 20159.99999985964,
+      "equation_throughput": 20159.99999985964,
+      "residual_l1": 1.8214347214436793e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.000000005088,
+      "scaled_l2": 1.2937793976369789e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.000000005088,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005033
+    },
+    "maximum_head_difference_from_device_m": 7.105427357601002e-15,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "overlap",
+    "acceptance_mode": "device",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.004521101014688611,
+    "build_seconds": 0.1756987959961407,
+    "warmup_seconds": 1.8598350930260494,
+    "solve_seconds": [
+      1.3212811010307632,
+      1.349202935991343,
+      1.3365494290483184
+    ],
+    "solver_seconds": [
+      0.4424585070228204,
+      0.44590927695389837,
+      0.44341359002282843
+    ],
+    "public_total_seconds": [
+      1.318242385983467,
+      1.3462181380018592,
+      1.333518288040068
+    ],
+    "reference_setup_seconds": [
+      0.08185939601389691,
+      0.07859005103819072,
+      0.08045704901451245
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.01304580899886787,
+      0.012997629004530609
+    ],
+    "workspace_setup_seconds": [
+      0.06745437497738749,
+      0.08244134404230863,
+      0.0786994579830207
+    ],
+    "production_acceptance_seconds": [
+      0.011313244991470128,
+      0.009956986003089696,
+      0.009897907031700015
+    ],
+    "independent_acceptance_seconds": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.7699443964302078e-11,
+      "head_residual_rms": 1.2886471698664244e-15,
+      "acceptance_head_residual_rms": 1.2886471698664276e-15,
+      "relative_cell_imbalance": 9.035968476495884e-10,
+      "gross_throughput": 20159.999999858537,
+      "equation_throughput": 20159.999999858537,
+      "residual_l1": 1.8216512448487876e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.000000005046,
+      "scaled_l2": 1.2937914904002119e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.000000005046,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005055
+    },
+    "maximum_head_difference_from_device_m": 0.0,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  },
+  {
+    "shape": [
+      5,
+      450,
+      450
+    ],
+    "active_cells": 1012500,
+    "boundary_case": "overlap",
+    "acceptance_mode": "independent",
+    "package_fields": true,
+    "zero_exchange_solution_equivalent_to_no_package": true,
+    "field_preparation_seconds": 0.005019648990128189,
+    "build_seconds": 0.18158262100769207,
+    "warmup_seconds": 2.595176735019777,
+    "solve_seconds": [
+      2.1654079590225592,
+      2.02992942702258,
+      2.0452949830214493
+    ],
+    "solver_seconds": [
+      0.4286868710187264,
+      0.41877201898023486,
+      0.4007091650273651
+    ],
+    "public_total_seconds": [
+      2.1623123210156336,
+      2.026905372971669,
+      2.042237254034262
+    ],
+    "reference_setup_seconds": [
+      0.0926157349604182,
+      0.07786743703763932,
+      0.08815585804404691
+    ],
+    "update_api_seconds": [
+      0.0,
+      0.013163728988729417,
+      0.013329944980796427
+    ],
+    "workspace_setup_seconds": [
+      0.06622354197315872,
+      0.08458856004290283,
+      0.07886411499930546
+    ],
+    "production_acceptance_seconds": [
+      0.008437109063379467,
+      0.008697214012499899,
+      0.008029192977119237
+    ],
+    "independent_acceptance_seconds": [
+      0.7229996350361034,
+      0.7110921639832668,
+      0.7193494740058668
+    ],
+    "converged": true,
+    "outer_iterations": 4,
+    "krylov_iterations": 19,
+    "multigrid_cycles": 19,
+    "workspace_reused": true,
+    "device_final_metrics": {
+      "physical_rms": 2.770085867154086e-11,
+      "head_residual_rms": 1.2887140175303018e-15,
+      "acceptance_head_residual_rms": 1.2887140175302949e-15,
+      "relative_cell_imbalance": 9.035757727255145e-10,
+      "gross_throughput": 20159.999999859265,
+      "equation_throughput": 20159.999999859265,
+      "residual_l1": 1.8216087578019208e-05,
+      "signed_imbalance": -5.000305725033627e-09,
+      "boundary_inflow": 0.0,
+      "boundary_outflow": 10080.000000005046,
+      "scaled_l2": 1.2938586049220699e-12,
+      "finite": true,
+      "local_balance_valid": true,
+      "chd_inflow": 0.0,
+      "chd_outflow": 10080.000000005046,
+      "ghb_inflow": 0.0,
+      "ghb_outflow": 0.0,
+      "ghb_net": 0.0,
+      "drn_inflow": 0.0,
+      "drn_outflow": 0.0,
+      "drn_net": 0.0,
+      "riv_inflow": 0.0,
+      "riv_outflow": 0.0,
+      "riv_net": 0.0,
+      "free_boundary_inflow": 0.0,
+      "free_boundary_outflow": 10080.000000005051
+    },
+    "maximum_head_difference_from_device_m": 7.105427357601002e-15,
+    "maximum_head_difference_from_no_package_m": 7.105427357601002e-15
+  }
+]

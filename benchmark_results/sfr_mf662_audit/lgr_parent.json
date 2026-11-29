@@ -1,0 +1,78 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 0.23589815199375153
+  },
+  "runs": {
+    "cpu": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": null,
+      "setup_seconds": 0,
+      "solve_seconds": 0,
+      "production_acceptance_seconds": 0,
+      "independent_acceptance_seconds": 0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0,
+      "output_seconds": null,
+      "end_to_end_seconds": 11.948223813960794,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 0,
+      "krylov_iterations": 0,
+      "accepted_steps": 0,
+      "failure": "DarcyWarp failed at period 1, step 1: outer_budget; diagnostics: /tmp/darcywarp-sfr-original-test029_lgrsfr_parent-results/cpu/darcywarp_report.json",
+      "sfr": {},
+      "physical": {},
+      "head": null,
+      "detail": "/tmp/darcywarp-sfr-original-test029_lgrsfr_parent-results/cpu/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": false,
+        "expected_steps": 1,
+        "head": null,
+        "stream": {},
+        "stream_parity": false,
+        "coupled_parity": false
+      }
+    },
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": null,
+      "setup_seconds": 0,
+      "solve_seconds": 0,
+      "production_acceptance_seconds": 0,
+      "independent_acceptance_seconds": 0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0,
+      "output_seconds": null,
+      "end_to_end_seconds": 3.629235719970893,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 0,
+      "krylov_iterations": 0,
+      "accepted_steps": 0,
+      "failure": "DarcyWarp failed at period 1, step 1: outer_budget; diagnostics: /tmp/darcywarp-sfr-original-test029_lgrsfr_parent-results/cuda_0/darcywarp_report.json",
+      "sfr": {},
+      "physical": {},
+      "head": null,
+      "detail": "/tmp/darcywarp-sfr-original-test029_lgrsfr_parent-results/cuda_0/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": false,
+        "expected_steps": 1,
+        "head": null,
+        "stream": {},
+        "stream_parity": false,
+        "coupled_parity": false
+      }
+    }
+  }
+}

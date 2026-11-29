@@ -147,9 +147,16 @@ On failure the history reports `accepted_steps` and `accepted_head`.
 It retains the rejected trial as a diagnostic without advancing the
 accepted resident groundwater or stream checkpoint.
 
-Transient NPF also offers `npf_device_native=True` for device-resident
-storage and persistent hierarchy refresh, and `solve_transient_npf()` for
-multi-step GPU-resident histories. See the
+The uniform confined direct K-cycle path retains its independent endpoint
+safeguard. Newton also uses the reference for ungrounded or dry components
+and explicitly requested roundoff acceptance. Changing wet connectivity can
+require host component relabeling, and difficult nonlinear steps can invoke
+sparse recovery. These paths retain existing physical thresholds.
+
+CUDA transient NPF defaults to device-resident storage and persistent
+hierarchy refresh. `npf_device_native` explicitly selects how the
+transient state is assembled. Use `solve_transient_npf()` for multi-step
+GPU-resident histories. See the
 [current GPU guide](../source/npf_gpu_native.rst) for timings, validation
 and the reproducible comparison command.
 

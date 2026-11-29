@@ -109,8 +109,43 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
     npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
-    npf_device_native=False,npf_roundoff_acceptance=False,progress_callback=None,
+    npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,**unsupported):
+    """Solve the pinned 3D NPF and optional STO equations.
+
+    :param model: Built 3D NPF groundwater model.
+    :param unconfined: Enable convertible-cell Newton saturation.
+    :param top_elevation: Flat aquifer top for uniform Cartesian geometry.
+    :param npf_cell_type: Scalar or cellwise confined and convertible mask.
+    :param max_cycles: Linear iteration budget per nonlinear iteration.
+    :param rel_tol: Relative residual tolerance for the direct confined backend.
+    :param abs_tol_min: Absolute physical flow residual tolerance.
+    :param final_budget_relative_tol: Relative cell imbalance tolerance.
+    :param max_levels: Maximum levels for the direct confined hierarchy.
+    :param min_coarse_n: Minimum coarse size for the direct confined hierarchy.
+    :param return_info: Return diagnostics alongside the head field.
+    :param max_outer: Maximum nonlinear iterations.
+    :param krylov_restart: Restart size for GMRES or FGMRES.
+    :param npf_newton_controls: Nonlinear recovery and line-search controls.
+    :param npf_preconditioner: K-cycle or diagonal preconditioner.
+    :param npf_kcycle_controls: Controls for the NPF K-cycle hierarchy.
+    :param npf_krylov_method: Explicit GMRES or FGMRES selection.
+    :param transient: Enable backward-Euler STO.
+    :param dt: Physical timestep duration for a transient solve.
+    :param head_prev: Accepted previous groundwater head field.
+    :param ss: Specific storage coefficient or cellwise array.
+    :param sy: Specific yield coefficient or cellwise array.
+    :param npf_final_relative_tolerance: Explicit alternative relative imbalance tolerance.
+    :param npf_device_native: Select device storage assembly, defaulting to enabled for CUDA transients.
+    :param npf_roundoff_acceptance: Enable the componentwise roundoff safeguard.
+    :param progress_callback: Optional progress logger.
+    :param acceptance_mode: Device, independent, or periodic verification.
+    :param acceptance_interval: Positive timestep interval for periodic verification.
+    :param acceptance_step: One-based physical timestep index.
+    :param unsupported: Extra arguments, which are rejected.
+    :return: Owned head field or the head and solve diagnostics.
+    :raises ValueError: If the physical inputs or solve controls are invalid.
+    """
     from .acceptance import verification_due
 
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
@@ -133,6 +168,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # prescribed sources alone retain the direct confined Cartesian solve.
     npf_preconditioner = 'kcycle' if npf_preconditioner is None else npf_preconditioner
     if unsupported:raise ValueError(f'Unsupported mf6_6_6_2_npf controls: {sorted(unsupported)}')
+    if npf_device_native is None:
+        npf_device_native = bool(transient and str(model.device).startswith('cuda'))
     if not isinstance(npf_device_native,(bool,np.bool_)):
         raise ValueError('npf_device_native must be Boolean')
     if not isinstance(npf_roundoff_acceptance,(bool,np.bool_)):

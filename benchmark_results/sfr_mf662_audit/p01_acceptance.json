@@ -159,6 +159,13 @@
         },
         "stream_parity": true,
         "coupled_parity": true
+      },
+      "head_native_all_outputs": {
+        "steps": 101,
+        "reference_steps": 101,
+        "count": 11716,
+        "maximum": 6.516281700896798e-07,
+        "rms": 4.7963860062360564e-08
       }
     },
     "cuda:0": {
@@ -314,6 +321,13 @@
         },
         "stream_parity": true,
         "coupled_parity": true
+      },
+      "head_native_all_outputs": {
+        "steps": 101,
+        "reference_steps": 101,
+        "count": 11716,
+        "maximum": 6.516281700896798e-07,
+        "rms": 4.796386581995106e-08
       }
     }
   }

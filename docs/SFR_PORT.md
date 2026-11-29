@@ -156,7 +156,9 @@ Both errors are recorded in the report.
 
 Native MF6 and both Warp backends completed all 101 unchanged
 `ex-gwf-sfr-p01` steps. The three saved native head records had maximum
-error `9.11e-8 ft` and RMS `3.85e-8 ft`. Maximum reach continuity and net
+error `9.11e-8 ft` and RMS `3.85e-8 ft`. A separate native run that saved
+heads every step gave maximum error `6.52e-7 ft` and RMS `4.80e-8 ft` over
+all 101 steps. Maximum reach continuity and net
 network residuals were `1.15e-14 ft³/s` and `2.61e-14 ft³/s`.
 At period 3, step 43 the original local correction stalled with groundwater
 RMS residual `0.1174 ft³/s`. Evaluating the native endpoint in the DarcyWarp
@@ -165,6 +167,35 @@ state. Including downstream exchange response in one sparse recovery
 correction reduced the residual and allowed the usual Newton path to
 converge. The initial linearisation still uses local MF6-style derivatives.
 [p01 comparison report](../benchmark_results/sfr_mf662_audit/p01_acceptance.json)
+
+The unchanged USGS `test028_sfr_rewet_nr` completed all 200 steps on both
+backends. Across 41 native head outputs the CUDA maximum error was
+`5.53e-7` and RMS was `5.49e-8` in model length units.
+[Wetting and drying benchmark](../benchmark_results/sfr_mf662_audit/rewet_nr.json)
+
+A confined test with WEL injection and SFR as the only outlet closed
+reach continuity and matched the native heads within `1.52e-9 m` on both
+Warp backends. [Stream grounding comparison](../benchmark_results/sfr_mf662_audit/stream_grounding.json)
+
+The USGS `test029_lgrsfr_parent` standalone parent model remains open.
+Native MF6 completed the original steady step. Both Warp backends reached
+the nonlinear iteration limit. CUDA rejected an RMS groundwater residual
+of `0.811` in model flow units. Evaluating the original native head in the
+DarcyWarp reference gave RMS `1.85e-6`, above the DarcyWarp acceptance
+thresholds. Tighter FP64 Krylov solves also stalled from the original initial
+condition. [Parent-grid receipt](../benchmark_results/sfr_mf662_audit/lgr_parent.json)
+
+The upstream example inventory also includes the following exclusions.
+
+| Example | Dependency |
+| --- | --- |
+| `ex-gwf-sfr-p01b` | LAK, MVR and UZF |
+| `ex-gwf-sfr-pindersauera/b` | Nonuniform DIS column widths and a convertible NPF configuration without NEWTON |
+| `ex-gwf-drn-p01`, `ex-gwf-sagehen` | MVR and UZF |
+| `ex-gwf-lak-p02` | LAK and MVR |
+| `ex-gwf-lgr` coupled configuration | Multiple GWF models and GWF–GWF exchange |
+| `ex-gwt-prudic2004t2` | LAK, MVR and GWT transport |
+| `ex-gwt-synthetic-valley` | DISV, LAK and GWT transport |
 
 ## Coupled solve timings
 
@@ -194,7 +225,7 @@ these clocks in a reference build.
 | Import, s | — | 0.61 | 0.86 | 0.95 |
 | Public solve calls, s | — | 32.78 | 3.25 | 1.60 |
 | Head file output, s | — | 0.010 | 0.009 | 0.009 |
-| End-to-end, s | — | 33.75 | 4.51 | 2.96 |
+| End-to-end, s | 84.85 (stock build) | 33.75 | 4.51 | 2.96 |
 | Maximum head error against stock MF6, m | — | 3.27e-7 | 3.29e-7 | 3.30e-7 |
 | RMS head error against stock MF6, m | — | 2.06e-7 | 2.08e-7 | 2.08e-7 |
 
@@ -207,6 +238,18 @@ Groundwater and stream exchange balanced at reported precision.
 [Acceptance-mode measurements](../benchmark_results/sfr_mf662_audit/acceptance_modes.json)
 [Serial hybrid measurements](../benchmark_results/sfr_mf662_audit/serial_hybrid.json)
 
+In the 582,025-cell, 12-step confined WEL/STO case, CUDA numerical solve
+time was 4.14 s and production acceptance was 0.005 s. Independent
+verification added 9.68 s. Both modes produced identical heads. Maximum
+and RMS differences against native MF6 were `1.02e-8 m` and `1.90e-9 m`.
+[WEL/STO acceptance comparison](../benchmark_results/sfr_mf662_audit/wel_sto_acceptance.json)
+
+The existing 1,012,500-cell DRN and RIV benchmarks retained their original
+zero-exchange controls. Across three solves per layout, device acceptance
+took 0.030–0.031 s. Optional verification added 2.15–2.24 s, and the maximum
+head difference between modes was `7.11e-15 m`.
+[DRN and RIV acceptance benchmark](../benchmark_results/drn_riv_3d/cuda_acceptance_runtime.json)
+
 The serial route benchmark spends 161 ms per CUDA graph replay in the
 3,000-reach chain. Nsight measured 162.5 ms on average inside the steady
 routing kernel, with one block, one active routing lane and 255 registers
@@ -214,6 +257,14 @@ per thread. Head gathering averaged 2 µs. Warp CPU routes the chain in
 1.64 ms. The sparse hybrid run transferred 15 reach-head arrays to CPU
 and 65 reach and connection arrays to CUDA over all four timesteps.
 [Serial routing measurements](../benchmark_results/sfr_mf662_audit/serial_routing.json)
+
+Full CUDA API traces include model setup and public output copies. The
+device and independent runs each issued 138 uploads and 206 downloads,
+including seven downloads of at least one FP64 groundwater grid. The
+hybrid run issued 203 uploads and 228 downloads with the same seven
+grid-sized downloads. The additional downloads were sparse routing and
+reduction data.
+[Nsight transfer counts](../benchmark_results/sfr_mf662_audit/cuda_transfers.json)
 
 On the 3,070-reach network with up to 1,024 simultaneous reaches, isolated
 routing took 1.61 ms on CPU and 1.34 ms with CUDA graphs. Coupled solve
@@ -240,6 +291,7 @@ against native MF6. The routing backend remains explicitly selectable.
   legacy SFR2 solves remain pending. The official `Sfr2weltab` input
   completed in native MODFLOW-NWT. Coupled DarcyWarp SFR2 qualification
   remains pending.
+  [Native Sfr2weltab receipt](../benchmark_results/sfr_mf662_audit/sfr2weltab_native.json)
 - The local Middle Humboldt River Basin model has 1,583 SFR reaches on a
   6 × 428 × 329 grid. The original model requires HFB6 and contains 70,073
   `IDOMAIN=-1` vertical pass-through cells. Both features block import.

@@ -71,6 +71,8 @@ class NPF662TransientReference(NPF662Reference):
             (self.ss>0.)|((self.sy>0.)&(self.case.cell_types!=0)))
         grounded=((self.case.fixed!=0)|(self.ghb_conductance>0.)|
                   (drn_occupied|riv_occupied).reshape(self.shape)|storage_potential)
+        if self.case.sfr_packages:
+            grounded |= self.sfr_boundary_potential().reshape(self.shape)
         unbalanced=unbalanced_ungrounded_components(labels=labels,active=self.case.active,
             grounded=grounded,source=self.case.source)
         if unbalanced:
