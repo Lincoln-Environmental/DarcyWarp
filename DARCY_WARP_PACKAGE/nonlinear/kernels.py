@@ -425,6 +425,7 @@ def nl_residual_kernel(
     storage_flux = wp.float64(0.0)
     storage_diagonal = wp.float64(0.0)
     storage_operand = wp.float64(0.0)
+    storage_restraint = wp.float64(0.0)
     if has_storage != 0:
         hp = wp.float64(head_prev[j, i])
         ss_f = wp.float64(ss)
@@ -466,6 +467,10 @@ def nl_residual_kernel(
                 storage_diagonal = storage_flux / (hC - hp)
             else:
                 storage_diagonal = capacity
+            if rel_new > wp.float64(0.) and rel_new < thk:
+                storage_restraint = (sy + ss * rel_new) * area * inv_dt
+            elif rel_new > thk:
+                storage_restraint = ss * thk * area * inv_dt
 
     # Sources: signed recharge/well field + GHB external-head inflow + gated
     # DRN/RIV boundary inflows.
@@ -501,7 +506,7 @@ def nl_residual_kernel(
             local_limit = wp.min(local_limit, storage_diagonal * streams.head_tolerance)
         if not wp.isfinite(F) or wp.abs(F) > local_limit + wp.float64(4.) * streams.epsilon * local_operand:
             wp.atomic_max(streams.invalid, 0, 1)
-        other_restraint = C_gh + C_drn + C_riv + storage_diagonal
+        other_restraint = C_gh + C_drn + C_riv + storage_restraint
         chd_out = wp.float64(0.)
         chd_in = wp.float64(0.)
         if i + 1 < nx and dirichlet_mask[j, i + 1] != 0:
