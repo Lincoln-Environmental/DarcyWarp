@@ -27,7 +27,7 @@ class NPF662TransientState:
             if name not in ('source', 'source_gross', 'values', 'initial', 'kx', 'ky', 'kz', 'cell_type',
                 'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation', 'drn_mask',
                 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
-                'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'sfr_packages'))
+                'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages'))
         self.structure = tuple(np.asarray(getattr(case, name)).copy() for name in self.structure_names)
         self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
         self.operator_revision = model._session.operator_revision
@@ -181,8 +181,14 @@ class NPF662TransientState:
                 lower, upper = tuple(lower), tuple(upper)
                 mask = (case.active[lower] != 0) & (case.active[upper] != 0)
                 mask &= (np.asarray(conductivity)[lower] > 0.) & (np.asarray(conductivity)[upper] > 0.)
+                if case.hfb_entries is not None:
+                    mask &= self._session.faces[2 * (2 - axis)][lower] > 0.
                 left.append(ids[lower][mask])
                 right.append(ids[upper][mask])
+            if self._session.vertical_links is not None:
+                upper, lower = self._session.vertical_links
+                left.append(upper)
+                right.append(lower)
             left = np.concatenate(left)
             right = np.concatenate(right)
             graph = coo_matrix((np.ones(left.size), (left, right)),

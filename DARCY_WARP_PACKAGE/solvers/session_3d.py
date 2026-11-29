@@ -52,6 +52,9 @@ class ThreeDOperatorSession:
         riv_entries=None,
         reducing_wel_entries=None,
         evt_entries=None,
+        hfb_entries=None,
+        pass_through=None,
+        vertical_links=None,
     ) -> None:
         self._closed = False
         self.revision = 0
@@ -69,6 +72,8 @@ class ThreeDOperatorSession:
         if self.active.ndim != 3:
             raise ValueError("3D session fields must have shape (nz, ny, nx).")
         self.face_dtype = NP_FLOAT if face_dtype is None else np.dtype(face_dtype).type
+        self.pass_through = None if pass_through is None else np.array(pass_through, dtype=bool, copy=True)
+        self.vertical_links = vertical_links
         self.faces = self._validated_faces(faces)
         self.bc_mask = binary_mask(value=bc_mask, name="bc_mask")
         self.bc_values = floating_field(value=bc_values, name="bc_values")
@@ -95,6 +100,8 @@ class ThreeDOperatorSession:
         from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
         self.evt_entries = validate_evt_entries(entries=evt_entries, shape=self.shape,
                                                 active=self.active, fixed=self.bc_mask)
+        self.hfb_entries = hfb_entries
+        self.hfb_base_faces = None
         self.sfr_packages = ()
         if self.drn_entries is not None and (self.drn_conductance is not None
                 or self.drn_elevation is not None):
@@ -108,10 +115,29 @@ class ThreeDOperatorSession:
         return tuple(int(value) for value in self.active.shape)
 
     def _validated_faces(self, faces):
-        """Check input reciprocity and preserve positive connections at execution precision."""
+        """Check input reciprocity and preserve positive connections at execution precision.
+
+        :param faces: Reciprocal conductance arrays for all six orientations.
+        :return: Solver-owned face coefficients in the selected physical precision.
+        :raises ValueError: If conductances are invalid or lack reciprocal endpoints.
+        """
         if len(faces) != 6 or any(np.asarray(face).dtype.kind not in 'biuf' for face in faces):
             raise ValueError("faces must contain six real numeric arrays")
+        has_links = self.vertical_links is not None and self.vertical_links[0].size > 0
+        if has_links:
+            upper, lower = self.vertical_links
+            zp, zm = np.array(faces[4], order='C'), np.array(faces[5], order='C')
+            coefficient = zp.ravel()[upper]
+            if (np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.)
+                    or not np.array_equal(coefficient, zm.ravel()[lower])):
+                raise ValueError('Pass-through face conductance must be positive and reciprocal')
+            zp.ravel()[upper] = 0.
+            zm.ravel()[lower] = 0.
+            faces = (*faces[:4], zp, zm)
         values = validate_reciprocal_faces(faces=faces, active=self.active, canonicalize=True, copy_arrays=False)
+        if has_links:
+            values[4].ravel()[upper] = coefficient
+            values[5].ravel()[lower] = coefficient
         stored = tuple(floating_field(value=face, name="face", dtype=self.face_dtype) for face in values)
         if any(np.any((face > 0.0) & (narrowed == 0.0)) for face, narrowed in zip(values, stored)):
             raise ValueError("positive face conductances must remain representable in the model dtype.")
@@ -152,7 +178,8 @@ class ThreeDOperatorSession:
             raise ValueError("dx, dy, and dz must be positive finite values.")
         if self.z_interfaces is not None:
             from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_geometry
-            self.layer_geometry=layered_geometry(z_interfaces=self.z_interfaces,shape=shape,dx=self.dx,dy=self.dy)
+            self.layer_geometry=layered_geometry(z_interfaces=self.z_interfaces,shape=shape,dx=self.dx,dy=self.dy,
+                active=self.active if self.pass_through is not None else None)
 
     def update_rhs(self, rhs: np.ndarray) -> None:
         self._ensure_open()

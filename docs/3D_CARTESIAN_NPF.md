@@ -92,6 +92,11 @@ python -m pip install 'nvmath-python==1.0.1' 'nvidia-cudss-cu12==0.8.0.10' 'cuda
 Pass `unconfined=True` and a binary `npf_cell_type` array for mixed
 confined and convertible cells. For a uniform convertible grid, pass a flat
 `top_elevation` at solve time. Layered DIS uses the supplied interfaces.
+With `pass_through`, the physical residual and Jacobian connect the
+owning layers across the specified excluded cells. The structured K-cycle
+uses the endpoint diagonal contributions for long vertical links. HFB
+modifies reciprocal horizontal face conductance before the NPF Newton
+saturation factor is applied.
 A seven-day NPF/STO step uses the previous physical head and Ss/Sy storage.
 
 ```python

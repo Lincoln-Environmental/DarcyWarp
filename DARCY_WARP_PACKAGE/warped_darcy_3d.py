@@ -362,7 +362,7 @@ class WarpDarcySolver3D:
                           drn_conductance=None, drn_elevation=None, drn_mask=None,
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
                           drn_entries=None, riv_entries=None, reducing_wel_entries=None,
-                          evt_entries=None, sfr_packages=()):
+                          evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -380,11 +380,14 @@ class WarpDarcySolver3D:
         :param evt_entries: Optional EVT records ``(cell, maximum_volumetric_rate,
             surface, extinction_depth, pxdp, petm, surface_fraction)``. Empty
             knot lists select the conventional linear extinction function.
+        :param hfb_entries: Optional HFB records ``(cell1, cell2, characteristic)``.
         :param sfr_packages: Optional rectangular SFR packages.
+        :param pass_through: Optional mask of excluded cells linking active layers vertically.
         """
         if self.formulation!='mf6_6_6_2_npf':
             raise ValueError('build_from_layers requires formulation=mf6_6_6_2_npf')
         from DARCY_WARP_PACKAGE.physics.npf662_layers import build_layered_dis_faces
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces
         from DARCY_WARP_PACKAGE.physics.drn_riv_3d import validate_boundary_entries
         from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase
         drn_entries = validate_boundary_entries(entries=drn_entries, package='DRN',
@@ -403,12 +406,15 @@ class WarpDarcySolver3D:
             drn_mask=drn_mask,riv_conductance=riv_conductance,riv_stage=riv_stage,
             riv_bottom=riv_bottom,riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
-            reducing_wel_entries=reducing_wel_entries, evt_entries=evt_entries)
+            reducing_wel_entries=reducing_wel_entries, evt_entries=evt_entries,
+            hfb_entries=hfb_entries, pass_through=pass_through)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
         assembly_started = perf_counter()
-        faces,unused=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
-            active=case.active,dx=self.dx,dy=self.dy)
+        base_faces,geometry=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
+            active=case.active,dx=self.dx,dy=self.dy,pass_through=case.pass_through)
+        faces = modify_saturated_faces(faces=base_faces, entries=case.hfb_entries,
+            thickness=geometry['thickness'], dx=self.dx, dy=self.dy)
         self._layered_operator_assembly_seconds = perf_counter() - assembly_started
         session=ThreeDOperatorSession(faces=faces,face_dtype=self._np_dtype,active=case.active,bc_mask=case.fixed,bc_values=case.values,
             rhs=case.source,initial_head=case.initial,dx=self.dx,dy=self.dy,dz=self.dz,z_interfaces=case.z_interfaces,
@@ -416,7 +422,11 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,drn_mask=drn_mask,
             riv_conductance=riv_conductance,riv_stage=riv_stage,riv_bottom=riv_bottom,riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
-            reducing_wel_entries=case.reducing_wel_entries, evt_entries=case.evt_entries)
+            reducing_wel_entries=case.reducing_wel_entries, evt_entries=case.evt_entries,
+            hfb_entries=case.hfb_entries, pass_through=case.pass_through,
+            vertical_links=geometry['vertical_links'])
+        if case.hfb_entries is not None:
+            session.hfb_base_faces = base_faces
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
         self._retain_sfr_states(packages=session.sfr_packages)
         # The layered contract already enforces positive active K; finite
@@ -641,6 +651,29 @@ class WarpDarcySolver3D:
             restored[index, package.network] = state
         self._sfr_states = restored
 
+    def update_hfb_entries(self, *, entries) -> None:
+        """Apply a new set of hydraulic barriers to the base layered operator.
+
+        :param entries: HFB records as in :meth:`build_from_layers`, or None.
+        """
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces, validate_hfb_entries
+
+        session = self._session
+        if session is None or self.geometry != 'structured_dis_layered':
+            raise ValueError('HFB requires the layered structured DIS builder')
+        validated = validate_hfb_entries(entries=entries, active=session.active)
+        if validated == session.hfb_entries:
+            return
+        base_faces = session.hfb_base_faces
+        if base_faces is None:
+            base_faces = tuple(face.copy() for face in session.faces)
+        interfaces = session.z_interfaces
+        faces = modify_saturated_faces(faces=base_faces, entries=validated,
+            thickness=interfaces[:-1] - interfaces[1:], dx=self.dx, dy=self.dy)
+        session.update_face_conductance(faces=faces)
+        session.hfb_entries = validated
+        session.hfb_base_faces = base_faces if validated is not None else None
+
     def _verify_accepted_state(self, *, head, info, package):
         """Verify accepted-state ownership before releasing package rates.
 
@@ -728,13 +761,23 @@ class WarpDarcySolver3D:
             raise ValueError("NPF requires positive physical conductivity in all active cells")
         if self.geometry == "structured_dis_layered":
             from DARCY_WARP_PACKAGE.physics.npf662_layers import build_layered_dis_faces
-            faces, unused = build_layered_dis_faces(z_interfaces=self._session.z_interfaces,
-                kx=fields[0], ky=fields[1], kz=fields[2], active=self._active, dx=self.dx, dy=self.dy)
+            faces, geometry = build_layered_dis_faces(z_interfaces=self._session.z_interfaces,
+                kx=fields[0], ky=fields[1], kz=fields[2], active=self._active, dx=self.dx, dy=self.dy,
+                pass_through=self._session.pass_through)
+            barriers = self._session.hfb_entries
+            if barriers is not None:
+                from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces
+
+                base_faces = faces
+                faces = modify_saturated_faces(faces=base_faces, entries=barriers,
+                    thickness=geometry['thickness'], dx=self.dx, dy=self.dy)
         else:
             faces = build_7point_face_conductance_from_k(kx_field=fields[0], ky_field=fields[1],
                 kz_field=fields[2], active=self._active, dx=self.dx, dy=self.dy, dz=self.dz,
                 dtype=self._np_dtype)
         self._session.update_face_conductance(faces=faces)
+        if self.geometry == 'structured_dis_layered' and self._session.hfb_entries is not None:
+            self._session.hfb_base_faces = base_faces
         self._kx_field, self._ky_field, self._kz_field = fields
         self._tx_p, self._tx_m, self._ty_p, self._ty_m, self._tz_p, self._tz_m = self._session.faces
 

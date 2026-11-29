@@ -138,7 +138,7 @@ def _spacing(package, name, count):
     return float(values[0])
 
 
-def _prepare_interfaces(interfaces, active):
+def _prepare_interfaces(interfaces, active, *, pass_through=None):
     """Provide valid dummy geometry for excluded DIS cells only.
 
     The native layered solver currently requires every cell, including
@@ -149,6 +149,7 @@ def _prepare_interfaces(interfaces, active):
 
     :param interfaces: Original MF6 interfaces (nlay+1, nrow, ncol).
     :param active: Boolean active-cell mask (nlay, nrow, ncol).
+    :param pass_through: Optional excluded-cell vertical pass-through mask.
     :return: Validated solver geometry; original MF6 arrays are untouched.
     """
     z = np.asarray(interfaces, dtype=np.float64)
@@ -195,6 +196,10 @@ def _prepare_interfaces(interfaces, active):
             # represented by positive-thickness dummy cells without moving
             # an active interface, so reject rather than change the model.
             if column[left] <= column[right]:
+                if pass_through is not None:
+                    column[left + 1:right] = np.linspace(
+                        column[left], column[right], int(right - left + 1))[1:-1]
+                    continue
                 raise UnsupportedMF6Model(
                     f"DIS: inactive internal gap at row {j}, column {i} "
                     f"between interfaces {left} and {right} cannot be "
@@ -207,7 +212,8 @@ def _prepare_interfaces(interfaces, active):
             )[1:-1]
     with np.errstate(over="ignore", invalid="ignore"):
         thickness = z[:-1] - z[1:]
-    if not np.all(np.isfinite(thickness) & (thickness > 0)):
+    checked = thickness if pass_through is None else thickness[active]
+    if not np.isfinite(z).all() or not np.all(np.isfinite(checked) & (checked > 0)):
         raise UnsupportedMF6Model("DIS: excluded-cell dummy geometry is not representable")
     # This invariant is checked explicitly because active elevations define
     # NPF saturation, face conductances and STO volumes.
@@ -262,6 +268,7 @@ class ImportedModel:
     time_units: str
     newton_under_relaxation: bool = False
     time_series: dict | None = None
+    pass_through: np.ndarray | None = None
 
 
 def import_simulation(simulation):
@@ -275,7 +282,7 @@ def import_simulation(simulation):
     gwf = simulation.get_model(simulation.model_names[0])
     if not gwf.model_type.lower().startswith("gwf"):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
-    supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel",
+    supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel", "hfb",
                  "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "sfrtab", "oc", "obs", "ts"}
     packages = tuple(gwf.packagelist)
     unsupported = sorted({p.package_type.lower() for p in packages} - supported)
@@ -293,15 +300,14 @@ def import_simulation(simulation):
     nz, ny, nx = shape
     dx, dy = _spacing(dis, "delr", nx), _spacing(dis, "delc", ny)
     domain = _array(dis, "idomain", shape, default=1, dtype=int)
-    if np.any(domain < 0):
-        raise UnsupportedMF6Model("DIS: IDOMAIN=-1 vertical pass-through is unsupported")
+    pass_through = domain < 0 if np.any(domain < 0) else None
     active = domain > 0
     if not active.any():
         raise UnsupportedMF6Model("DIS has no active cells")
     top = _array(dis, "top", (ny, nx))
     bottom = _array(dis, "botm", shape)
     interfaces = np.concatenate((top[None], bottom), axis=0)
-    interfaces = _prepare_interfaces(interfaces, active)
+    interfaces = _prepare_interfaces(interfaces, active, pass_through=pass_through)
 
     initial = _array(ic, "strt", shape)
     raw_types = _array(npf, "icelltype", shape, dtype=int)
@@ -377,7 +383,7 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("TDIS contains no stress periods")
 
     boundaries = tuple(p for p in packages if p.package_type.lower() in
-                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr"})
+                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "hfb"})
     from DARCY_WARP_PACKAGE.mf6_timeseries import scalar_series
     time_series = {}
     for package in boundaries:
@@ -402,7 +408,8 @@ def import_simulation(simulation):
                          str(_data(dis, "length_units", "UNSPECIFIED")),
                          str(_data(tdis, "time_units", "UNSPECIFIED")),
                          newton_under_relaxation=newton_under_relaxation,
-                         time_series=time_series or None)
+                         time_series=time_series or None,
+                         pass_through=pass_through)
 
 
 def _list_schedule(package, nper):
@@ -843,7 +850,7 @@ def _array_auxiliary_index(*, package, auxiliary_name):
     :param auxiliary_name: Name of the multiplier auxiliary field.
     """
     declared = _data(package, 'auxiliary')
-    names = [] if declared is None else [str(name).lower() for name in declared[0][1:]]
+    names = [] if declared is None else [str(name).lower() for name in tuple(declared[0])[1:]]
     try:
         return names.index(auxiliary_name)
     except ValueError as error:
@@ -971,9 +978,21 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     ghb_cond = np.zeros(model.shape)
     ghb_weighted = np.zeros(model.shape)
     wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
+    hfb = []
+    hfb_present = False
     for package, rows, layers in schedules:
         kind = package.package_type
         if kind == "chd":
+            continue
+        if kind == 'hfb':
+            hfb_present = True
+            records = rows[kper]
+            if len(records) > int(_data(package, 'maxhfb')):
+                raise UnsupportedMF6Model('HFB: number of barriers exceeds MAXHFB')
+            for record in records:
+                first = _cell(record['cellid1'], model.shape)
+                second = _cell(record['cellid2'], model.shape)
+                hfb.append((first, second, _number(record['hydchr'], 'HFB HYDCHR')))
             continue
         if kind == 'sfr':
             sfr.append(_sfr_forcing(records=rows[kper], controls=layers,
@@ -1063,12 +1082,20 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     ghb_head = np.divide(ghb_weighted, ghb_cond, out=np.zeros(model.shape),
                          where=ghb_cond > 0)
     has_ghb = np.any(ghb_cond > 0)
-    return dict(bc_mask=fixed, bc_values=values, rhs=rhs,
+    forcing = dict(bc_mask=fixed, bc_values=values, rhs=rhs,
                 ghb_conductance=ghb_cond if has_ghb else None,
                 ghb_head=ghb_head if has_ghb else None,
                 wel_entries=wel or None, drn_entries=drn or None,
                 riv_entries=riv or None, reducing_wel_entries=reducing_wel or None,
                 evt_entries=evt or None, sfr_packages=tuple(sfr))
+    if hfb_present:
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import validate_hfb_entries
+
+        try:
+            forcing['hfb_entries'] = validate_hfb_entries(entries=hfb, active=model.active)
+        except ValueError as error:
+            raise UnsupportedMF6Model(str(error)) from error
+    return forcing
 
 
 def _schedules(model):
@@ -1128,6 +1155,8 @@ def _update_forcing(*, solver, forcing, previous_ghb):
     solver.update_drn_entries(entries=forcing['drn_entries'])
     solver.update_riv_entries(entries=forcing['riv_entries'])
     solver.update_evt_entries(entries=forcing['evt_entries'])
+    if 'hfb_entries' in forcing:
+        solver.update_hfb_entries(entries=forcing['hfb_entries'])
     solver.update_sfr_packages(packages=forcing['sfr_packages'])
     return has_ghb
 
@@ -1506,7 +1535,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 if rebuild:
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
-                        active=model.active, initial_head=previous, **forcing)
+                        active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
                     current_mask = forcing["bc_mask"].copy()
                 else:
                     _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)

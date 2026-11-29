@@ -91,14 +91,20 @@ head is written to the accepted output.
 ## Initial supported contract
 
 - Single GWF model, structured DIS with uniform DELR/DELC and positive
-  thickness in active cells. Layer interfaces may vary spatially. Invalid
-  IDOMAIN=0 geometry is replaced with positive-thickness dummy geometry
-  only where active interfaces can remain unchanged. An internal excluded
-  gap whose bounding active elevations cannot accommodate positive dummy
-  thickness is rejected. No original input files or active geometry change.
+  thickness in active cells. Layer interfaces may vary spatially. DIS
+  `IDOMAIN=-1` cells connect the nearest owning layers through consecutive
+  pass-through cells. `IDOMAIN=0` interrupts the connection. The two active
+  endpoints supply the vertical resistance. Storage and recharge remain
+  with the original receiving cells, and original active elevations are
+  preserved even where excluded layers have zero thickness.
 - IC, default NPF conductance and axis-aligned anisotropy; confined or NEWTON
   convertible cells; default STO specific storage and specific yield with
   matching ICONVERT and ICELLTYPE.
+- HFB on adjacent cells in one layer for confined and NEWTON convertible
+  NPF. Positive characteristics add a series resistance, negative values
+  multiply the native face conductance, and zero closes the connection.
+  Stress-period blocks replace the previous barrier list. An omitted block
+  inherits it and an empty block removes the barriers.
 - CHD, GHB, WEL, RCH/RCHA, DRN and RIV. Multiple packages are combined;
   multiple GHB entries in a cell are conductance-weighted, and DRN/RIV/WEL
   entries retain individual physical inputs. Recharge receiving cells are

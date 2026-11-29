@@ -291,7 +291,9 @@ opt-in, and its measured runtime is not a library-default guarantee.
 Transformed terrain is archived research outside the maintained solver tree.
 
 The layered 3D NPF formulation supports MF6 EVT and EVTA groundwater
-evapotranspiration and native MF6 SFR routing. The SFR solver couples
+evapotranspiration, HFB barriers, DIS vertical pass-through cells and native
+MF6 SFR routing. HFB supports confined and NEWTON convertible cells.
+The SFR solver couples
 individual reach fluxes to groundwater, supports optional kinematic-wave
 channel storage, and reports accepted reach budgets. NPF Newton solves
 check groundwater and stream conservation on the execution device.

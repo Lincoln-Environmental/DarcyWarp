@@ -107,6 +107,33 @@ def unpack_current_faces(coefficients: wp.array2d(dtype=wp.float64), left: wp.ar
 
 
 @wp.kernel
+def pass_through_preconditioner(coefficients: wp.array2d(dtype=wp.float64),
+    left: wp.array2d(dtype=wp.int32), right: wp.array2d(dtype=wp.int32), stride: int,
+    zp: wp.array(dtype=wp.float64), zm: wp.array(dtype=wp.float64),
+    diagonal: wp.array(dtype=wp.float64)):
+    """Keep long vertical links as endpoint diagonal terms in the K-cycle only.
+
+    :param coefficients: Physical face conductances used by the Newton operator.
+    :param left: Upstream neighbor indices for each orientation.
+    :param right: Downstream neighbor indices for each orientation.
+    :param stride: Flat index stride of a single layer.
+    :param zp: Positive vertical faces of the structured preconditioner.
+    :param zm: Negative vertical faces of the structured preconditioner.
+    :param diagonal: Preconditioner diagonal contribution beyond its six faces.
+    """
+    i = wp.tid()
+    previous = left[i, 2]
+    extra = wp.float64(0.)
+    if right[i, 2] - i > stride:
+        extra += coefficients[i, 2]
+        zp[i] = wp.float64(0.)
+    if previous >= 0 and i - previous > stride:
+        extra += coefficients[previous, 2]
+        zm[i] = wp.float64(0.)
+    diagonal[i] += extra
+
+
+@wp.kernel
 def add_newton_diagonal(tangent: wp.array(dtype=wp.float64), left: wp.array2d(dtype=wp.int32),
                         c: wp.array2d(dtype=wp.float64), dl: wp.array2d(dtype=wp.float64),
                         dr: wp.array2d(dtype=wp.float64), out: wp.array(dtype=wp.float64)):
@@ -385,6 +412,18 @@ class NPF662KCycleWorkspace:
         if self.mixed_invalid.numpy()[0]:
             raise ValueError('NPF coefficients cannot be represented by the FP32 preconditioner; use float64')
 
+    def add_pass_through_diagonal(self, *, workspace, coefficients):
+        """Refresh the K-cycle's diagonal approximation to long vertical links.
+
+        :param workspace: Groundwater workspace holding the physical graph.
+        :param coefficients: Current or saturated physical face coefficients.
+        :return: None.
+        """
+        fine = self.levels[0]
+        wp.launch(kernel=pass_through_preconditioner, dim=workspace.n, device=self.device,
+            inputs=[coefficients, workspace.left, workspace.right, workspace.shape[1] * workspace.shape[2],
+                    fine['faces'][4].flatten(), fine['faces'][5].flatten(), fine['storage'].flatten()])
+
     def refresh_current_operator(self, *, workspace, mode):
         """Refresh the symmetric approximate inverse for this correction.
 
@@ -403,6 +442,8 @@ class NPF662KCycleWorkspace:
                               fine['storage'].flatten()])
         else:
             wp.copy(dest=fine['storage'].flatten(), src=tangent)
+        if workspace.has_vertical_links:
+            self.add_pass_through_diagonal(workspace=workspace, coefficients=coefficients)
         self.refresh_storage_device(refresh_faces=True)
 
     def _factor_lines(self, *, level):

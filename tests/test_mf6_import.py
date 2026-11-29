@@ -226,6 +226,102 @@ def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned
             assert step['evt']['outflow'] == pytest.approx(rates, abs=1e-6)
 
 
+@pytest.mark.parametrize('convertible', [False, True])
+def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible):
+    """Match native barrier resistance, multipliers, closure, inheritance and removal.
+
+    :param tmp_path: Isolated original-input and DarcyWarp workspaces.
+    :param solver_device: Warp execution backend.
+    :param pinned_mf6: MODFLOW 6.6.2 reference executable.
+    :param convertible: Use native Newton saturation with the barrier.
+    :return: None.
+    """
+    archive = tmp_path / 'native'
+    simulation = flopy.mf6.MFSimulation(sim_name='barrier', sim_ws=archive, exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(simulation=simulation, time_units='days', nper=4,
+                          perioddata=[(1., 1, 1.)] * 4)
+    flopy.mf6.ModflowIms(simulation=simulation, outer_dvclose=1.e-10, inner_dvclose=1.e-11,
+                         rcloserecord=[1.e-11, 'STRICT'], outer_maximum=200, inner_maximum=200,
+                         linear_acceleration='BICGSTAB' if convertible else 'CG')
+    gwf = flopy.mf6.ModflowGwf(simulation=simulation, modelname='barrier', save_flows=True,
+                               newtonoptions='NEWTON' if convertible else None)
+    flopy.mf6.ModflowGwfdis(model=gwf, length_units='meters', nlay=1, nrow=2, ncol=5,
+                            delr=10., delc=20., top=15., botm=0.)
+    flopy.mf6.ModflowGwfic(model=gwf, strt=9.)
+    flopy.mf6.ModflowGwfnpf(model=gwf, icelltype=int(convertible), k=1.)
+    flopy.mf6.ModflowGwfsto(model=gwf, iconvert=int(convertible), ss=1.e-4, sy=.15,
+                            steady_state={0: True}, transient={1: True})
+    fixed = [((0, row, column), head) for row in range(2) for column, head in ((0, 10.), (4, 8.))]
+    flopy.mf6.ModflowGwfchd(model=gwf, stress_period_data=fixed)
+    flopy.mf6.ModflowGwfhfb(model=gwf, maxhfb=2, stress_period_data={
+        0: [((0, 0, 2), (0, 0, 3), .02), ((0, 1, 2), (0, 1, 3), -.25)],
+        2: [((0, 0, 2), (0, 0, 3), 0.)], 3: []})
+    flopy.mf6.ModflowGwfoc(model=gwf, head_filerecord='barrier.hds', budget_filerecord='barrier.cbc',
+                           saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    simulation.write_simulation(silent=True)
+    success, messages = simulation.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(messages)
+    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
+                           acceptance_mode='independent', verbose=False)
+    assert report['accepted_steps'] == 4
+    with (flopy.utils.HeadFile(archive / 'barrier.hds', precision='double') as native,
+          flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
+        np.testing.assert_allclose(computed.get_alldata(), native.get_alldata(), atol=1.e-6, rtol=0.)
+    with flopy.utils.CellBudgetFile(archive / 'barrier.cbc', precision='double') as native:
+        for step in report['steps']:
+            rates = native.get_data(kstpkper=(step['kstp'] - 1, step['kper'] - 1), text='CHD')[0]['q']
+            assert step['final_metrics']['chd_inflow'] == pytest.approx(rates[rates > 0.].sum(), abs=1.e-6)
+            assert step['final_metrics']['chd_outflow'] == pytest.approx(-rates[rates < 0.].sum(), abs=1.e-6)
+
+
+def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_device, pinned_mf6):
+    """Compare skipped-cell flux, transient storage and recharge ownership with MF6.
+
+    :param tmp_path: Independent native and DarcyWarp files.
+    :param solver_device: Warp execution backend.
+    :param pinned_mf6: MODFLOW 6.6.2 executable.
+    :return: None.
+    """
+    archive = tmp_path / 'native'
+    simulation = flopy.mf6.MFSimulation(sim_name='passage', sim_ws=archive, exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(simulation=simulation, time_units='days', nper=2, perioddata=[(1., 1, 1.), (2., 2, 1.)])
+    flopy.mf6.ModflowIms(simulation=simulation, outer_dvclose=1.e-10, inner_dvclose=1.e-11,
+                         rcloserecord=[1.e-11, 'STRICT'], outer_maximum=200, inner_maximum=200)
+    gwf = flopy.mf6.ModflowGwf(simulation=simulation, modelname='passage', save_flows=True)
+    domain = np.array([[1, 1, 1], [-1, -1, -1], [-1, 0, -1], [1, 1, 1]])[:, None, :]
+    flopy.mf6.ModflowGwfdis(model=gwf, nlay=4, nrow=1, ncol=3, length_units='meters', delr=2., delc=3.,
+                            top=14., botm=[10., 10., 10., 0.], idomain=domain)
+    flopy.mf6.ModflowGwfic(model=gwf, strt=13.)
+    flopy.mf6.ModflowGwfnpf(model=gwf, icelltype=0, k=1., k33=[2., 1., 1., .25])
+    flopy.mf6.ModflowGwfsto(model=gwf, iconvert=0, ss=.005, sy=0.,
+                            steady_state={0: True}, transient={1: True})
+    flopy.mf6.ModflowGwfchd(model=gwf, stress_period_data={
+        0: [((0, 0, 0), 15.), ((3, 0, 2), 12.)],
+        1: [((0, 0, 0), 16.), ((3, 0, 2), 11.)]})
+    flopy.mf6.ModflowGwfrcha(model=gwf, recharge=[[.1, .2, .3]], irch=[[3, 1, 0]])
+    flopy.mf6.ModflowGwfoc(model=gwf, head_filerecord='passage.hds', budget_filerecord='passage.cbc',
+                           saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    simulation.write_simulation(silent=True)
+    success, messages = simulation.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(messages)
+    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
+                           acceptance_mode='independent', verbose=False)
+    assert report['accepted_steps'] == 3
+    valid = domain > 0
+    with (flopy.utils.HeadFile(archive / 'passage.hds', precision='double') as native,
+          flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
+        np.testing.assert_allclose(computed.get_alldata()[:, valid], native.get_alldata()[:, valid],
+                                   atol=1.e-6, rtol=0.)
+    with flopy.utils.CellBudgetFile(archive / 'passage.cbc', precision='double') as native:
+        for step in report['steps']:
+            index = (step['kstp'] - 1, step['kper'] - 1)
+            rates = native.get_data(kstpkper=index, text='CHD')[0]['q']
+            assert step['final_metrics']['chd_inflow'] == pytest.approx(rates[rates > 0.].sum(), abs=1.e-6)
+            assert step['final_metrics']['chd_outflow'] == pytest.approx(-rates[rates < 0.].sum(), abs=1.e-6)
+            recharge = native.get_data(kstpkper=index, text='RCHA')[0]['q']
+            np.testing.assert_allclose(recharge, [0.6, 1.8], atol=1.e-12, rtol=0.)
+
+
 @pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry'])
 def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, invalid):
     """Use native-format records to detect drifting datum and invalid calculated heads.

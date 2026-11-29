@@ -105,16 +105,16 @@ def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False, fa
             if accepted or not np.all(np.isfinite(correction)):
                 break
             scaled_rhs = np.asarray(residual / row_scale, dtype=float)
-    return correction, dict(**records[-1], refinement_history=records,
+    return correction, dict(**records[-1], refinement_history=records, factorization_seconds=factorization_seconds,
         scaling='row and column maximum equilibration; original-equation extended residual')
 
 
 def serialized_case_fields(*,case):
     names=tuple(name for name in case.__dataclass_fields__
-                if name not in ('drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'sfr_packages')
+                if name not in ('drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
                 and (name not in ('ghb_conductance', 'ghb_head', 'drn_conductance',
                                   'drn_elevation', 'drn_mask', 'riv_conductance', 'riv_stage',
-                                  'riv_bottom', 'riv_mask', 'source_gross')
+                                  'riv_bottom', 'riv_mask', 'source_gross', 'pass_through')
                      or getattr(case, name) is not None))
     if getattr(case,'_legacy_implicit_cell_type',False) and np.ndim(case.cell_type)==0 and case.cell_type==0:
         return tuple(name for name in names if name!='cell_type')
@@ -141,6 +141,12 @@ def digest_with_boundary_entries(*, digest, case):
     if case.evt_entries is not None:
         for field in ('cells', 'parameters', 'knot_offsets', 'knots'):
             digest.update(np.ascontiguousarray(getattr(case.evt_entries, field)).tobytes())
+    if case.hfb_entries is not None:
+        digest.update(b'hfb_entries')
+        cells = np.asarray([(a, b) for a, b, unused in case.hfb_entries], dtype=np.int64)
+        values = np.asarray([value for unused_a, unused_b, value in case.hfb_entries], dtype=np.float64)
+        digest.update(cells.tobytes())
+        digest.update(values.tobytes())
     return digest
 
 
@@ -173,6 +179,7 @@ class NPF662Case:
     source_gross: np.ndarray | None = None
     reducing_wel_entries: object | None = None
     evt_entries: object | None = None
+    hfb_entries: tuple | None = None
     sfr_packages: tuple = ()
 
     def validate(self):
@@ -225,6 +232,8 @@ class NPF662Case:
         from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
         self.evt_entries = validate_evt_entries(entries=self.evt_entries, shape=shape,
                                                active=self.active, fixed=self.fixed)
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import validate_hfb_entries
+        self.hfb_entries = validate_hfb_entries(entries=self.hfb_entries, active=self.active)
         validate_drn_fields(conductance=self.drn_conductance, elevation=self.drn_elevation,
                             active=self.active, fixed=self.fixed, mask=self.drn_mask)
         validate_riv_fields(conductance=self.riv_conductance, stage=self.riv_stage,
@@ -303,14 +312,18 @@ class NPF662LayeredCase:
     source_gross: np.ndarray | None = None
     reducing_wel_entries: object | None = None
     evt_entries: object | None = None
+    hfb_entries: tuple | None = None
     sfr_packages: tuple = ()
+    pass_through: np.ndarray | None = None
 
     validate_active_heads = NPF662Case.validate_active_heads
 
     def validate(self):
-        from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_geometry
-        layered_geometry(z_interfaces=self.z_interfaces,shape=self.active.shape,dx=self.dx,dy=self.dy)
+        from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_geometry, vertical_pass_through_links
+        layered_geometry(z_interfaces=self.z_interfaces,shape=self.active.shape,dx=self.dx,dy=self.dy,
+                         active=self.active if self.pass_through is not None else None)
         NPF662Case.validate(self)
+        vertical_pass_through_links(active=self.active, pass_through=self.pass_through)
 
     @property
     def cell_types(self):
@@ -326,7 +339,10 @@ class NPF662LayeredCase:
 
     @property
     def thicknesses(self):
-        return self.tops-self.bottoms
+        thickness = self.tops - self.bottoms
+        if self.pass_through is not None:
+            thickness[(self.active == 0) & ~(np.isfinite(thickness) & (thickness > 0.))] = 1.
+        return thickness
 
     @property
     def geometry(self):
@@ -369,6 +385,9 @@ def save_npf662_case(*,case,path):
     if case.evt_entries is not None:
         for field in ('cells', 'parameters', 'knot_offsets', 'knots'):
             arrays['evt_' + field] = getattr(case.evt_entries, field)
+    if case.hfb_entries is not None:
+        arrays['hfb_cells'] = np.asarray([(a, b) for a, b, unused in case.hfb_entries], dtype=np.int64)
+        arrays['hfb_values'] = np.asarray([value for unused_a, unused_b, value in case.hfb_entries], dtype=np.float64)
     if isinstance(case,NPF662LayeredCase):arrays['schema_version']=np.asarray(2)
     np.savez_compressed(path,**arrays)
 
@@ -381,7 +400,7 @@ def load_npf662_case(*,path):
         optional_fields = {'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation',
                            'drn_mask', 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
                            'drn_entries', 'riv_entries', 'source_gross', 'reducing_wel_entries',
-                           'evt_entries', 'sfr_packages'}
+                           'evt_entries', 'hfb_entries', 'sfr_packages', 'pass_through'}
         missing=set(cls.__dataclass_fields__)-set(saved.files)-optional_fields
         implicit=bool(schema==1 and missing=={'cell_type'})
         if missing and not implicit:raise ValueError(f'Missing NPF input fields: {sorted(missing)}')
@@ -403,6 +422,9 @@ def load_npf662_case(*,path):
             values['evt_entries'] = [
                 (tuple(cell), *parameters[:3], *knots[offsets[index]:offsets[index + 1]].T, parameters[3])
                 for index, (cell, parameters) in enumerate(zip(cells, saved['evt_parameters'], strict=True))]
+        if 'hfb_cells' in saved:
+            values['hfb_entries'] = tuple((tuple(cells[0]), tuple(cells[1]), float(value))
+                for cells, value in zip(saved['hfb_cells'], saved['hfb_values'], strict=True))
         case=cls(**values)
         # NPZ scalars are zero-dimensional arrays; FloPy DIS expects actual
         # scalar spacing, not an array that it tries to index as delr/delc.
@@ -413,8 +435,30 @@ def load_npf662_case(*,path):
     return case
 
 
+def reference_pass_through_faces(*, case):
+    """Assemble reference vertical links from the owning-cell half resistance.
+
+    :param case: Validated layered grid and material properties.
+    :return: Flat upper and lower indices and their positive conductances.
+    :raises ValueError: If the required conductance is not representable.
+    """
+    from DARCY_WARP_PACKAGE.physics.npf662_layers import vertical_pass_through_links
+
+    upper, lower = vertical_pass_through_links(active=case.active, pass_through=case.pass_through)
+    height = case.thicknesses.astype(np.longdouble).ravel()
+    kv = case.kz.astype(np.longdouble).ravel()
+    width = np.longdouble(case.dx) * case.dy
+    coefficient = np.asarray(2. * width * kv[upper] * kv[lower]
+        / (height[upper] * kv[lower] + height[lower] * kv[upper]), dtype=float)
+    if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
+        raise ValueError('Unrepresentable reference pass-through conductance')
+    return upper, lower, coefficient
+
+
 class NPF662Reference:
     def __init__(self,*,case):
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import audit_barrier_faces
+
         case.validate()
         self.case=case
         self.shape=case.active.shape
@@ -447,7 +491,18 @@ class NPF662Reference:
                 area=width if axis==0 else width*case.dz
                 C=area/(.5*distance/k[l][mask]+.5*distance/k[u][mask])
             if np.any(~np.isfinite(C)) or np.any(C<=0):raise ValueError('Unrepresentable physical conductance')
+            if case.hfb_entries is not None:
+                C = audit_barrier_faces(entries=case.hfb_entries, thickness=case.thicknesses,
+                    axis=axis, left=a, right=b, width=width, coefficients=C)
+                if np.any(~np.isfinite(C)) or np.any(C < 0.):
+                    raise ValueError('Unrepresentable HFB conductance')
+                positive = C > 0.
+                a, b, C = a[positive], b[positive], C[positive]
             left.append(a);right.append(b);conductances.append(C);axes.append(np.full(C.size,axis))
+        if getattr(case, 'pass_through', None) is not None:
+            upper, lower, coefficient = reference_pass_through_faces(case=case)
+            left.append(upper); right.append(lower)
+            conductances.append(coefficient); axes.append(np.zeros(upper.size, dtype=int))
         self.left=np.concatenate(left);self.right=np.concatenate(right)
         self.c0=np.concatenate(conductances);self.axes=np.concatenate(axes)
         n=ids.size;m=self.left.size

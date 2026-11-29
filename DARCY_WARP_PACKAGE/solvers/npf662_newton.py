@@ -101,6 +101,12 @@ class NPF662Workspace:
             mask=(case.active[l]!=0)&(case.active[u]!=0)
             i,j=ids[l][mask],ids[u][mask]
             right[i,a]=j;left[j,a]=i
+        links = model._session.vertical_links
+        self.has_vertical_links = links is not None and links[0].size > 0
+        if self.has_vertical_links:
+            upper, lower = links
+            right[upper, 2] = lower
+            left[lower, 2] = upper
         self.left=wp.array(data=left,dtype=wp.int32,device=self.device)
         self.right=wp.array(data=right,dtype=wp.int32,device=self.device)
         self.metrics=wp.zeros(shape=kernels.PHYSICAL_METRIC_COUNT,dtype=wp.float64,device=self.device)
@@ -186,9 +192,13 @@ class NPF662Workspace:
             self.drn_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
             self.riv_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
         self.component_anchor = None
+        component_links = {}
+        if self.has_vertical_links:
+            component_links = dict(left=np.broadcast_to(ids.reshape(-1, 1), right.shape).ravel(),
+                                   right=right.ravel(), face_conductance=(right.ravel() >= 0))
         unused_anchor, labels, weights = npf_ghb_component_anchor(
             conductance=None, active=case.active, fixed=case.fixed,
-            return_layout=True)
+            return_layout=True, **component_links)
         self._right_host = right
         self._static_component_labels = labels.ravel().copy()
         self._static_component_weights = weights.ravel().copy()
@@ -330,7 +340,9 @@ class NPF662Workspace:
         if not static_reused or not np.array_equal(self._types_snapshot, case.cell_type):
             self.types.assign(case.cell_types.astype(np.int32).ravel())
             self._types_snapshot = np.asarray(case.cell_type).copy()
-        static_connectivity = not np.any(case.cell_types != 0)
+        barriers = getattr(case, 'hfb_entries', None) or ()
+        static_connectivity = not np.any(case.cell_types != 0) and all(
+            characteristic != 0. for first, second, characteristic in barriers)
         if static_connectivity and self._component_layout_static is not True:
             self.component_labels.assign(self._static_component_labels)
             self.component_weight.assign(self._static_component_weights)
@@ -1725,8 +1737,19 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         storage_diagonal = None if direct_refresh else getattr(reference,'preconditioner_storage',None)
         if not direct_refresh and (workspace.transient or workspace.ghb_conductance is not None or workspace.has_head_dependent_boundary):
             storage_diagonal=workspace.previous_operator_tangent.numpy().reshape(case.active.shape)
+        mg_faces = model._session.faces
+        if workspace.has_vertical_links and not direct_refresh:
+            upper, lower = model._session.vertical_links
+            zp, zm = mg_faces[4].copy(), mg_faces[5].copy()
+            storage_diagonal = (np.zeros(case.active.shape) if storage_diagonal is None
+                                else np.array(storage_diagonal, copy=True))
+            storage_diagonal.ravel()[upper] += zp.ravel()[upper]
+            storage_diagonal.ravel()[lower] += zm.ravel()[lower]
+            zp.ravel()[upper] = 0.
+            zm.ravel()[lower] = 0.
+            mg_faces = (*mg_faces[:4], zp, zm)
         mg_reused=direct_refresh or (workspace.multigrid is not None and workspace.multigrid.compatible(
-            faces=model._session.faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls,
+            faces=mg_faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls,
             storage_diag=storage_diagonal))
         if direct_refresh:
             refresh_start=perf_counter()
@@ -1735,6 +1758,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             # hierarchy immediately before each Krylov solve. Avoid preparing
             # an intermediate previous-state hierarchy that is never applied.
             if mg_controls.coefficient_state != 'current':
+                if workspace.has_vertical_links:
+                    workspace.multigrid.add_pass_through_diagonal(workspace=workspace, coefficients=workspace.c0)
                 workspace.multigrid.refresh_storage_device()
             workspace.multigrid.value_refresh_count += 1
             # Host storage snapshot is deliberately unavailable after a device
@@ -1743,15 +1768,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             mg_seconds=perf_counter()-refresh_start
             mg_values_refreshed=True
         if not mg_reused and device_native and workspace.multigrid is not None and workspace.multigrid.can_refresh(
-                faces=model._session.faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls):
+                faces=mg_faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls):
             refresh_start=perf_counter()
-            workspace.multigrid.refresh(faces=model._session.faces,active=case.active,fixed=case.fixed,
+            workspace.multigrid.refresh(faces=mg_faces,active=case.active,fixed=case.fixed,
                 storage_diag=storage_diagonal)
             mg_seconds=perf_counter()-refresh_start
             mg_reused=True;mg_values_refreshed=True
         if not mg_reused:
             if workspace.multigrid is not None:workspace.multigrid.close()
-            workspace.multigrid=NPF662KCycleWorkspace(faces=model._session.faces,active=case.active,
+            workspace.multigrid=NPF662KCycleWorkspace(faces=mg_faces,active=case.active,
                 fixed=case.fixed,device=model.device,controls=mg_controls,storage_diag=storage_diagonal)
             mg_seconds=workspace.multigrid.construction_seconds
         mg_start=(workspace.multigrid.applications,workspace.multigrid.cycles,workspace.multigrid.graph_replays)

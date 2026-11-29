@@ -15,12 +15,13 @@ def case_from_model(*,model,top,cell_type=0):
     if model.geometry=='structured_dis_layered':
         case = NPF662LayeredCase(kx=model._kx_field,ky=model._ky_field,kz=model._kz_field,active=s.active,fixed=s.bc_mask,
             values=s.bc_values,source=s.rhs,source_gross=model._gross_source_field(),initial=initial,dx=model.dx,dy=model.dy,
-            z_interfaces=s.z_interfaces,cell_type=cell_type,
+            z_interfaces=s.z_interfaces,cell_type=cell_type,pass_through=s.pass_through,
             drn_conductance=s.drn_conductance,drn_elevation=s.drn_elevation,
             riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
             drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
             reducing_wel_entries=s.reducing_wel_entries,
             evt_entries=s.evt_entries,
+            hfb_entries=s.hfb_entries,
             sfr_packages=s.sfr_packages,
             ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
         case._anchored_cell_head_tolerance_m = getattr(model, '_anchored_cell_head_tolerance_m', None)
@@ -33,6 +34,7 @@ def case_from_model(*,model,top,cell_type=0):
         drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
         reducing_wel_entries=s.reducing_wel_entries,
         evt_entries=s.evt_entries,
+        hfb_entries=s.hfb_entries,
         sfr_packages=s.sfr_packages,
         ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
 
@@ -46,14 +48,15 @@ def independent_reference(*, model, case):
     case.validate()
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
                       'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
-                      'reducing_wel_entries', 'evt_entries', 'sfr_packages')
+                      'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
     names = tuple(name for name in case.__dataclass_fields__
         if name not in ('source', 'source_gross', 'values', 'initial', *package_values))
     values = tuple(np.asarray(getattr(case, name)) for name in names)
     holder = model._session._npf662_workspace_holder
     cached = holder.get('reference')
-    reused = cached is not None and cached[0] == names and all(
-        np.array_equal(saved, current) for saved, current in zip(cached[1], values))
+    reused = (cached is not None and cached[0] == names
+        and cached[2].case.hfb_entries == case.hfb_entries and all(
+            np.array_equal(saved, current) for saved, current in zip(cached[1], values)))
     if reused:
         reference = cached[2]
         reference.refresh_drn_riv_fields(case=case)

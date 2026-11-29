@@ -13,10 +13,11 @@ from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
     stable_rms, stable_sum, acceptance_head_rms, local_balance_valid,
 )
 from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
-from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
+from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative, reference_pass_through_faces
 from DARCY_WARP_PACKAGE.physics.drn_riv_3d import (csr_entry_terms,
     csr_from_boundary_field, reducing_wel_roundoff_scale, validate_drn_fields, validate_riv_fields)
 from DARCY_WARP_PACKAGE.physics.evt_3d import evt_entry_terms, evt_roundoff_scale
+from DARCY_WARP_PACKAGE.physics.hfb_3d import audit_barrier_faces
 
 
 class NPF662MatrixFreeReference:
@@ -58,8 +59,20 @@ class NPF662MatrixFreeReference:
             coefficient = np.asarray(width_extended/resistance, dtype=float)
             if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
                 raise ValueError('Unrepresentable physical full-thickness conductance')
-            left.append(ids[lower][mask]); right.append(ids[upper][mask])
+            owners, neighbours = ids[lower][mask], ids[upper][mask]
+            if case.hfb_entries is not None:
+                coefficient = audit_barrier_faces(entries=case.hfb_entries, thickness=case.thicknesses,
+                    axis=axis, left=owners, right=neighbours, width=width, coefficients=coefficient)
+                positive = coefficient > 0.
+                if np.any(~np.isfinite(coefficient)) or np.any(coefficient < 0.):
+                    raise ValueError('Unrepresentable HFB conductance')
+                owners, neighbours, coefficient = owners[positive], neighbours[positive], coefficient[positive]
+            left.append(owners); right.append(neighbours)
             coefficients.append(coefficient); axes.append(np.full(shape=coefficient.size, fill_value=axis))
+        if case.pass_through is not None:
+            upper, lower, coefficient = reference_pass_through_faces(case=case)
+            left.append(upper); right.append(lower)
+            coefficients.append(coefficient); axes.append(np.zeros(upper.size, dtype=int))
         self.left = np.concatenate(left); self.right = np.concatenate(right)
         self.c0 = np.concatenate(coefficients); self.axes = np.concatenate(axes)
 

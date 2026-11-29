@@ -297,9 +297,19 @@ against native MF6. The routing backend remains explicitly selectable.
   completed in native MODFLOW-NWT. Coupled DarcyWarp SFR2 qualification
   remains pending.
   [Native Sfr2weltab receipt](../benchmark_results/sfr_mf662_audit/sfr2weltab_native.json)
-- The local Middle Humboldt River Basin model has 1,583 SFR reaches on a
-  6 × 428 × 329 grid. The original model requires HFB6 and contains 70,073
-  `IDOMAIN=-1` vertical pass-through cells. Both features block import.
+- HFB and DIS pass-through now import the original Middle Humboldt River
+  Basin model, with 1,583 SFR reaches, 249,996 owning cells and 70,073
+  pass-through cells. In the unchanged model, DarcyWarp CUDA stops at
+  period 1, step 1 with `line_search_failed` and groundwater RMS flow residual
+  `1.298 ft³/day`. Stock MF6 6.6.2 rejects the published multi-record binary
+  starting-head array. The archive names MF6 6.1, which accepts that layout.
+  Regional agreement remains unqualified.
+- Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
+  `6.98e-9`/`3.97e-9 m` on CPU and `5.66e-7`/`3.61e-7 m` on CUDA.
+  The original USGS `test036_twrihfb_nr` converges on both backends with
+  maximum/RMS head differences of `9.19e-6`/`5.04e-6 m` against stock MF6
+  controls and `1.74e-7`/`1.04e-7 m` against a tighter native IMS run
+  using the same physical inputs.
 - The million-cell benchmark is synthetic. Published regional agreement,
   2D coupling and end-to-end legacy SFR2 agreement remain open.
 
