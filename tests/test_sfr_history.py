@@ -32,11 +32,15 @@ def build_history_model(*, solver_device, package, initial):
 
 
 @pytest.mark.parametrize('use_graph', [True, False])
-def test_sfr_resident_history_and_restart(*, solver_device, use_graph):
+@pytest.mark.parametrize('native_reference', [False, True])
+def test_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):
     """Compare individual, contiguous, split and restarted resident histories.
 
     :param solver_device: Warp backend identifier.
     :param use_graph: Whether to capture and replay CUDA routing launches.
+    :param native_reference: Also compare the accepted history with native MF6.
+    :param request: Pytest request for the optional pinned executable.
+    :param tmp_path: Isolated directory for the original native input files.
     :return: None.
     """
     reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
@@ -83,6 +87,62 @@ def test_sfr_resident_history_and_restart(*, solver_device, use_graph):
     for name in ('upstream', 'downstream'):
         np.testing.assert_allclose(getattr(replay['sfr_states'][0], name),
                                    getattr(info['sfr_states'][0], name), atol=1.e-9, rtol=0.)
+    if native_reference:
+        compare_native_history(executable=request.getfixturevalue('pinned_mf6'), directory=tmp_path, package=original,
+            durations=durations, settings=settings, initial=head0, ss=storage['ss'],
+            heads=contiguous, results=expected_results)
+
+
+def compare_native_history(*, executable, directory, package, durations, settings, initial, ss,
+                           heads, results):
+    """Run the same resident-history fixture through native MF6.
+
+    :param executable: Pinned native executable.
+    :param directory: Original model workspace.
+    :param package: Initial native SFR geometry and channel state inputs.
+    :param durations: Physical transient timestep lengths.
+    :param settings: Per-timestep stream inflows.
+    :param initial: Initial groundwater heads.
+    :param ss: Confined specific storage.
+    :param heads: Accepted DarcyWarp resident groundwater heads.
+    :param results: Per-step DarcyWarp reach results.
+    :return: None.
+    """
+    import flopy
+
+    sim = flopy.mf6.MFSimulation(sim_name='resident', sim_ws=directory, exe_name=str(executable))
+    flopy.mf6.ModflowTdis(simulation=sim, nper=len(durations),
+                         perioddata=[(duration, 1, 1.) for duration in durations])
+    flopy.mf6.ModflowIms(simulation=sim, outer_dvclose=1.e-12, inner_dvclose=1.e-13,
+                         rcloserecord=[1.e-12, 'STRICT'], outer_maximum=100, inner_maximum=100)
+    model = flopy.mf6.ModflowGwf(simulation=sim, modelname='gwf', save_flows=True)
+    flopy.mf6.ModflowGwfdis(model=model, nlay=1, nrow=1, ncol=2, delr=10., delc=10., top=15., botm=0.)
+    flopy.mf6.ModflowGwfic(model=model, strt=initial)
+    flopy.mf6.ModflowGwfnpf(model=model, icelltype=0, k=1.)
+    flopy.mf6.ModflowGwfsto(model=model, iconvert=0, ss=ss, transient={0: True})
+    flopy.mf6.ModflowGwfchd(model=model, stress_period_data=[((0, 0, 0), float(initial[0, 0, 0]))])
+    reach = package.network.reaches[0]
+    data = [(0, reach.cell, reach.length, reach.width, reach.slope, reach.bed_top,
+             reach.bed_thickness, reach.bed_k, reach.manning_n, 0, 1., 0)]
+    flopy.mf6.ModflowGwfsfr(model=model, nreaches=1, packagedata=data, connectiondata=[(0,)],
+        perioddata={index: [(0, 'INFLOW', step[0].inflow[0])] for index, step in enumerate(settings)},
+        storage=True, initialstages=[(0, package.initial_stage[0])], maximum_depth_change=package.depth_tolerance,
+        stage_filerecord='sfr.stg', budget_filerecord='sfr.cbc', save_flows=True)
+    flopy.mf6.ModflowGwfoc(model=model, head_filerecord='gwf.hds', budget_filerecord='gwf.cbc',
+                          saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    sim.write_simulation(silent=True)
+    ran, messages = sim.run_simulation(silent=True, report=True)
+    assert ran, '\n'.join(messages)
+    np.testing.assert_allclose(heads, model.output.head().get_alldata(), atol=1.e-7, rtol=0.)
+    stages = flopy.utils.HeadFile(directory / 'sfr.stg', text='STAGE', precision='double').get_alldata()
+    budgets = flopy.utils.CellBudgetFile(directory / 'sfr.cbc', precision='double')
+    for index, (stage, routed) in enumerate(zip(stages, results, strict=True)):
+        key = (0, index)
+        np.testing.assert_allclose(routed.stage, stage.ravel(), atol=1.e-7, rtol=0.)
+        for name, term, sign in (('upstream', 'EXT-INFLOW', 1.), ('exchange', 'GWF', 1.),
+                                 ('outflow', 'EXT-OUTFLOW', -1.), ('storage', 'STORAGE', 1.)):
+            comparison = budgets.get_data(text=term, kstpkper=key)[0]
+            np.testing.assert_allclose(getattr(routed, name), sign * comparison['q'], atol=1.e-7, rtol=0.)
 
 
 def test_sfr_restart_and_rejected_timestep(*, solver_device):

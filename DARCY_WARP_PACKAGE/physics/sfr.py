@@ -466,6 +466,7 @@ class NetworkResult:
     evaporation: np.ndarray
     connection_flows: np.ndarray
     courant: np.ndarray
+    tangent: np.ndarray | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -674,7 +675,7 @@ class SFRNetwork:
     def _route(self, *, heads, inflow, lateral, active, fixed, unit_conversion, depth_tolerance,
                max_iterations, device=None, previous=None, timestep=None, storage_weight=1., max_picard=100,
                diversion_values=None, reach_status=None, constant_stage=None, edge_weights=None,
-               hydraulic_reaches=None, rainfall=None, evaporation=None):
+               hydraulic_reaches=None, rainfall=None, evaporation=None, linearize=False):
         """Route the reach network with optional previous kinematic state.
 
         :param heads: 2D or 3D groundwater head grid.
@@ -697,6 +698,7 @@ class SFRNetwork:
         :param hydraulic_reaches: Reach properties including current period BEDK and MANNING.
         :param rainfall: Volumetric rainfall rates, or None for no rainfall.
         :param evaporation: Potential evaporation depth rates, or None for no evaporation.
+        :param linearize: Also evaluate reach-specific local head perturbations using Warp.
         :return: Per-reach solution and cell-aggregated groundwater RHS.
         :raises ValueError: If forcing, masks or controls are invalid.
         :raises RuntimeError: If a reach fails to converge.
@@ -741,7 +743,8 @@ class SFRNetwork:
         diversion = np.zeros(len(self.diversions))
         rainfall = np.zeros_like(lateral) if rainfall is None else rainfall
         evaporation = np.zeros_like(lateral) if evaporation is None else evaporation
-        if device is None and not np.any(evaporation):
+        tangent = None
+        if device is None and not linearize and not np.any(evaporation):
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import diversion_flow
             from warp import float64
 
@@ -796,7 +799,7 @@ class SFRNetwork:
             geometry[:, 4] = [reach.bed_k for reach in hydraulic_reaches]
             geometry[:, 6] = [reach.manning_n for reach in hydraulic_reaches]
             points, offsets = self.pack_sections(reaches=hydraulic_reaches)
-            depth, upstream, outflow, exchange, diversion, edge_flows, diagnostics, surface = route_network(
+            depth, upstream, outflow, exchange, diversion, edge_flows, diagnostics, surface, tangent = route_network(
                 geometry=geometry, levels=self.levels,
                 predecessors=self.predecessors, heads=reach_heads,
                 connected=connected, inflow=inflow, surface_forcing=np.column_stack((rainfall, lateral, evaporation)),
@@ -806,18 +809,19 @@ class SFRNetwork:
                 section_points=points, section_offsets=offsets,
                 reach_status=reach_status, constant_stage=constant_stage, edge_weights=edge_weights,
                 diversion_targets=np.array([target for source, target, priority in self.diversions], dtype=np.int32),
-                previous=previous, timestep=timestep, storage_weight=storage_weight, max_picard=max_picard)
+                previous=previous, timestep=timestep, storage_weight=storage_weight, max_picard=max_picard,
+                linearize=linearize)
             storage, residual, courant = diagnostics.T
             actual_rain, actual_runoff, actual_evaporation = surface.T
         return self.assemble_result(head_shape=heads.shape, cells=cells, status=reach_status, depth=depth,
             upstream=upstream, outflow=outflow, exchange=exchange, rainfall=actual_rain, runoff=actual_runoff,
             evaporation=actual_evaporation, diversion=diversion,
             edge_flows=edge_flows, storage=storage, residual=residual, courant=courant,
-            hydraulic_reaches=hydraulic_reaches)
+            hydraulic_reaches=hydraulic_reaches, tangent=tangent)
 
     def assemble_result(self, *, head_shape, cells, status, depth, upstream, outflow, exchange,
                         rainfall, runoff, evaporation, diversion, edge_flows, storage, residual,
-                        courant, hydraulic_reaches=None):
+                        courant, hydraulic_reaches=None, tangent=None):
         """Assemble common reach and GWF budgets from routed endpoint arrays.
 
         :param head_shape: Groundwater grid shape.
@@ -836,6 +840,7 @@ class SFRNetwork:
         :param residual: Reach continuity residual in units of volume per time.
         :param courant: Courant number used for each reach.
         :param hydraulic_reaches: Current reach cross sections when period inputs override the network.
+        :param tangent: Optional local derivative of each reach's groundwater outflow.
         :return: Reach and cell-aggregated budgets.
         :raises SFRConvergenceError: If the hydraulic arrays contain nonfinite values.
         """
@@ -854,7 +859,7 @@ class SFRNetwork:
             storage=storage, storage_volume=storage_volume,
             kinematic_residual=residual, diversion=diversion, lateral=rainfall + runoff - evaporation,
             rainfall=rainfall, runoff=runoff, evaporation=evaporation, connection_flows=edge_flows,
-            courant=courant)
+            courant=courant, tangent=tangent)
 
 
 @dataclass(frozen=True, eq=False)
@@ -1049,13 +1054,14 @@ class SFRPackage:
         reaches = tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches)))
         return self.network.pack_sections(reaches=reaches)
 
-    def evaluate(self, *, head, active, fixed, device=None):
+    def evaluate(self, *, head, active, fixed, device=None, linearize=False):
         """Route the complete package at a groundwater trial or endpoint.
 
         :param head: Groundwater head field.
         :param active: Active-cell mask.
         :param fixed: Prescribed-head mask.
-        :param device: Optional Warp device for standalone steady evaluation.
+        :param device: Optional Warp device for standalone network evaluation.
+        :param linearize: Also compute MF6 local perturbation derivatives in bulk.
         :return: Individual reach and aggregated groundwater budgets.
         :raises RuntimeError: If a reach fails to converge.
         """
@@ -1065,6 +1071,7 @@ class SFRPackage:
             timestep=self.timestep, storage_weight=self.storage_weight, max_picard=self.max_picard,
             diversion_values=self.diversion_values, reach_status=self.reach_status, constant_stage=self.constant_stage,
             edge_weights=self.connection_weights(), device=device, rainfall=self.rainfall, evaporation=self.evaporation,
+            linearize=linearize,
             hydraulic_reaches=tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches))))
 
 
@@ -1083,30 +1090,13 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
     gross = np.zeros_like(head)
     reach_rates = []
     for package in packages:
-        result = package.evaluate(head=head, active=active, fixed=fixed)
+        result = package.evaluate(head=head, active=active, fixed=fixed, device='cpu', linearize=True)
         reach_rates.append(result.exchange)
         outflow -= result.groundwater_rhs
         cells = package.network.groundwater_mapping(active=active, fixed=fixed)
         selected = np.flatnonzero((cells >= 0) & (package.reach_status != 0))
         np.add.at(gross.ravel(), cells[selected], np.abs(result.exchange[selected]))
-        # sfr_fn holds routed upstream flows fixed for its local perturbation.
-        perturbation = 1.0e-4
-        for i in selected:
-            reach = package.hydraulic_reach(index=i)
-            options = dict(reach=reach, upstream=result.upstream[i], lateral=result.lateral[i],
-                head=head.ravel()[cells[i]] + perturbation, unit_conversion=package.unit_conversion,
-                depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations)
-            if package.reach_status[i] < 0:
-                shifted = solve_fixed_stage(reach=reach, stage=package.constant_stage[i],
-                    head=head.ravel()[cells[i]] + perturbation, connected=True,
-                    supply=result.upstream[i] + result.lateral[i])
-            elif package.timestep is None:
-                shifted = solve_steady_reach(**options)
-            else:
-                shifted = solve_transient_reach(**options, connected=True, dt=package.timestep,
-                    weight=package.storage_weight, old_in=package.previous.upstream[i],
-                    old_out=package.previous.downstream[i], max_picard=package.max_picard)
-            slope.ravel()[cells[i]] += (shifted.exchange - result.exchange[i]) / perturbation
+        np.add.at(slope.ravel(), cells[selected], result.tangent[selected])
     return outflow, slope, gross, np.concatenate(reach_rates)
 
 

@@ -797,7 +797,7 @@ def route_network(*, geometry, levels, predecessors, heads, connected, inflow,
                  surface_forcing, unit_conversion, depth_tolerance, max_iterations, device,
                  diversion_values, diversion_offsets, diversion_priorities, section_points, section_offsets,
                  reach_status, constant_stage, edge_weights, diversion_targets, previous, timestep,
-                 storage_weight, max_picard):
+                 storage_weight, max_picard, linearize=False):
     """Evaluate one standalone reach network on a Warp device.
 
     :param geometry: Reach geometry in ``Reach`` field order.
@@ -824,7 +824,8 @@ def route_network(*, geometry, levels, predecessors, heads, connected, inflow,
     :param timestep: Transient routing interval or None for steady routing.
     :param storage_weight: Temporal kinematic wave weight.
     :param max_picard: Kinematic and surface water iteration limits.
-    :return: Reach hydraulics, diagnostics, connection flows and surface budgets.
+    :param linearize: Also compute independent-head perturbations in bulk by reach.
+    :return: Reach hydraulics, diagnostics, connection flows, surface budgets and optional local tangent.
     :raises RuntimeError: If any reach fails to converge.
     """
     router = SFRRouter(geometry=geometry, levels=levels, predecessors=predecessors,
@@ -836,14 +837,25 @@ def route_network(*, geometry, levels, predecessors, heads, connected, inflow,
         constant_stage=constant_stage, edge_weights=edge_weights, diversion_targets=diversion_targets,
         storage_weight=1. if storage_weight is None else storage_weight, max_picard=max_picard)
     router.update_channel(previous=previous, timestep=timestep)
-    router.evaluate(head=wp.array(data=heads, dtype=wp.float64, device=router.device))
+    head = wp.array(data=heads, dtype=wp.float64, device=router.device)
+    tangent = None
+    if linearize:
+        cells = wp.zeros(shape=len(heads), dtype=wp.vec4d, device=router.device)
+        failed = wp.zeros(shape=1, dtype=wp.int32, device=router.device)
+        router.assemble(head=head, cells=cells, failed=failed)
+        tangent = cells.numpy()[:, 1].copy()
+        if failed.numpy()[0]:
+            from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
+            raise SFRConvergenceError('SFR Warp reach or its local head perturbation failed')
+    else:
+        router.evaluate(head=head)
     errors = router.errors.numpy()
     if np.any(errors):
         from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
         raise SFRConvergenceError(f"SFR Warp solve failed at reaches {np.flatnonzero(errors).tolist()}")
     return (router.depth.numpy(), router.upstream.numpy(), router.outflow.numpy(), router.exchange.numpy(),
             router.connections.diversion_rates.numpy(), router.connections.edge_rates.numpy(),
-            router.diagnostics.numpy(), router.surface.budget.numpy())
+            router.diagnostics.numpy(), router.surface.budget.numpy(), tangent)
 
 
 @wp.func
