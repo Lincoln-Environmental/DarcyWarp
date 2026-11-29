@@ -28,6 +28,13 @@ The CPU run used FloPy 3.12.0. The history suite exercised graph-enabled
 and graph-disabled routing, all three acceptance modes and split/restarted
 histories.
 
+A later full CUDA run covering HFB, pass-through and downstream probes
+passed 235 tests with 3 skips. The subsequent late recovery and cuDSS
+fallback tests passed in a focused CUDA run of 176 tests. Its CPU counterpart
+passed 135 tests with 4 CUDA-only skips. The additional safeguard checks
+passed a 23-test focused run and the unchanged 101-step `p01` comparison on
+both backends.
+
 | Model | Accepted steps CPU and CUDA | CUDA max / RMS head difference | Result |
 | --- | ---: | ---: | --- |
 | `ex-gwf-sfr-p01` | 101 | `9.11e-8 / 3.85e-8 ft` | Original input passes. Max reach continuity `1.15e-14 ft³/s`, network imbalance `2.61e-14 ft³/s`. |
@@ -85,7 +92,15 @@ and saves native states. The original default DarcyWarp CUDA run stopped
 at period 1, step 1 with a groundwater RMS residual of `1.298 ft³/day`
 and relative imbalance of `2.39e-4`. Evaluating the first 6.1.0 endpoint
 in DarcyWarp independently gave RMS `1.13e-3 ft³/day` and relative
-imbalance `3.31e-7`. Regional coupled parity remains open.
+imbalance `3.31e-7`. With routed sparse recovery after stalled saturated
+directions, the original first timestep passed physical acceptance in 30
+iterations with relative cell imbalance `6.05e-11` and head-equivalent RMS
+residual `7.40e-12 ft`. The first-step head maximum/RMS differences were
+`1.24e-3`/`5.59e-5 ft` against archived MF6 6.1.0 and
+`1.90e-3`/`7.14e-5 ft` against MF6 6.6.2. The second reference used a
+separate scratch copy with losslessly converted binary record headers and
+unchanged physical data. The full 661-step regional comparison and the
+preferred head tolerance remain open.
 
 The original `Sfr2weltab` ran to normal termination under MODFLOW-NWT
 1.3.0. DarcyWarp covers legacy infiltration, moisture-dependent

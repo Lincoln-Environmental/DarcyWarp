@@ -318,11 +318,14 @@ against native MF6. The routing backend remains explicitly selectable.
   [Native Sfr2weltab receipt](../benchmark_results/sfr_mf662_audit/sfr2weltab_native.json)
 - HFB and DIS pass-through now import the original Middle Humboldt River
   Basin model, with 1,583 SFR reaches, 249,996 owning cells and 70,073
-  pass-through cells. In the unchanged model, DarcyWarp CUDA stops at
-  period 1, step 1 with `line_search_failed` and groundwater RMS flow residual
-  `1.298 ft³/day`. Stock MF6 6.6.2 rejects the published multi-record binary
-  starting-head array. The archive names MF6 6.1, which accepts that layout.
-  Regional agreement remains unqualified.
+  pass-through cells. Before safeguarded routed recovery, DarcyWarp CUDA
+  stopped at period 1, step 1 with `line_search_failed` and groundwater RMS
+  flow residual `1.298 ft³/day`. With recovery, it accepts the original
+  first timestep in 30 nonlinear iterations with relative cell imbalance
+  `6.05e-11`. Stock MF6 6.6.2 rejects the published multi-record binary
+  starting-head array. The archive's MF6 6.1.0 accepts that layout and gives
+  first-step maximum/RMS head differences of `1.24e-3`/`5.59e-5 ft`.
+  The regional history and the preferred head tolerance remain unqualified.
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9 m` on CPU and `5.66e-7`/`3.61e-7 m` on CUDA.
   The original USGS `test036_twrihfb_nr` converges on both backends with

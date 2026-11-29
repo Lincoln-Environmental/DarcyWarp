@@ -2197,17 +2197,25 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 if not use_guess and deferred_stage_trial is not None:
                     wp.copy(dest=workspace.trial, src=deferred_stage_trial)
                     search['metrics'] = workspace.evaluate(trial=True)
-            if (workspace.has_sfr and mode == 1 and not polishing and not stream_recovery_tried
-                    and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
+            weak_saturated_update = (mode == 2 and search['accepted']
+                and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
+                * current['physical_rms'])
+            early_stream_recovery = (mode == 1 and not stream_recovery_tried
+                and (not search['accepted'] or search['mode'] == 'bounded_recovery'))
+            if (workspace.has_sfr and not polishing and last_stream_recovery_outer != outer
+                    and (early_stream_recovery or weak_saturated_update)):
                 stream_recovery_tried = True
                 last_stream_recovery_outer = outer
                 sparse_recovery_attempts += 1
                 deferred_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
                 recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
                     current=current, controls=controls, physical_tolerance=physical_tolerance,
-                    relative_tolerance=relative_tolerance)
+                    relative_tolerance=relative_tolerance, use_cuda=weak_saturated_update)
                 attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
                 corrected = recovery.get('search')
+                if (weak_saturated_update and corrected and corrected['accepted']
+                        and corrected['metrics']['physical_rms'] >= search['metrics']['physical_rms']):
+                    corrected.update(accepted=False, replaced_by_saturated_direction=True)
                 stream_recovery_records.append(stream_recovery_record(recovery=recovery))
                 sparse_recovery_seconds += recovery['recovery_seconds']
                 if corrected is not None:
