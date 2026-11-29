@@ -1062,6 +1062,27 @@ class SFRPackage:
         reaches = tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches)))
         return self.network.pack_sections(reaches=reaches)
 
+    def router_inputs(self, *, mapping, section_points, section_offsets, edge_weights):
+        """Assemble the immutable and current inputs to the Warp SFR router.
+
+        :param mapping: Owning groundwater cell per reach, or -1.
+        :param section_points: Packed cross-section geometry.
+        :param section_offsets: Per-reach offsets in the packed section table.
+        :param edge_weights: Current ordinary connection weights.
+        :return: Keyword arguments shared by production and recovery routers.
+        """
+        network = self.network
+        return dict(geometry=self.hydraulic_geometry(), levels=network.levels,
+            predecessors=network.predecessors, mapping=mapping, inflow=self.inflow,
+            surface_forcing=self.surface_forcing(), unit_conversion=self.unit_conversion,
+            depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations,
+            storage_weight=1. if self.storage_weight is None else self.storage_weight,
+            max_picard=self.max_picard, diversion_values=self.diversion_values,
+            diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
+            section_points=section_points, section_offsets=section_offsets, reach_status=self.reach_status,
+            constant_stage=self.constant_stage, edge_weights=edge_weights,
+            diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
+
     def evaluate(self, *, head, active, fixed, device=None, linearize=False):
         """Route the complete package at a groundwater trial or endpoint.
 

@@ -1117,15 +1117,32 @@ class SFRRouter:
                 wp.copy(dest=target, src=source)
                 self.host_endpoint_copies += 1
 
-    def _launch(self):
+    def _launch(self, *, groups=None):
         """Enqueue the routing groups in dependency order.
 
+        :param groups: Optional ordered groups for a downstream-only recovery probe.
         :return: None.
         """
-        for indices, serial in self.groups:
+        for indices, serial in self.groups if groups is None else groups:
             wp.launch(kernel=_steady_group, dim=len(indices) // serial,
                       inputs=[indices, serial, *self.inputs], device=self.device,
                       outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
+
+    def recovery_route(self, *, reaches):
+        """Recompute downstream reaches on the CPU using their current predecessor flows.
+
+        :param reaches: Topologically ordered indices including the perturbed roots.
+        :return: Per-reach exchange over the requested subset.
+        :raises SFRConvergenceError: If a recomputed reach fails to converge.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
+
+        indices = wp.array(data=reaches, dtype=wp.int32, device=self.device)
+        self._launch(groups=((indices, len(indices)),))
+        failed = self.errors.numpy()[reaches] != 0
+        if np.any(failed):
+            raise SFRConvergenceError(f'SFR Warp solve failed at reaches {reaches[failed].tolist()}')
+        return self.exchange.numpy()[reaches]
 
     def evaluate(self, *, head):
         """Gather and route at the supplied device-resident groundwater heads.

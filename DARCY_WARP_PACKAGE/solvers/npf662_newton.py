@@ -579,17 +579,8 @@ class NPF662Workspace:
                 if router is not None and len(router.sections.points) != len(points):
                     router = None
             if router is None:
-                inputs = dict(geometry=package.hydraulic_geometry(), levels=network.levels,
-                    predecessors=network.predecessors,
-                    mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
-                    inflow=package.inflow, surface_forcing=package.surface_forcing(), unit_conversion=package.unit_conversion,
-                    depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations,
-                    storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
-                    max_picard=package.max_picard, diversion_values=package.diversion_values,
-                    diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
-                    section_points=points, section_offsets=offsets,
-                    reach_status=package.reach_status, constant_stage=package.constant_stage, edge_weights=weights,
-                    diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
+                inputs = package.router_inputs(mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
+                    section_points=points, section_offsets=offsets, edge_weights=weights)
                 router = SFRRouter(device=self.device, use_graph=package.use_graph, **inputs)
                 if package.routing_backend == 'cpu' and router.device.is_cuda:
                     router.enable_host_routing(router=SFRRouter(device='cpu', use_graph=False, **inputs))
@@ -1429,37 +1420,72 @@ def routed_sfr_jacobian(*, case, head, metrics=None):
 
     :param case: Groundwater grid and stream forcing at one physical timestep.
     :param head: Current groundwater heads, including the prescribed values.
-    :param metrics: Optional receiver for the number of attempted network routes.
+    :param metrics: Optional receiver for baseline/perturbation route counts and solved reaches.
     :return: Sparse groundwater-outward SFR derivative for a recovery correction.
     :raises SFRConvergenceError: If a perturbed stream network cannot be routed.
     """
     from scipy.sparse import coo_matrix
+    from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
 
     rows, columns, data = [], [], []
-    perturbed = np.array(head, copy=True)
+    flat_head = head.ravel()
     step = 1.e-4
     for package in case.sfr_packages:
-        owner = package.network.groundwater_mapping(active=case.active, fixed=case.fixed)
-        coupled = owner >= 0
-        cells = owner[coupled]
+        network = package.network
+        owner = network.groundwater_mapping(active=case.active, fixed=case.fixed)
         geometry = package.hydraulic_geometry()
-        perturb_cells = np.unique(owner[coupled & (package.reach_status != 0) & (geometry[:, 4] > 0.)])
-        if not perturb_cells.size:
+        roots = {}
+        for reach in np.flatnonzero((owner >= 0) & (package.reach_status != 0) & (geometry[:, 4] > 0.)):
+            roots.setdefault(owner[reach], []).append(reach)
+        if not roots:
             continue
+        points, offsets = package.packed_sections()
+        router = SFRRouter(device='cpu', use_graph=False, **package.router_inputs(mapping=owner,
+            section_points=points, section_offsets=offsets, edge_weights=package.connection_weights()))
+        router.update_channel(previous=package.previous, timestep=package.timestep)
+        reachable = [[] for unused in owner]
+        for source, target in zip(network.connection_sources, network.connection_targets, strict=True):
+            reachable[source].append(target)
+        topological = np.concatenate(network.levels)
+        rank = np.empty(len(owner), dtype=np.int32)
+        rank[topological] = np.arange(len(owner))
+        perturbed_head = router.head.numpy()
+        coupled = owner >= 0
+        perturbed_head[coupled] = flat_head[owner[coupled]]
         if metrics is not None:
             metrics['network_routing_evaluations'] += 1
-        baseline = package.evaluate(head=head, active=case.active, fixed=case.fixed, device='cpu').exchange[coupled]
-        for column in perturb_cells:
-            perturbed.ravel()[column] += step
+            metrics['reach_routing_evaluations'] += len(owner)
+        baseline = router.recovery_route(reaches=topological)
+        baseline = baseline[rank]
+        remaining, diversions = router.connections.remaining.numpy(), router.connections.diversion_rates.numpy()
+        previous_remaining, previous_diversions = remaining.copy(), diversions.copy()
+        diversion_sources = np.repeat(np.arange(len(owner)), np.diff(network.diversion_offsets))
+        touched = np.zeros(len(owner), dtype=bool)
+        for column, root_reaches in sorted(roots.items()):
+            affected = set(root_reaches)
+            pending = root_reaches.copy()
+            while pending:
+                for target in reachable[pending.pop()]:
+                    if target not in affected:
+                        pending.append(target)
+                        affected.add(target)
+            selected = np.asarray(sorted(affected, key=rank.__getitem__), dtype=np.int32)
+            perturbed_head[root_reaches] = flat_head[column] + step
             if metrics is not None:
                 metrics['network_routing_evaluations'] += 1
-            shifted = package.evaluate(head=perturbed, active=case.active, fixed=case.fixed, device='cpu')
-            derivative = (shifted.exchange[coupled] - baseline) / step
-            changed = derivative != 0.
+                metrics['reach_routing_evaluations'] += len(selected)
+            derivative = (router.recovery_route(reaches=selected) - baseline[selected]) / step
+            cells = owner[selected]
+            changed = (cells >= 0) & (derivative != 0.)
             rows.extend(cells[changed])
             columns.extend(np.full(np.count_nonzero(changed), column, dtype=np.int32))
             data.extend(derivative[changed])
-            perturbed.ravel()[column] = head.ravel()[column]
+            perturbed_head[root_reaches] = flat_head[column]
+            remaining[selected] = previous_remaining[selected]
+            touched[selected] = True
+            changed_diversions = touched[diversion_sources]
+            diversions[changed_diversions] = previous_diversions[changed_diversions]
+            touched[selected] = False
     return coo_matrix((data, (rows, columns)), shape=(head.size, head.size)).tocsr()
 
 
@@ -1509,7 +1535,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     :return: Correction and checked production line-search diagnostics.
     """
     started = perf_counter()
-    metrics = dict(network_routing_evaluations=0)
+    metrics = dict(network_routing_evaluations=0, reach_routing_evaluations=0)
     if hasattr(reference, 'independent'):
         reference = reference.independent()
     head = workspace.head.numpy().reshape(workspace.shape)
@@ -2169,7 +2195,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 corrected = recovery.get('search')
                 stream_recovery_records.append(dict(
                     accepted=bool(corrected and corrected['accepted']), **{
-                        key: recovery.get(key) for key in ('network_routing_evaluations', 'jacobian_seconds',
+                        key: recovery.get(key) for key in ('network_routing_evaluations', 'reach_routing_evaluations', 'jacobian_seconds',
                             'matrix_nonzeros', 'factorization_seconds', 'recovery_seconds', 'linear_backend')}))
                 sparse_recovery_seconds += recovery['recovery_seconds']
                 if corrected is not None:

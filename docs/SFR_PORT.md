@@ -92,6 +92,17 @@ evaporation, exchange and channel storage. External outflow is the remainder
 after actual connected transfers. Discharges use the original model's
 volumetric units.
 
+When the standard local Newton approximation stalls, routed SFR recovery
+forms finite-difference columns using a single baseline CPU route and
+recomputes only the downstream reaches affected by each perturbation.
+It retains the original routing kernel and accepts corrections using the
+production physical residual. In `ex-gwf-sfr-p01`, the accepted correction
+at period 3, step 43 used 33 routing calls, solved 479 reach states and
+factored a matrix with 613 nonzero entries. A CUDA run spent `4.87 ms`
+constructing the Jacobian and `8.29 ms` in total recovery, compared with
+`26.1 ms` and `29.4 ms` using full-network routes. The recalculation still
+scales quadratically in the worst case of a single serial chain.
+
 ## Verification scope
 
 The regression suite compares CPU and CUDA routing with native MF6 6.6.2

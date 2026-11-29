@@ -93,6 +93,42 @@ def test_network_mass_balance_and_duplicate_groundwater_cell():
         np.sum(inflow) + np.sum(lateral), abs=1.0e-11)
 
 
+@pytest.mark.parametrize('transient', [False, True])
+def test_sparse_sfr_recovery_routes_downstream_only(*, transient):
+    """Match full-route derivatives for non-topological reach IDs, diversions and storage.
+
+    :param transient: Include a passive channel history in both evaluations.
+    :return: None.
+    """
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.physics.sfr import ChannelState, SFRPackage
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import routed_sfr_jacobian
+
+    reaches = [make_reach(cell=(0, 0, column)) for column in (0, 1, 1, 2, 3, 0)]
+    network = SFRNetwork(reaches=reaches, connections=[(5, 2, 1.), (2, 0, 1.), (1, 0, 1.)],
+                         diversions=[(5, 1, 'FRACTION')])
+    head = np.array([[[11., 10.7, 10.4, 10.2]]])
+    active = np.ones(head.shape, dtype=bool)
+    fixed = np.zeros_like(active)
+    inflow = np.array([0., 0., 0., 2., 1., 3.])
+    history = ChannelState(upstream=np.ones(6), downstream=np.ones(6), network_id=network.fingerprint)
+    package = SFRPackage(network=network, inflow=inflow, lateral=np.zeros(6),
+                         diversion_values=np.array([.2]), storage_weight=1. if transient else None,
+                         previous=history if transient else None, timestep=500. if transient else None)
+    case = SimpleNamespace(active=active, fixed=fixed, sfr_packages=(package,))
+    counts = dict(network_routing_evaluations=0, reach_routing_evaluations=0)
+    derivative = routed_sfr_jacobian(case=case, head=head, metrics=counts)
+    baseline = package.evaluate(head=head, active=active, fixed=fixed, device='cpu').groundwater_rhs.ravel()
+    full = np.empty((head.size, head.size))
+    for column in range(head.size):
+        shifted = head.copy()
+        shifted.ravel()[column] += 1.e-4
+        rates = package.evaluate(head=shifted, active=active, fixed=fixed, device='cpu').groundwater_rhs.ravel()
+        full[:, column] = (baseline - rates) / 1.e-4
+    np.testing.assert_allclose(derivative.toarray(), full, atol=1.e-11, rtol=0.)
+    assert counts == dict(network_routing_evaluations=5, reach_routing_evaluations=15)
+
+
 def test_network_rejects_cycle_and_incomplete_split():
     reaches = [make_reach(), make_reach()]
     with pytest.raises(ValueError, match="cycle"):
