@@ -583,7 +583,13 @@ class NPF662Reference:
         conductance = self.c0[edges] * np.where(variable, saturation, 1.)
         return conductance * (h[left] - h[right])
 
-    def jacobian(self,*,head):
+    def jacobian(self,*,head, include_sfr=True):
+        """Assemble derivatives for the independent sparse correction.
+
+        :param head: Current groundwater heads in grid order.
+        :param include_sfr: Include the standard local SFR approximation.
+        :return: Groundwater and boundary Jacobian.
+        """
         unused,dl,dr,unused_saturation=self.face_terms(head=head)
         unused_drn_ed, drain, unused_riv_ed, river = self.boundary_terms(head=head)
         unused_well_rates, well = self.reducing_well_terms(head=head)
@@ -593,7 +599,7 @@ class NPF662Reference:
         unused_evt_rates, evt = self.evt_terms(head=head)
         if evt is not None:
             diagonal += evt.diagonal
-        if self.case.sfr_packages:
+        if include_sfr and self.case.sfr_packages:
             from DARCY_WARP_PACKAGE.physics.sfr import sfr_groundwater_terms
             unused_flow, tangent, unused_gross, unused_rates = sfr_groundwater_terms(
                 packages=self.case.sfr_packages, head=head, active=self.case.active, fixed=self.case.fixed)

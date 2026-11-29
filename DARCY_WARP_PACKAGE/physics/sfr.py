@@ -821,7 +821,7 @@ class SFRNetwork:
 
     def assemble_result(self, *, head_shape, cells, status, depth, upstream, outflow, exchange,
                         rainfall, runoff, evaporation, diversion, edge_flows, storage, residual,
-                        courant, hydraulic_reaches=None, tangent=None):
+                        courant, hydraulic_reaches=None, tangent=None, outlet=None, storage_volume=None):
         """Assemble common reach and GWF budgets from routed endpoint arrays.
 
         :param head_shape: Groundwater grid shape.
@@ -841,6 +841,8 @@ class SFRNetwork:
         :param courant: Courant number used for each reach.
         :param hydraulic_reaches: Current reach cross sections when period inputs override the network.
         :param tangent: Optional local derivative of each reach's groundwater outflow.
+        :param outlet: Optional device-checked external outlet rate by reach.
+        :param storage_volume: Optional device-computed physical channel volume by reach.
         :return: Reach and cell-aggregated budgets.
         :raises SFRConvergenceError: If the hydraulic arrays contain nonfinite values.
         """
@@ -848,11 +850,13 @@ class SFRNetwork:
             raise SFRConvergenceError("Non-finite SFR solution")
         connected = cells >= 0
         rhs = np.bincount(cells[connected], weights=-exchange[connected], minlength=np.prod(head_shape)).reshape(head_shape)
-        transferred = np.bincount(self.connection_sources, weights=edge_flows, minlength=len(depth))
-        outlet = np.maximum(outflow - transferred, 0.0)
-        reaches = self.reaches if hydraulic_reaches is None else hydraulic_reaches
-        storage_volume = np.asarray([_wetted_surface_area(reach=reach, depth=height) * height
-                                    for reach, height in zip(reaches, depth, strict=True)])
+        if outlet is None:
+            transferred = np.bincount(self.connection_sources, weights=edge_flows, minlength=len(depth))
+            outlet = np.maximum(outflow - transferred, 0.0)
+        if storage_volume is None:
+            reaches = self.reaches if hydraulic_reaches is None else hydraulic_reaches
+            storage_volume = np.asarray([_wetted_surface_area(reach=reach, depth=height) * height
+                                        for reach, height in zip(reaches, depth, strict=True)])
         stage = np.where(status != 0, self.geometry[:, 2] + depth, 1.0e30)
         return NetworkResult(depth=depth, stage=stage, upstream=upstream,
             outflow=outflow, exchange=exchange, outlet=outlet, groundwater_rhs=rhs,
@@ -1152,6 +1156,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     continuity = np.zeros(count)
     exchange = np.zeros(count)
     storage = np.zeros(count)
+    branch_failures = 0
     depth_error = np.zeros(count)
     volume_error = np.zeros(count)
     expected_edges = np.zeros_like(result.connection_flows)
@@ -1225,7 +1230,22 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
             db, ab = _section_endpoint(flow=qb, reach=reach, unit_conversion=package.unit_conversion)
             dc, ac = _section_endpoint(flow=qu, reach=reach, unit_conversion=package.unit_conversion)
             dd, ad = _section_endpoint(flow=qd, reach=reach, unit_conversion=package.unit_conversion)
-            if result.courant[index] > 1.:
+            initial_discharge = qb if qb else 0.5 * (qu + qb)
+            initial_depth = 0.5 * (dc + _section_endpoint(flow=initial_discharge, reach=reach,
+                unit_conversion=package.unit_conversion)[0])
+            initial_exchange = groundwater_exchange(depth=initial_depth, reach=reach,
+                head=head.ravel()[cells[index]] if connected[index] else 0., connected=bool(connected[index]))
+            wave_flow = qu + lat + max(initial_exchange, -(qu + lat))
+            courant = 0.
+            if wave_flow > 0.:
+                perturbation = 0.999 * package.depth_tolerance
+                area = _section_endpoint(flow=wave_flow, reach=reach, unit_conversion=package.unit_conversion)[1]
+                shifted = _section_endpoint(flow=wave_flow + perturbation, reach=reach,
+                                            unit_conversion=package.unit_conversion)[1]
+                if shifted > area:
+                    courant = perturbation / (shifted - area) * package.timestep / reach.length
+            branch_failures += (courant > 1.) != (result.courant[index] > 1.)
+            if courant > 1.:
                 numerical_release = -(ac - aa) * reach.length / package.timestep
                 flow_difference = qd - qu
             else:
@@ -1251,7 +1271,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     scaled_rms = float(np.sqrt(np.mean(scaled_continuity ** 2)))
     volume_tolerance = absolute + relative * np.abs(result.storage_volume)
     check = (np.all(np.isfinite(result.depth) & (result.depth >= 0.) & (result.outflow >= 0.))
-        and np.all(np.isfinite(result.courant) & (result.courant >= 0.))
+        and np.all(np.isfinite(result.courant) & (result.courant >= 0.)) and branch_failures == 0
         and np.all(scaled_continuity <= 1.) and scaled_rms <= 1.
         and np.all(np.abs(exchange) <= tolerance)
         and np.all(np.abs(storage) <= tolerance) and np.all(np.abs(depth_error) <= package.depth_tolerance)
@@ -1266,4 +1286,5 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
         continuity_rms=continuity_rms, continuity_scaled_rms=scaled_rms, exchange_max=float(np.max(np.abs(exchange))),
         network_residual=float(network_error), storage_max=float(np.max(np.abs(storage))),
         storage_volume_max=float(np.max(np.abs(volume_error))), surface_max=float(np.max(surface_error)),
+        courant_branch_failures=int(branch_failures),
         depth_max=float(np.max(np.abs(depth_error))), exchange_balance_max=float(np.max(np.abs(ground - expected_ground))))

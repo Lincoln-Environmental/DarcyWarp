@@ -223,6 +223,115 @@ def test_sfr_failed_resident_step_retains_previous_network_state(*, solver_devic
         np.testing.assert_array_equal(model.sfr_state()[0].downstream, original.initial_state().downstream)
 
 
+def test_sfr_acceptance_modes(*, solver_device):
+    """Verify periodic and independent histories against the default device history.
+
+    :param solver_device: Warp CPU or CUDA fixture.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]), inflow=[1.],
+                         lateral=[0.], storage_weight=1., initial_stage=[10.], depth_tolerance=1.e-10)
+    initial = np.full((1, 1, 2), 9.)
+    expected = None
+    runs = [('device', None, [False, False]), ('independent', None, [True, True]), ('periodic', 2, [False, True])]
+    for mode, interval, scheduled in runs:
+        with build_history_model(solver_device=solver_device, package=package, initial=initial) as model:
+            heads, info = model.solve_transient_npf(head_prev=initial, dt=[30., 60.], ss=.001, sy=0.,
+                acceptance_mode=mode, acceptance_interval=interval)
+            assert info['converged']
+            assert [row['independent_audit_performed'] for row in info['periods']] == scheduled
+            assert all(row['physical_acceptance']['sfr_physical_acceptance'][0]['accepted'] for row in info['periods'])
+            if expected is None:
+                expected = heads
+            else:
+                np.testing.assert_array_equal(heads, expected)
+
+
+def test_periodic_sfr_verification_failure_rolls_back(*, solver_device, monkeypatch):
+    """Prevent a failed scheduled verification from advancing either physical state.
+
+    :param solver_device: Warp CPU or CUDA fixture.
+    :param monkeypatch: Pytest patch helper.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.solvers.npf662_history import DeviceHistoryReference
+
+    actual = DeviceHistoryReference.evaluate
+
+    def reject(reference, *, head, **tolerances):
+        """Force failure of the second-step independent verification."""
+        checks, fields = actual(reference, head=head, **tolerances)
+        checks['independent_accepted'] = False
+        return checks, fields
+
+    monkeypatch.setattr(DeviceHistoryReference, 'evaluate', reject)
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]), inflow=[1.],
+                         lateral=[0.], storage_weight=1., initial_stage=[10.], depth_tolerance=1.e-10)
+    initial = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device=solver_device, package=package, initial=initial) as model:
+        heads, info = model.solve_transient_npf(head_prev=initial, dt=[30., 60.], ss=.001, sy=0.,
+                                               acceptance_mode='periodic', acceptance_interval=2)
+        assert info['accepted_steps'] == 1
+        assert not info['converged']
+        assert info['periods'][1]['stop_reason'] == 'independent_acceptance_failed'
+        np.testing.assert_array_equal(info['accepted_head'], heads[0])
+        workspace = model._session._npf662_workspace_holder['workspace']
+        np.testing.assert_array_equal(workspace.head.numpy(), heads[0].ravel())
+        np.testing.assert_array_equal(info['sfr_states'][0].downstream,
+                                     info['periods'][0]['sfr_results'][0].outflow)
+
+
+@pytest.mark.parametrize('field', ['exchange', 'storage', 'courant', 'connection', 'groundwater'])
+def test_corrupted_device_stream_endpoint_is_rejected(*, solver_device, field, monkeypatch):
+    """Reject corrupted device outputs during production physical acceptance.
+
+    :param solver_device: Warp CPU or CUDA fixture.
+    :param field: Device output to corrupt immediately before its physical audit.
+    :param monkeypatch: Pytest patch helper.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
+
+    real_check = NPF662Workspace.check_sfr_endpoint
+
+    def corrupt(workspace, *, absolute, relative):
+        """Inject an error into one device buffer, then invoke the real check."""
+        router = workspace.sfr_routers[0]
+        if field == 'storage' or field == 'courant':
+            values = router.diagnostics.numpy().copy()
+            column = 0 if field == 'storage' else 2
+            values[0, column] = 0. if field == 'courant' else values[0, column] + .01
+            router.diagnostics.assign(values)
+        elif field == 'groundwater':
+            values = workspace.sfr_cells.numpy().copy()
+            values[1, 0] += .01
+            workspace.sfr_cells.assign(values)
+        else:
+            array = router.exchange if field == 'exchange' else router.connections.edge_rates
+            values = array.numpy().copy()
+            values[0] += .01
+            array.assign(values)
+        return real_check(workspace, absolute=absolute, relative=relative)
+
+    monkeypatch.setattr(NPF662Workspace, 'check_sfr_endpoint', corrupt)
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    network = SFRNetwork(reaches=[reach, replace(reach, bed_top=8.0)], connections=[(0, 1, 1.)])
+    package = SFRPackage(network=network, inflow=[1., 0.], lateral=[0., 0.], storage_weight=1.,
+                         initial_stage=[10., 8.5], depth_tolerance=1.e-10)
+    initial = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device=solver_device, package=package, initial=initial) as model:
+        _, info = model.solve(head_prev=initial, dt=30., transient=True, ss=.001, sy=0.)
+        assert not info['converged']
+        assert not info['independent_audit_performed']
+        assert info['stop_reason'] == 'sfr_physical_acceptance_failed'
+        assert model._sfr_states == {}
+
+
 def test_tabular_depth_dry_start_fallback():
     """Check native Manning continuity when the dry-start derivative vanishes.
 

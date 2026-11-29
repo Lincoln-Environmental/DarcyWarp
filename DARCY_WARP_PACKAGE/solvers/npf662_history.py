@@ -293,17 +293,26 @@ class DeviceHistoryReference:
         :param head: Numerical trial heads; physical previous heads stay frozen.
         :return: Seeded numerical heads and physical activation records.
         """
-        previous = self.workspace.storage_previous.numpy().reshape(self.case.active.shape).copy()
-        case = replace(self.case, source=self.sources.host_source(index=self.index), source_gross=self.sources.host_gross_source(index=self.index))
-        reference = NPF662TransientReference(case=case, previous=previous, dt=self.dt,
-            ss=self.ss, sy=self.sy)
-        return reference.seed_unanchored_boundary_components(head=head)
+        return self.independent().seed_unanchored_boundary_components(head=head)
 
-    def evaluate(self, *, head, **tolerances):
+    def independent(self):
+        """Materialize the CPU reference only for verification or recovery.
+
+        :return: Independent evaluator with this timestep's physical prior state.
+        """
         previous = self.workspace.storage_previous.numpy().reshape(self.case.active.shape).copy()
         case = replace(self.case, source=self.sources.host_source(self.index), source_gross=self.sources.host_gross_source(index=self.index))
         return NPF662TransientReference(case=case, previous=previous, dt=self.dt,
-            ss=self.ss, sy=self.sy).evaluate(head=head, **tolerances)
+            ss=self.ss, sy=self.sy)
+
+    def evaluate(self, *, head, **tolerances):
+        """Evaluate the independent residual at an explicitly requested endpoint.
+
+        :param head: Candidate groundwater heads.
+        :param tolerances: Existing groundwater acceptance thresholds.
+        :return: Independent acceptance metrics and physical fields.
+        """
+        return self.independent().evaluate(head=head, **tolerances)
 
 
 def prepare_next_step(*, workspace, sources, index, dt, area, activation_head=None):
@@ -405,6 +414,7 @@ def total_accepted_exchange_volumes(*, periods):
 
 def solve_transient_history(*, model, dt, head_prev, ss, sy,
                             source_factors=None, recharge_rates=None, wel_rates=None, sfr_forcing=None,
+                            acceptance_mode='device', acceptance_interval=None, acceptance_step=1,
                             **solver_options):
     """Solve a series of implicit NPF/STO steps using the supplied forcing.
 
@@ -422,10 +432,16 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         None or one entry value per step in ``build_from_K_fields`` entry form;
         a step value of None leaves that step without wells.
     :param sfr_forcing: Optional per-timestep package settings for the existing SFR networks.
+    :param acceptance_mode: Production device checks, or additional independent or periodic verification.
+    :param acceptance_interval: Positive step interval for periodic verification.
+    :param acceptance_step: One-based index of the first step for a continued history.
     :param solver_options: Options forwarded to the NPF solve.
     :return: Head history and per-step diagnostics.
     """
     started = perf_counter()
+    from .acceptance import verification_due
+
+    verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
     if model.formulation != 'mf6_6_6_2_npf' or model._session is None:
         raise ValueError('A built mf6_6_6_2_npf model is required')
     times, factors, rates, wells = _history_inputs(
@@ -471,7 +487,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         model.update_initial_head(initial_head=initial)
         first_start = perf_counter()
         first_head, first_info = model.solve(transient=True, npf_device_native=True, return_info=True,
-            dt=float(times[0]), head_prev=initial, ss=ss, sy=sy, **options)
+            dt=float(times[0]), head_prev=initial, ss=ss, sy=sy, acceptance_mode=acceptance_mode,
+            acceptance_interval=acceptance_interval, acceptance_step=acceptance_step, **options)
         wp.synchronize_device(device=model.device)
         periods.append(dict(first_info, index=0, dt=float(times[0]), source_factor=float(factors[0]),
             source_budgets=sources.component_budget(0),
@@ -536,7 +553,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 roundoff_acceptance=thresholds.get('roundoff_acceptance',False),
                 npf_preconditioner='kcycle', npf_kcycle_controls=multigrid,
                 npf_krylov_method=first_info['krylov_method'].lower(), device_native=True,
-                prepared_workspace=workspace, device_sequence=True)
+                prepared_workspace=workspace, device_sequence=True, acceptance_mode=acceptance_mode,
+                acceptance_interval=acceptance_interval, acceptance_step=acceptance_step + index)
             head_readbacks += int(head is not None)
             wp.copy(dest=history.flatten(), src=workspace.head, dest_offset=index*workspace.n, count=workspace.n)
             periods.append(dict(info, index=index, dt=reference.dt, source_factor=float(factors[index]),
@@ -559,6 +577,12 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         else:
             prefix = history.numpy()
         heads = prefix.reshape((count, *base.active.shape))
+        completed = sum(row['converged'] for row in periods)
+        accepted_head = heads[completed - 1] if completed else initial
+        if not periods[-1]['converged']:
+            # Keep the rejected candidate as a diagnostic history record.
+            # The resident physical state resumes from the accepted endpoint.
+            wp.copy(dest=workspace.head, src=workspace.storage_previous)
         if getattr(model, '_track_well_sources', False):
             from DARCY_WARP_PACKAGE.physics.wel import WellEntries, attach_accepted_source_state, own_source_inputs
             for index, period in enumerate(periods):
@@ -596,7 +620,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     wp.synchronize_device(device=model.device)
     return heads, dict(converged=len(periods) == len(factors) and all(row['converged'] for row in periods),
         execution='device_transient_history', periods=periods, requested_steps=len(factors),
-        returned_steps=len(periods), accepted_steps=sum(row['converged'] for row in periods), seconds=perf_counter()-started,
+        returned_steps=len(periods), accepted_steps=completed, accepted_head=accepted_head,
+        seconds=perf_counter()-started,
         formulation='mf6_6_6_2_npf', device=model.device, precision='float64',
         numerical_seconds=sum(row['seconds'] for row in periods),
         sfr_states=model.sfr_state(),

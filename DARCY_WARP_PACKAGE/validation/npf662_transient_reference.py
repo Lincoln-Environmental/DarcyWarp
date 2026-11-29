@@ -78,8 +78,14 @@ class NPF662TransientReference(NPF662Reference):
             raise ValueError(f'Ungrounded transient component {label} with {cells} cells has '
                              f'nonzero net source={net_source:.17g}')
 
-    def jacobian(self, *, head):
-        return super().jacobian(head=head)+sparse.diags(self.storage(head=head)[1].ravel())
+    def jacobian(self, *, head, include_sfr=True):
+        """Add the storage tangent to the steady Jacobian.
+
+        :param head: Current groundwater heads.
+        :param include_sfr: Include the standard local SFR approximation.
+        :return: Backward-Euler Jacobian.
+        """
+        return super().jacobian(head=head, include_sfr=include_sfr)+sparse.diags(self.storage(head=head)[1].ravel())
 
     def evaluate(self, *, head, roundoff_acceptance=False, **tolerances):
         checks, fields = super().evaluate(head=head, **tolerances)

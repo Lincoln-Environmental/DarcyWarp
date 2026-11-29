@@ -109,7 +109,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
     npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
-    npf_device_native=False,npf_roundoff_acceptance=False,progress_callback=None,**unsupported):
+    npf_device_native=False,npf_roundoff_acceptance=False,progress_callback=None,
+    acceptance_mode='device',acceptance_interval=None,acceptance_step=1,**unsupported):
+    from .acceptance import verification_due
+
+    verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
     started = perf_counter()
     if progress_callback is not None and not callable(progress_callback):
         raise ValueError("progress_callback must be callable")
@@ -237,7 +241,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             npf_preconditioner=npf_preconditioner,npf_kcycle_controls=npf_kcycle_controls,
             npf_krylov_method=npf_krylov_method,device_native=npf_device_native,
             roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info,
-            progress_callback=progress_callback)
+            progress_callback=progress_callback,acceptance_mode=acceptance_mode,
+            acceptance_interval=acceptance_interval,acceptance_step=acceptance_step)
         info['numerical_solution_seconds'] += preparation_seconds
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
@@ -273,6 +278,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     public_total_seconds=perf_counter()-started)
         info['active_set_seeds'] = active_set_seeds
         info['source_budgets'] = model.physical_source_budgets()
+        info['physical_acceptance'].setdefault('final_acceptance_thresholds', thresholds)
         accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
         return (head,info) if return_info else head
     if iteration_overrides:
@@ -288,6 +294,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         device=model.device,precision='float64',
         reference_contract='NPF662_CARTESIAN_V1_confined',reference_version='6.6.2',
         independent_acceptance=checks,converged=bool(checks['independent_accepted']),
+        independent_audit_performed=True, acceptance_mode=acceptance_mode,
+        acceptance_safeguard='legacy confined direct endpoint qualification',
         final_acceptance_thresholds=thresholds,
         effective_options=dict(xt3d=False,newton=False,icelltype=0,variablecv=False,perched=False,thickstrt=False,
             rewet=False,storage=False,packages=['CHD','WEL_SOURCE']+(['GHB'] if case.ghb_conductance is not None else [])),

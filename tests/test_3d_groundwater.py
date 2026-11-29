@@ -644,7 +644,7 @@ def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypat
         model._mf6_backtracking = (2, 1.05, .1, .1)
         head, info = model.solve(unconfined=True, npf_cell_type=1, top_elevation=2.,
             npf_kcycle_controls=hierarchy, npf_newton_controls=nonlinear, krylov_restart=8, max_outer=100)
-        assert info["converged"] and info["physical_acceptance"]["independent_accepted"]
+        assert info["converged"] and info["physical_acceptance"]["production_accepted"]
         assert info["ptc_recovery_attempts"] == info["ptc_recovery_updates"] == 1
         retry = next(attempt for row in info["outer_history"] for attempt in row["attempts"]
                      if attempt.get("preconditioner") == "ptc_retry")

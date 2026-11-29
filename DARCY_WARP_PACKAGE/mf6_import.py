@@ -1313,7 +1313,8 @@ def _prepare_run_outputs(output, *, overwrite, reference_head_file=None):
 
 def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   precision="mixed_fast", solver_options=None, reference_head_file=None,
-                  overwrite=False, ignore_inactive_boundaries=False, verbose=True):
+                  overwrite=False, ignore_inactive_boundaries=False, verbose=True,
+                  acceptance_mode='device', acceptance_interval=None):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam.
@@ -1323,6 +1324,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         'float64' (FP64 K-cycle and physical state). Explicit solver options
         override the corresponding profile controls.
     :param solver_options: Optional native NPF solver controls, not MF6 IMS controls.
+    :param acceptance_mode: Device, independent or periodic physical acceptance.
+    :param acceptance_interval: Positive timestep interval for periodic verification.
     :param reference_head_file: Optional existing MF6 binary head file for
         comparison at common (kstp, kper) records.
     :param overwrite: Replace the previous run's head, partial head, report and
@@ -1346,8 +1349,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     if not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
     options = dict(solver_options or {})
+    from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
+
+    verification_due(mode=acceptance_mode, interval=acceptance_interval, step=1)
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
-                "ss", "sy", "return_info", "top_elevation", "progress_callback"}
+                "ss", "sy", "return_info", "top_elevation", "progress_callback",
+                "acceptance_mode", "acceptance_interval", "acceptance_step"}
     if reserved.intersection(options):
         raise ValueError("Physical solver controls belong to the imported MF6 model")
     progress("Reading MF6 workspace", path=source)
@@ -1493,7 +1500,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     if kstp == 0:
                         state_update_seconds += boundary_update_seconds
                     controls = dict(options, unconfined=bool(model.cell_type.any()),
-                                    npf_cell_type=model.cell_type, return_info=True)
+                                    npf_cell_type=model.cell_type, return_info=True,
+                                    acceptance_mode=acceptance_mode, acceptance_interval=acceptance_interval,
+                                    acceptance_step=len(steps) + 1)
                     if transient:
                         controls.update(transient=True, dt=float(dt),
                                         head_prev=previous, ss=model.ss, sy=model.sy)
@@ -1526,7 +1535,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                             numerical_setup_seconds=setup_seconds + info["numerical_setup_seconds"],
                             numerical_solution_seconds=setup_seconds + info["numerical_solution_seconds"],
                             solution_retrieval_seconds=info["solution_retrieval_seconds"],
+                            production_acceptance_seconds=info["production_acceptance_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
+                    timing.update(acceptance_mode=info.get('acceptance_mode'),
+                                  acceptance_safeguard=info.get('acceptance_safeguard'),
+                                  independent_audit_performed=info.get('independent_audit_performed'))
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,

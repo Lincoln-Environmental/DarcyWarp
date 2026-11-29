@@ -75,6 +75,28 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
 
 
 @wp.func
+def _wave_courant(flow: wp.float64, reach: ReachHydraulics, length: wp.float64,
+                  timestep: wp.float64, tolerance: wp.float64, iterations: int) -> wp.float64:
+    """Calculate the native wave-speed estimate at the initial available discharge.
+
+    :param flow: Reach supply after the initial groundwater exchange estimate.
+    :param reach: Current hydraulic geometry.
+    :param length: Reach length.
+    :param timestep: Physical routing interval.
+    :param tolerance: Depth tolerance defining the discharge perturbation.
+    :param iterations: Depth inversion iteration cap.
+    :return: Courant number selecting the native temporal discretization.
+    """
+    if flow > wp.float64(0.0):
+        dq = wp.float64(0.999) * tolerance
+        area = section_terms(_depth(flow, reach, tolerance, iterations), reach)[0]
+        perturbed = section_terms(_depth(flow + dq, reach, tolerance, iterations), reach)[0]
+        if perturbed > area:
+            return dq / (perturbed - area) * timestep / length
+    return wp.float64(0.0)
+
+
+@wp.func
 def _exchange(depth: wp.float64, head: wp.float64, reach: ReachHydraulics) -> wp.float64:
     """Calculate outward groundwater exchange through the wetted bed.
 
@@ -272,6 +294,23 @@ class SurfaceSolution:
     budget: wp.vec3d
 
 
+@wp.struct
+class ReachAudit:
+    """Resident outputs and scratch used to check the routed endpoint."""
+
+    depth: wp.array(dtype=wp.float64)
+    upstream: wp.array(dtype=wp.float64)
+    outflow: wp.array(dtype=wp.float64)
+    exchange: wp.array(dtype=wp.float64)
+    diagnostics: wp.array(dtype=wp.vec3d)
+    remaining: wp.array(dtype=wp.float64)
+    diversions: wp.array(dtype=wp.float64)
+    outgoing: wp.array(dtype=wp.float64)
+    outlet: wp.array(dtype=wp.float64)
+    volume: wp.array(dtype=wp.float64)
+    metrics: wp.array(dtype=wp.float64)
+
+
 @wp.func
 def _surface_wetting(depth: wp.float64) -> wp.float64:
     """Apply the native SFR cubic wetted-width scaling.
@@ -316,6 +355,32 @@ def diversion_flow(supply: wp.float64, target: wp.float64, priority: int) -> wp.
 
 
 @wp.func
+def _reach_hydraulics(i: int, geometry: wp.array2d(dtype=wp.float64), connected: bool,
+                      unit_conversion: wp.float64, sections: PackedSections) -> ReachHydraulics:
+    """Read one reach's section and Manning coefficients.
+
+    :param i: Reach index.
+    :param geometry: Reach geometry table.
+    :param connected: Whether the reach exchanges water with a groundwater cell.
+    :param unit_conversion: Manning unit conversion.
+    :param sections: Packed cross sections.
+    :return: Hydraulic coefficients for the reach.
+    """
+    reach = ReachHydraulics()
+    reach.width = geometry[i, 1]
+    reach.top = geometry[i, 2]
+    reach.thickness = geometry[i, 3]
+    reach.manning = unit_conversion * wp.sqrt(geometry[i, 5]) / geometry[i, 6]
+    reach.bed_factor = wp.float64(0.0)
+    reach.points = sections.points
+    reach.first = sections.offsets[i]
+    reach.last = sections.offsets[i + 1]
+    if connected:
+        reach.bed_factor = geometry[i, 4] * geometry[i, 0] / reach.thickness
+    return reach
+
+
+@wp.func
 def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64),
                     connected: bool, upstream: wp.float64, lateral: wp.float64,
                     unit_conversion: wp.float64, tolerance: wp.float64,
@@ -338,17 +403,7 @@ def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.floa
     """
     zero = wp.float64(0.0)
     length = geometry[i, 0]
-    reach = ReachHydraulics()
-    reach.width = geometry[i, 1]
-    reach.top = geometry[i, 2]
-    reach.thickness = geometry[i, 3]
-    reach.manning = unit_conversion * wp.sqrt(geometry[i, 5]) / geometry[i, 6]
-    reach.bed_factor = zero
-    reach.points = sections.points
-    reach.first = sections.offsets[i]
-    reach.last = sections.offsets[i + 1]
-    if connected:
-        reach.bed_factor = geometry[i, 4] * length / reach.thickness
+    reach = _reach_hydraulics(i, geometry, connected, unit_conversion, sections)
     if modes.status[i] < 0:
         depth = wp.max(modes.stage[i] - reach.top, zero)
         supply = upstream + lateral
@@ -619,6 +674,177 @@ def compare_reach_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtyp
 
 
 @wp.kernel(enable_backward=False)
+def _audit_connections(connections: ReachConnections, modes: ReachModes, audit: ReachAudit,
+                       absolute: wp.float64, relative: wp.float64):
+    """Reconstruct available diversion flows and sum actual outgoing links.
+
+    :param connections: Sparse stream topology and routed connection rates.
+    :param modes: Current reach status.
+    :param audit: Routed discharge and independent connection scratch.
+    :param absolute: Absolute volumetric tolerance.
+    :param relative: Relative volumetric tolerance.
+    :return: None.
+    """
+    i = wp.tid()
+    zero = wp.float64(0.0)
+    remaining = audit.outflow[i]
+    for j in range(connections.diversion_offsets[i], connections.diversion_offsets[i + 1]):
+        rate = zero
+        if modes.status[i] != 0 and modes.status[connections.diversion_targets[j]] != 0:
+            rate = diversion_flow(remaining, connections.diversion_values[j], connections.diversion_priorities[j])
+        actual = connections.diversion_rates[j]
+        if (not wp.isfinite(actual) or actual < zero
+                or wp.abs(actual - rate) > absolute + relative * wp.max(wp.abs(actual), wp.abs(rate))):
+            wp.atomic_max(audit.metrics, 0, wp.float64(1.0))
+        audit.diversions[j] = rate
+        remaining -= rate
+    audit.remaining[i] = remaining
+    for j in range(connections.offsets[i], connections.offsets[i + 1]):
+        wp.atomic_add(audit.outgoing, connections.parents[j], connections.edge_rates[j])
+
+
+@wp.kernel(enable_backward=False)
+def _audit_reaches(geometry: wp.array2d(dtype=wp.float64), links: ReachConnections,
+                   head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.int32),
+                   inflow: wp.array(dtype=wp.float64), surface: SurfaceWater,
+                   conversion: wp.float64, depth_tolerance: wp.float64, iterations: int,
+                   channel: ChannelData, sections: PackedSections, modes: ReachModes, audit: ReachAudit,
+                   absolute: wp.float64, relative: wp.float64):
+    """Check the actual routed endpoint without solving the network again.
+
+    :param geometry: Reach geometry table.
+    :param links: Incoming CSR and actual edge flows.
+    :param head: Groundwater head at each mapped reach.
+    :param mapping: Owning free groundwater cell per reach.
+    :param inflow: External inflow by reach.
+    :param surface: Surface forcing and realized budgets.
+    :param conversion: Manning unit conversion.
+    :param depth_tolerance: Native reach depth tolerance.
+    :param iterations: Native depth inversion iteration cap.
+    :param channel: Previous physical discharge and current timestep.
+    :param sections: Packed cross sections.
+    :param modes: Current reach status.
+    :param audit: Routed hydraulics and reduced acceptance metrics.
+    :param absolute: Absolute volumetric tolerance.
+    :param relative: Relative volumetric tolerance.
+    :return: None.
+    """
+    i = wp.tid()
+    zero = wp.float64(0.0)
+    half = wp.float64(0.5)
+    one = wp.float64(1.0)
+    qu, qd, depth, gain = audit.upstream[i], audit.outflow[i], audit.depth[i], audit.exchange[i]
+    surface_rates = surface.budget[i]
+    lat = surface_rates[0] + surface_rates[1] - surface_rates[2]
+    release, measured_residual, courant = audit.diagnostics[i][0], audit.diagnostics[i][1], audit.diagnostics[i][2]
+    failed = (not wp.isfinite(qu) or not wp.isfinite(qd) or not wp.isfinite(depth) or not wp.isfinite(gain)
+              or not wp.isfinite(lat) or not wp.isfinite(release) or not wp.isfinite(courant)
+              or not wp.isfinite(measured_residual) or qu < zero or qd < zero or depth < zero or courant < zero)
+    active = modes.status[i] != 0
+    incoming = inflow[i] if active else zero
+    for j in range(links.offsets[i], links.offsets[i + 1]):
+        rate = links.edge_rates[j]
+        expected = zero
+        if active:
+            diversion = links.diversion_indices[j]
+            if diversion >= 0:
+                expected = audit.diversions[diversion]
+            else:
+                expected = audit.remaining[links.parents[j]] * links.fractions[j]
+        incoming += rate
+        if (not wp.isfinite(rate) or rate < zero
+                or wp.abs(rate - expected) > absolute + relative * wp.max(wp.abs(rate), wp.abs(expected))):
+            failed = True
+    tolerance = absolute + relative * (qu + qd + wp.abs(lat) + wp.abs(gain) + wp.abs(release))
+    remainder = qd - audit.outgoing[i]
+    audit.outlet[i] = wp.max(remainder, zero)
+    audit.volume[i] = zero
+    continuity = qd - qu - lat - gain
+    storage_error = wp.abs(release)
+    exchange_error = wp.abs(gain)
+    depth_error = wp.abs(depth)
+    surface_error = wp.max(wp.abs(surface_rates[0]), wp.max(wp.abs(surface_rates[1]), wp.abs(surface_rates[2])))
+    if active and not failed:
+        reach = _reach_hydraulics(i, geometry, mapping[i] >= 0, conversion, sections)
+        length = geometry[i, 0]
+        audit.volume[i] = length * section_terms(depth, reach)[2] * _surface_wetting(depth) * depth
+        runoff = wp.max(surface.forcing[i][1], -(qu + surface.forcing[i][0]))
+        supply = wp.max(qu + surface.forcing[i][0] + runoff, zero)
+        fixed = modes.status[i] < 0
+        expected_depth = depth
+        if fixed:
+            expected_depth = wp.max(modes.stage[i] - reach.top, zero)
+        evaporation = zero
+        if surface.forcing[i][2] > zero:
+            evaporation = wp.min(supply, surface.forcing[i][2] * length *
+                                 section_terms(expected_depth, reach)[2] * _surface_wetting(expected_depth))
+        uncapped = _exchange(expected_depth, head[i], reach)
+        if fixed and uncapped < -(supply - evaporation):
+            evaporation = zero
+            uncapped = -supply
+            expected_depth = zero
+        exchange_error = wp.abs(gain - wp.max(uncapped, -(qu + lat)))
+        surface_error = wp.max(wp.abs(surface_rates[0] - surface.forcing[i][0]),
+            wp.max(wp.abs(surface_rates[1] - runoff), wp.abs(surface_rates[2] - evaporation)))
+        depth_error = zero
+        if fixed:
+            depth_error = wp.abs(depth - expected_depth)
+        elif channel.dt[0] == zero:
+            target = qu + half * (lat + gain)
+            if gain > -(qu + lat) or (qu + lat == zero and gain > zero):
+                if reach.last - reach.first < 2 and reach.bed_factor == zero:
+                    depth_error = wp.abs(depth - _depth(target, reach, depth_tolerance, iterations))
+                elif target > zero:
+                    qmin = _discharge(wp.max(depth - depth_tolerance, zero), reach)
+                    qmax = _discharge(depth + depth_tolerance, reach)
+                    if target < qmin or target > qmax:
+                        depth_error = wp.abs(depth - _depth(target, reach, depth_tolerance, iterations))
+        else:
+            qa, qb = channel.upstream[i], channel.downstream[i]
+            dc = _depth(qu, reach, depth_tolerance, iterations)
+            dd = _depth(qd, reach, depth_tolerance, iterations)
+            aa = section_terms(_depth(qa, reach, depth_tolerance, iterations), reach)[0]
+            ac = section_terms(dc, reach)[0]
+            initial_discharge = qb
+            if initial_discharge == zero:
+                initial_discharge = half * (qu + qb)
+            initial_depth = half * (dc + _depth(initial_discharge, reach, depth_tolerance, iterations))
+            wave_flow = qu + lat + wp.max(_exchange(initial_depth, head[i], reach), -(qu + lat))
+            initial_courant = _wave_courant(wave_flow, reach, length, channel.dt[0], depth_tolerance, iterations)
+            if (initial_courant > one) != (courant > one):
+                failed = True
+            numerical_release = -(ac - aa) * length / channel.dt[0]
+            flow_difference = qd - qu
+            if courant <= one:
+                ab = section_terms(_depth(qb, reach, depth_tolerance, iterations), reach)[0]
+                ad = section_terms(dd, reach)[0]
+                numerical_release = -half * (ad - ab + ac - aa) * length / channel.dt[0]
+                flow_difference = channel.weight * (qd - qu) + (one - channel.weight) * (qb - qa)
+            depth_error = wp.abs(depth - half * (dc + dd))
+            storage_error = wp.abs(release - numerical_release)
+            continuity = flow_difference - lat - gain - numerical_release
+    elif not active:
+        if qd != zero or qu != zero or gain != zero or release != zero or depth != zero:
+            failed = True
+    if (failed or not wp.isfinite(audit.volume[i]) or not wp.isfinite(remainder) or wp.abs(qu - incoming) > tolerance
+            or remainder < -tolerance or wp.abs(continuity) > tolerance or storage_error > tolerance
+            or exchange_error > tolerance or surface_error > tolerance or depth_error > depth_tolerance
+            or wp.abs(measured_residual) > tolerance):
+        wp.atomic_max(audit.metrics, 0, one)
+    magnitude = wp.abs(continuity)
+    wp.atomic_max(audit.metrics, 1, magnitude)
+    wp.atomic_add(audit.metrics, 2, magnitude * magnitude)
+    wp.atomic_add(audit.metrics, 3, continuity + (qu - incoming) - (remainder - audit.outlet[i]))
+    wp.atomic_add(audit.metrics, 4, tolerance)
+    wp.atomic_max(audit.metrics, 5, exchange_error)
+    wp.atomic_max(audit.metrics, 6, storage_error)
+    wp.atomic_max(audit.metrics, 7, surface_error)
+    wp.atomic_max(audit.metrics, 8, depth_error)
+    scale = magnitude / tolerance
+    wp.atomic_add(audit.metrics, 9, scale * scale)
+
+
+@wp.kernel(enable_backward=False)
 def _scatter_exchange(
     mapping: wp.array(dtype=wp.int32), geometry: wp.array2d(dtype=wp.float64),
     heads: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
@@ -723,6 +949,7 @@ class SFRRouter:
         self.exchange = wp.empty_like(self.depth)
         self.errors = wp.empty(shape=self.count, dtype=wp.int32, device=self.device)
         self.diagnostics = wp.empty(shape=self.count, dtype=wp.vec3d, device=self.device)
+        self.audit = None
         self.channel = ChannelData()
         self.channel.upstream = wp.zeros_like(self.depth)
         self.channel.downstream = wp.zeros_like(self.depth)
@@ -827,6 +1054,45 @@ class SFRRouter:
             inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.surface,
                     self.exchange, self.errors, *self.inputs[-6:], cells, failed])
 
+    def enqueue_endpoint_check(self, *, absolute, relative):
+        """Check resident reaches and connections using fixed-shape scratch.
+
+        :param absolute: Absolute volumetric flow tolerance.
+        :param relative: Relative volumetric flow tolerance.
+        :return: None. Reduced metrics stay on the routing device.
+        """
+        if self.audit is None:
+            audit = ReachAudit()
+            audit.depth, audit.upstream, audit.outflow = self.depth, self.upstream, self.outflow
+            audit.exchange, audit.diagnostics = self.exchange, self.diagnostics
+            audit.remaining = wp.empty_like(self.outflow)
+            audit.outgoing = wp.empty_like(self.outflow)
+            audit.outlet = wp.empty_like(self.outflow)
+            audit.volume = wp.empty_like(self.outflow)
+            audit.diversions = wp.empty_like(self.connections.diversion_rates)
+            audit.metrics = wp.zeros(10, dtype=wp.float64, device=self.device)
+            self.audit = audit
+        self.audit.outgoing.zero_()
+        self.audit.metrics.zero_()
+        wp.launch(kernel=_audit_connections, dim=self.count, device=self.device,
+                  inputs=[self.connections, self.modes, self.audit, absolute, relative])
+        wp.launch(kernel=_audit_reaches, dim=self.count, device=self.device,
+                  inputs=[*self.inputs[:3], self.mapping, *self.inputs[4:], self.audit, absolute, relative])
+
+    def endpoint_check(self):
+        """Read only the scalar physical audit reductions.
+
+        :return: Acceptance and per-package FP64 residual diagnostics.
+        """
+        metrics = self.audit.metrics.numpy()
+        rms = float(np.sqrt(metrics[2] / self.count))
+        scaled_rms = float(np.sqrt(metrics[9] / self.count))
+        return dict(accepted=bool(np.isfinite(metrics).all() and metrics[0] == 0.
+                                  and abs(metrics[3]) <= metrics[4] and scaled_rms <= 1.),
+                    continuity_max=float(metrics[1]), continuity_rms=rms, continuity_scaled_rms=scaled_rms,
+                    network_residual=float(metrics[3]), exchange_max=float(metrics[5]), storage_max=float(metrics[6]),
+                    surface_max=float(metrics[7]), depth_max=float(metrics[8]))
+
 
 @wp.kernel
 def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp.float64)):
@@ -841,6 +1107,47 @@ def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp
         wp.atomic_add(totals, 0, -rate)
     elif rate > wp.float64(0.0):
         wp.atomic_add(totals, 1, rate)
+
+
+@wp.kernel(enable_backward=False)
+def sum_audited_cell_exchange(mapping: wp.array(dtype=wp.int32), exchange: wp.array(dtype=wp.float64),
+                              expected: wp.array(dtype=wp.vec3d)):
+    """Accumulate independently checked stream rates by their receiving cell.
+
+    :param mapping: Reach-to-cell mapping.
+    :param exchange: Routed groundwater-outward exchange per reach.
+    :param expected: Signed exchange, losing magnitude and gaining magnitude per cell.
+    :return: None.
+    """
+    i = wp.tid()
+    cell = mapping[i]
+    if cell >= 0:
+        rate = exchange[i]
+        wp.atomic_add(expected, cell, wp.vec3d(rate, wp.max(-rate, wp.float64(0.0)), wp.max(rate, wp.float64(0.0))))
+
+
+@wp.kernel(enable_backward=False)
+def check_assembled_cell_exchange(expected: wp.array(dtype=wp.vec3d), assembled: wp.array(dtype=wp.vec4d),
+                                  absolute: wp.float64, relative: wp.float64, metrics: wp.array(dtype=wp.float64)):
+    """Compare stream exchange against the actual accepted groundwater contributions.
+
+    :param expected: Reach-reduced expected rates by cell.
+    :param assembled: Exchange and tangent arrays used in the accepted groundwater residual.
+    :param absolute: Absolute flow tolerance.
+    :param relative: Relative flow tolerance.
+    :param metrics: Reduced failure flag and maximum exchange mismatch.
+    :return: None.
+    """
+    i = wp.tid()
+    reference = expected[i]
+    actual = assembled[i]
+    scale = wp.abs(reference[1]) + wp.abs(reference[2])
+    error = wp.max(wp.abs(reference[0] - actual[0]),
+        wp.max(wp.abs(reference[1] - actual[2]), wp.abs(reference[2] - actual[3])))
+    if (not wp.isfinite(actual[0]) or not wp.isfinite(actual[2]) or not wp.isfinite(actual[3])
+            or not wp.isfinite(error) or error > absolute + relative * scale):
+        wp.atomic_max(metrics, 0, wp.float64(1.0))
+    wp.atomic_max(metrics, 1, error)
 
 
 def route_network(*, geometry, levels, predecessors, heads, connected, inflow,
@@ -973,13 +1280,7 @@ def solve_reach_transient(
     total = current_in + lateral
     gain = wp.max(_exchange(depth, head, reach), -total)
 
-    final_discharge = total + gain
-    courant = wp.float64(0.0)
-    if final_discharge > zero:
-        area = section_terms(_depth(final_discharge, reach, tolerance, max_iterations), reach)[0]
-        perturbed_area = section_terms(_depth(final_discharge + dq, reach, tolerance, max_iterations), reach)[0]
-        if perturbed_area > area:
-            courant = dq / (perturbed_area - area) * timestep / length
+    courant = _wave_courant(total + gain, reach, length, timestep, tolerance, max_iterations)
 
     downstream_area_required = courant <= wp.float64(1.0)
     ab = zero

@@ -377,7 +377,7 @@ def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, 
     make_simulation(archive)
     report = run_mf6_model(archive, tmp_path / "dw", device=solver_device, verbose=False)
     assert scales[0] and not scales[-1]
-    assert report["steps"][0]["physical_acceptance"]["independent_accepted"]
+    assert report["steps"][0]["physical_acceptance"]["production_accepted"]
 
 
 def test_importer_solves_balanced_floating_component(tmp_path, solver_device):
@@ -743,9 +743,9 @@ def test_import_progress_and_effective_controls(tmp_path, solver_device, capsys)
         assert step["numerical_solution_seconds"] == pytest.approx(
             step["numerical_setup_seconds"] + step["solve_seconds"] +
             step["solution_retrieval_seconds"])
-        assert step["independent_acceptance_seconds"] >= 0.
-        if solver_device == "cpu" or not step["transient"]:
-            assert step["independent_acceptance_seconds"] > 0.
+        assert step["production_acceptance_seconds"] > 0.
+        assert not step["independent_audit_performed"]
+        assert step["independent_acceptance_seconds"] == 0.
     assert report["model_construction_seconds"] >= report["import_seconds"]
     assert report["head_output_seconds"] > 0.
     quiet = run_mf6_model(workspace, tmp_path / "quiet", device=solver_device,
@@ -836,7 +836,7 @@ def test_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solver
     assert controls["mf6_newton_under_relaxation"] is False
     step = report["steps"][0]
     acceptance = step["physical_acceptance"]
-    assert acceptance["independent_accepted"]
+    assert acceptance["production_accepted"]
     for thresholds in (step["effective_solver_settings"]["convergence"],
                        acceptance["final_acceptance_thresholds"]):
         assert thresholds["anchored_cell_head_error_m"] == 10e-6
@@ -939,7 +939,7 @@ def test_disconnected_recharge_starts_at_imported_head(tmp_path, solver_device, 
     report = run_mf6_model(model_directory=directory, output_directory=tmp_path / "darcywarp",
                            device=solver_device, verbose=False)
     np.testing.assert_array_equal(first_heads[0], [-1., 0.])
-    assert report["steps"][0]["physical_acceptance"]["independent_accepted"]
+    assert report["steps"][0]["physical_acceptance"]["production_accepted"]
     with flopy.utils.HeadFile(filename=report["head_file"], precision="double") as reader:
         # The recharged cell passes its source to the fixed head through its wet face.
         # At unit K and unit spacing the face law gives h² = 1.
