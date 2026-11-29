@@ -106,6 +106,9 @@ diagonals. An explicit `NPF662KCycleControls` can select
 `pass_through_line_factors=True` with `cached_line_factors=True`.
 On sparse CUDA grids, the physical face and tiled boundary kernels use
 an active-cell worklist while preserving the original grid indexing.
+When wet faces change, the CUDA solver labels the connected components and
+computes their restraint weights on the device. The acceptance diagnostics
+report the connectivity rebuilds and device-to-host transfers.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 

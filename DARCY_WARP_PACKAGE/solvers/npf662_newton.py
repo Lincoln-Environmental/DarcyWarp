@@ -221,6 +221,7 @@ class NPF662Workspace:
         self.active_component_anchor = wp.zeros(self.n, dtype=wp.float64, device=self.device)
         self.component_face_mask = wp.zeros(shape=(self.n, 3), dtype=wp.int32, device=self.device)
         self.component_connectivity_changed = wp.zeros(1, dtype=wp.int32, device=self.device)
+        self.device_components = None
         self._component_layout_static = None
         self.connectivity_scalar_readbacks = 0
         self.connectivity_full_grid_readbacks = 0
@@ -240,17 +241,24 @@ class NPF662Workspace:
         """Refresh restraint components when the set of wet faces changes."""
         if self._component_layout_static:
             return
+        if wp.get_device(ident=self.device).is_cuda:
+            if self.device_components is None:
+                from .npf662_connectivity import DeviceHydraulicComponents
+
+                self.device_components = DeviceHydraulicComponents(count=self.n, device=self.device)
+            self.connectivity_scalar_readbacks += 1
+            rebuilt = self.device_components.refresh(conductance=conductance, right=self.right,
+                mask=self.component_face_mask, free=self.free, fixed=self.fixed,
+                labels=self.component_labels, weights=self.component_weight)
+            self.connectivity_label_rebuilds += int(rebuilt)
+            return
         self.component_connectivity_changed.zero_()
         wp.launch(kernel=kernels.detect_connectivity_change, dim=(self.n, 3),
             inputs=[conductance, self.right, self.component_face_mask,
                     self.component_connectivity_changed], device=self.device)
-        if wp.get_device(ident=self.device).is_cuda:
-            self.connectivity_scalar_readbacks += 1
         if self.component_connectivity_changed.numpy()[0] == 0:
             return
         current = np.asarray(conductance.numpy(), dtype=np.float64).reshape((self.n, 3))
-        if wp.get_device(ident=self.device).is_cuda:
-            self.connectivity_full_grid_readbacks += 1
         left = np.broadcast_to(
             np.arange(self.n, dtype=np.int64)[:, None], (self.n, 3)).ravel()
         unused_anchor, labels, weights = npf_ghb_component_anchor(
@@ -1151,6 +1159,7 @@ class NPF662Workspace:
         self._native_state = self._faces_snapshot = self._types_snapshot = None
         self.principal = self.previous_storage_tangent = None
         self._accepted_static_fields = None
+        self.device_components = None
         self.source_gross = None
         self.well_offsets = self.well_entries = self.well_cells = self.well_totals = None
         self.reducing_wel_entry_rate = None

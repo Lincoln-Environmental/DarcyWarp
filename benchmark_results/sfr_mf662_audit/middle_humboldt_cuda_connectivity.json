@@ -1,0 +1,152 @@
+{
+  "model": "hrb_tr6",
+  "checkpoint": "benchmark_artifacts/middle_humboldt_cudss_checkpoints/period_097",
+  "periods": [
+    98,
+    110
+  ],
+  "device": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "precision": "mixed_fast",
+  "acceptance_mode": "device",
+  "sfr_routing_backend": "device",
+  "production_cuda_graphs": true,
+  "scope": "matched bounded replay; solver times with device event instrumentation",
+  "vcycle_host_connectivity": {
+    "accepted_steps": 13,
+    "total_solve_seconds": 4.4864551780046895,
+    "accepted_step_wall_after_first_seconds": 6.648084240034223,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.01980499580491245,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.4366378797384546E-9,
+    "maximum_network_residual_ft3_per_day": 1.5343179016191755E-7,
+    "profile": {
+      "route_evaluations": 139,
+      "device_seconds": 3.1437987804412844,
+      "topology": [
+        {
+          "reaches": 1583,
+          "group_count": 382,
+          "single_lane_reaches": 540,
+          "longest_single_lane_group": 100
+        }
+      ],
+      "connectivity": {
+        "rebuilds": 13,
+        "full_grid_readbacks": 13,
+        "host_call_wall_seconds": 0.6021747748018242
+      }
+    }
+  },
+  "vcycle_cuda_connectivity": {
+    "accepted_steps": 13,
+    "total_solve_seconds": 3.8107702230336145,
+    "accepted_step_wall_after_first_seconds": 5.913217230990995,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.01980499580502719,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.4366386461923164E-9,
+    "maximum_network_residual_ft3_per_day": 1.4886180665918403E-7,
+    "profile": {
+      "route_evaluations": 139,
+      "device_seconds": 3.055006702423096,
+      "topology": [
+        {
+          "reaches": 1583,
+          "group_count": 382,
+          "single_lane_reaches": 540,
+          "longest_single_lane_group": 100
+        }
+      ],
+      "connectivity": {
+        "rebuilds": 13,
+        "full_grid_readbacks": 0,
+        "host_call_wall_seconds": 0.0076734108733944595
+      }
+    }
+  },
+  "kcycle_cuda_connectivity": {
+    "accepted_steps": 13,
+    "total_solve_seconds": 4.68229322694242,
+    "accepted_step_wall_after_first_seconds": 6.706696250999812,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.019804998723644985,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 546,
+    "outer_iterations": 112,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.3449850652012613E-9,
+    "maximum_network_residual_ft3_per_day": 2.802220349928941E-7,
+    "profile": {
+      "route_evaluations": 140,
+      "device_seconds": 3.0803886108398437,
+      "topology": [
+        {
+          "reaches": 1583,
+          "group_count": 382,
+          "single_lane_reaches": 540,
+          "longest_single_lane_group": 100
+        }
+      ],
+      "connectivity": {
+        "rebuilds": 13,
+        "full_grid_readbacks": 0,
+        "host_call_wall_seconds": 0.008694620802998543
+      }
+    }
+  },
+  "fused_routing_experiment": {
+    "accepted_steps": 13,
+    "total_solve_seconds": 3.617309974913951,
+    "accepted_step_wall_after_first_seconds": 5.713138004997745,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.019804995805355725,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.436953970023248E-9,
+    "maximum_network_residual_ft3_per_day": 1.4886180665918403E-7,
+    "profile": {
+      "route_evaluations": 139,
+      "device_seconds": 2.8489475803375246,
+      "topology": [
+        {
+          "reaches": 1583,
+          "group_count": 382,
+          "single_lane_reaches": 540,
+          "longest_single_lane_group": 100
+        }
+      ],
+      "connectivity": {
+        "rebuilds": 13,
+        "full_grid_readbacks": 0,
+        "host_call_wall_seconds": 0.007147856114897877
+      }
+    }
+  },
+  "fused_routing_retained": false,
+  "focused_regressions": {
+    "cuda": {
+      "passed": 183
+    },
+    "cpu": {
+      "passed": 170,
+      "skipped": 13
+    }
+  }
+}

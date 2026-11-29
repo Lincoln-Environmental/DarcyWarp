@@ -661,6 +661,53 @@ def test_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_dev
     assert info['device_final_metrics']['chd_inflow'] == pytest.approx(1. - expected_head, abs=1.e-10)
 
 
+def test_device_hydraulic_components_follow_wet_graph(*, solver_device):
+    """Match the CPU partition and its CHD weights after a wet face closes."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
+    from DARCY_WARP_PACKAGE.solvers.npf662_connectivity import DeviceHydraulicComponents
+
+    active = np.array([1, 1, 0, 1, 1, 1, 1], dtype=np.int32)
+    fixed = np.array([0, 0, 0, 1, 0, 0, 0], dtype=np.int32)
+    right = np.full((active.size, 3), -1, dtype=np.int32)
+    right[0, 0], right[1, 2], right[4, 0], right[5, 0] = 1, 3, 5, 6
+    faces = (right >= 0).astype(np.float64)
+    left = np.broadcast_to(np.arange(active.size)[:, None], right.shape).ravel()
+    device = DeviceHydraulicComponents(count=active.size, device=solver_device)
+    conductance = wp.array(faces, dtype=wp.float64, device=solver_device)
+    neighbors = wp.array(right, dtype=wp.int32, device=solver_device)
+    free = wp.array(active & ~fixed, dtype=wp.int32, device=solver_device)
+    prescribed = wp.array(fixed, dtype=wp.int32, device=solver_device)
+    mask = wp.full(shape=right.shape, value=-1, dtype=wp.int32, device=solver_device)
+    labels = wp.empty(shape=active.size, dtype=wp.int32, device=solver_device)
+    weights = wp.empty(shape=active.size, dtype=wp.float64, device=solver_device)
+
+    def refresh():
+        return device.refresh(conductance=conductance, right=neighbors, mask=mask, free=free,
+                              fixed=prescribed, labels=labels, weights=weights)
+
+    def verify():
+        _, expected_labels, expected_weights = npf_ghb_component_anchor(
+            conductance=None, active=active, fixed=fixed, left=left, right=right.ravel(),
+            face_conductance=faces.ravel(), return_layout=True)
+        roots = labels.numpy()
+        np.testing.assert_array_equal(roots[:, None] == roots, expected_labels[:, None] == expected_labels)
+        np.testing.assert_array_equal(weights.numpy(), expected_weights)
+
+    assert refresh()
+    verify()
+    assert not refresh()
+    faces[1, 2] = 0.
+    conductance.assign(faces)
+    assert refresh()
+    verify()
+    faces[1, 2] = np.nan
+    conductance.assign(faces)
+    with pytest.raises(ValueError, match='finite and nonnegative'):
+        refresh()
+
+
 def test_fgmres_true_residual_stagnation_stops_before_budget():
     """Restart-2 GMRES on a cyclic permutation has no decreasing residual."""
     import warp as wp

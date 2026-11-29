@@ -1749,6 +1749,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                   independent_audit_performed=info.get('independent_audit_performed'))
                     if 'sfr_routing_transfers' in info:
                         timing['sfr_routing_transfers'] = info['sfr_routing_transfers']
+                    if 'component_connectivity' in info:
+                        timing['component_connectivity'] = info['component_connectivity']
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,
