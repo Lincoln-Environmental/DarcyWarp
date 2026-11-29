@@ -1,0 +1,7 @@
+{
+  "status": "stopped",
+  "reason": "Scope narrowed to the targeted sparse-recovery models",
+  "mf6_completed": 53,
+  "cuda_completed": 6,
+  "cuda_solve_failures": 0
+}

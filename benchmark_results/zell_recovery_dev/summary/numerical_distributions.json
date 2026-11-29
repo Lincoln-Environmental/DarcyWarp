@@ -1,0 +1,132 @@
+{
+  "historical_4036cb8": {
+    "count": 74,
+    "total": 2661.0686630088603,
+    "maximum": 476.74604475300293,
+    "p50": 12.4060453074635,
+    "p90": 48.36684999765716,
+    "p95": 164.7280589205237,
+    "models_with_sparse_solves": 4
+  },
+  "captured": {
+    "count": 9,
+    "total": 1848.0772876269766,
+    "maximum": 504.21919920499204,
+    "p50": 115.65625471196836,
+    "p90": 441.6169414266362,
+    "p95": 472.9180703158141,
+    "models_with_sparse_solves": 4,
+    "checked_parity_passes": 9
+  },
+  "baseline_complete": {
+    "count": 4,
+    "total": 664.8841602328466,
+    "maximum": 343.75589677796233,
+    "p50": 150.72380267144763,
+    "p90": 299.2858366910659,
+    "p95": 321.5208667345141,
+    "models_with_sparse_solves": 3,
+    "checked_parity_passes": 4
+  },
+  "cudss_threaded_complete": {
+    "count": 4,
+    "total": 757.1552126329625,
+    "maximum": 367.5994330960093,
+    "p50": 154.9852133364766,
+    "p90": 304.88850161890156,
+    "p95": 336.24396735745535,
+    "models_with_sparse_solves": 4,
+    "checked_parity_passes": 4
+  },
+  "ptc_complete": {
+    "count": 1,
+    "total": 324.2391710259835,
+    "maximum": 324.2391710259835,
+    "p50": 324.2391710259835,
+    "p90": 324.2391710259835,
+    "p95": 324.2391710259835,
+    "models_with_sparse_solves": 1,
+    "checked_parity_passes": 1
+  },
+  "dbd_complete": {
+    "count": 2,
+    "total": 176.55976005108096,
+    "maximum": 114.12768958311062,
+    "p50": 88.27988002554048,
+    "p90": 108.9581276715966,
+    "p95": 111.54290862735361,
+    "models_with_sparse_solves": 1,
+    "checked_parity_passes": 2
+  },
+  "paired_cudss_threaded_complete": {
+    "models": [
+      "1503_1507_MF6_SS_Unconfined_250",
+      "1606_MF6_SS_Unconfined_250",
+      "1809_MF6_SS_Unconfined_250"
+    ],
+    "before": {
+      "count": 3,
+      "total": 645.2035021208576,
+      "maximum": 343.75589677796233,
+      "p50": 195.5223631549743,
+      "p90": 314.1091900533647,
+      "p95": 328.93254341566353
+    },
+    "after": {
+      "count": 3,
+      "total": 389.5557795369532,
+      "maximum": 158.5629948389833,
+      "p50": 151.4074318339699,
+      "p90": 157.13188223798062,
+      "p95": 157.84743853848195
+    },
+    "before_sparse_solves": 47,
+    "after_sparse_solves": 35
+  },
+  "paired_ptc_complete": {
+    "models": [
+      "1606_MF6_SS_Unconfined_250"
+    ],
+    "before": {
+      "count": 1,
+      "total": 195.5223631549743,
+      "maximum": 195.5223631549743,
+      "p50": 195.5223631549743,
+      "p90": 195.5223631549743,
+      "p95": 195.5223631549743
+    },
+    "after": {
+      "count": 1,
+      "total": 324.2391710259835,
+      "maximum": 324.2391710259835,
+      "p50": 324.2391710259835,
+      "p90": 324.2391710259835,
+      "p95": 324.2391710259835
+    },
+    "before_sparse_solves": 5,
+    "after_sparse_solves": 2
+  },
+  "mf6_targeted_archived_ims": {
+    "count": 7,
+    "total": 5334.155484,
+    "maximum": 1516.630696,
+    "p50": 849.66986,
+    "p90": 1385.5981846000002,
+    "p95": 1451.1144402999998
+  },
+  "mf6_full_archived_ims": {
+    "count": 53,
+    "total": 13719.601797,
+    "maximum": 1198.2153270000001,
+    "p50": 112.195513,
+    "p90": 842.2813672000012,
+    "p95": 1067.4129198
+  },
+  "partial_ensemble": {
+    "status": "stopped",
+    "reason": "Scope narrowed to the targeted sparse-recovery models",
+    "mf6_completed": 53,
+    "cuda_completed": 6,
+    "cuda_solve_failures": 0
+  }
+}

@@ -38,6 +38,51 @@ def groundwater_model(device, shape=(1, 1, 1), *, spacing=(1., 1., 1.),
     return model
 
 
+def test_dbd_history_advances_only_on_accepted_corrections(solver_device):
+    """Only a repeated sign reversal triggers recovery within a hydraulic branch."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_relaxation import DeltaBarDelta
+
+    def floating(*, values):
+        return wp.array(data=values, dtype=wp.float64, device=solver_device)
+
+    workspace = SimpleNamespace(device=solver_device, n=4, has_head_dependent_boundary=True,
+        free=wp.array(data=[1, 1, 1, 0], dtype=wp.int32, device=solver_device),
+        types=wp.array(data=[0, 1, 0, 0], dtype=wp.int32, device=solver_device),
+        bottom=floating(values=[0., 0., 0., 0.]), thickness=floating(values=[5., 5., 5., 5.]),
+        head=floating(values=[2., 1., 2., 2.]), trial=floating(values=[3., 2., 3., 3.]),
+        boundary_tangent=floating(values=[0., 0., 0., 0.]),
+        trial_boundary_tangent=floating(values=[0., 0., 0., 0.]),
+        delta=floating(values=[1., 1., 1., 1.]))
+    dbd = DeltaBarDelta(workspace=workspace, threshold=1.e-7, decrease=.7, increase=.05, floor=.15)
+    dbd.commit(workspace=workspace)
+    wp.copy(dest=workspace.head, src=workspace.trial)
+    workspace.trial.assign(np.array([2.5, 1., 2.5, 2.5]))
+    dbd.commit(workspace=workspace)
+    wp.copy(dest=workspace.head, src=workspace.trial)
+    assert dbd.apply(workspace=workspace)
+    np.testing.assert_allclose(workspace.delta.numpy(), [.7, .7, .7, 1.])
+    np.testing.assert_allclose(dbd.factor.numpy(), np.ones(4))
+    np.testing.assert_allclose(dbd.previous.numpy(), [-.5, -1., -.5, 0.])
+
+    workspace.trial.assign(np.array([3., 0., 3., 3.]))
+    workspace.trial_boundary_tangent.assign(np.array([0., 0., 2., 0.]))
+    dbd.commit(workspace=workspace)
+    np.testing.assert_allclose(dbd.factor.numpy(), [.7, 1., 1., 1.])
+    np.testing.assert_allclose(dbd.previous.numpy(), [.5, 0., 0., 0.])
+    np.testing.assert_array_equal(dbd.reversing.numpy(), [1, 0, 0, 0])
+    for unused in range(8):
+        wp.copy(dest=workspace.head, src=workspace.trial)
+        more = workspace.head.numpy().copy()
+        more[0] += .5
+        workspace.trial.assign(more)
+        dbd.commit(workspace=workspace)
+    np.testing.assert_allclose(dbd.factor.numpy(), np.ones(4))
+    dbd.reset()
+    np.testing.assert_allclose(dbd.previous.numpy(), np.zeros(4))
+
+
 @pytest.mark.parametrize('memory_failure', [None, 'estimate', 'allocation'])
 def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memory_failure):
     """Force checked recovery and verify its backend and physical endpoint."""
@@ -100,6 +145,8 @@ def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch, memor
     assert len(attempts) == 1
     assert attempts[0]['linear_accepted']
     assert attempts[0]['linear_backend'] == ('cudss' if on_cuda and memory_failure is None else 'scipy_superlu')
+    assert info['sparse_recovery_backends'] == {attempts[0]['linear_backend']: 1}
+    assert info['sparse_recovery_seconds'] > 0.
     if memory_failure is not None:
         reason = '0 bytes free on the GPU' if memory_failure == 'estimate' else 'CUDA ran out of memory'
         assert reason in attempts[0]['linear_fallback_reason']
@@ -566,4 +613,41 @@ def test_stalled_current_preconditioner_retries_same_jacobian(solver_device, mon
         first = info["outer_history"][0]["attempts"][0]
         assert first["rejected"] == "inadequate_linear_progress"
         assert first["relative_reduction"] == 0.
+        np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
+
+
+def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypatch):
+    """A numerical shift helps a forced stall and is absent from final balance."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    original_solve = RestartedFGMRES3D.solve
+    calls = 0
+
+    def stall_second_solve(self, **options):
+        nonlocal calls
+        calls += 1
+        if calls != 2:
+            return original_solve(self, **options)
+        initial = self._norm(x=self.owner.rhs)
+        self.owner.delta.zero_()
+        self.last_info = dict(stopping="stagnation", initial_residual=initial,
+            relative_reduction=0., restarts=0, blocks=1, scalar_readbacks=0,
+            synchronization_seconds=0., multigrid_device_seconds=0., preconditioner_enqueue_seconds=0.)
+        return 4, initial, options["absolute_tolerance"]
+
+    monkeypatch.setattr(RestartedFGMRES3D, "solve", stall_second_solve)
+    shape, fields, exact = strip_problem(shape=(1, 4, 8))
+    nonlinear = NPF662NewtonControls(steady_initial_shift=.5, ptc_recovery_fraction=1.)
+    hierarchy = NPF662KCycleControls(levels=3, coefficient_state="current", cached_line_factors=True)
+    with groundwater_model(solver_device, shape, **fields) as model:
+        model._mf6_backtracking = (2, 1.05, .1, .1)
+        head, info = model.solve(unconfined=True, npf_cell_type=1, top_elevation=2.,
+            npf_kcycle_controls=hierarchy, npf_newton_controls=nonlinear, krylov_restart=8, max_outer=100)
+        assert info["converged"] and info["physical_acceptance"]["independent_accepted"]
+        assert info["ptc_recovery_attempts"] == info["ptc_recovery_updates"] == 1
+        retry = next(attempt for row in info["outer_history"] for attempt in row["attempts"]
+                     if attempt.get("preconditioner") == "ptc_retry")
+        assert retry["trigger"] == "inadequate_linear_progress"
+        assert retry["correction_shift"] == pytest.approx(.5)
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)

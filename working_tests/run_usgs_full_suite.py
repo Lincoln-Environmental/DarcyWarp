@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+from resource import RUSAGE_SELF, getrusage
 from statistics import geometric_mean, median
 import subprocess
+from threading import Event, Thread
 from time import perf_counter
 
 import numpy as np
 
 from working_tests.benchmark_regional_mf6 import audit, prepare_native_workspace, run_native_workspace
-from working_tests.benchmark_usgs_remaining import consolidate
+from working_tests.benchmark_usgs_remaining import consolidate, sample_gpu_memory
 
 
 def write_record(*, path, record):
@@ -90,7 +92,7 @@ def native_ensemble(*, archives, output, cores, executable):
 
 
 def darcywarp_ensemble(*, archives, output, device, cores):
-    """Time sequential CUDA solves with audits and memory sampling outside the run."""
+    """Time sequential CUDA solves with independent audits in a separate phase."""
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
 
     output.mkdir(parents=True, exist_ok=False)
@@ -100,6 +102,11 @@ def darcywarp_ensemble(*, archives, output, device, cores):
     solved = 0
     for archive in archives:
         directory = output / archive.name
+        gpu_samples = []
+        stop = Event()
+        monitor = Thread(target=sample_gpu_memory, kwargs=dict(stop=stop, samples=gpu_samples,
+                         device_index=int(device.split(":")[1])), daemon=True)
+        monitor.start()
         started = perf_counter()
         failure = ""
         try:
@@ -111,13 +118,19 @@ def darcywarp_ensemble(*, archives, output, device, cores):
             solved += 1
         except RuntimeError as error:
             failure = str(error)
-        seconds = perf_counter() - started
+        finally:
+            seconds = perf_counter() - started
+            stop.set()
+            monitor.join()
         directory.mkdir(parents=True, exist_ok=True)
-        write_record(path=directory / "run.json", record=dict(seconds=seconds, failure=failure))
+        write_record(path=directory / "run.json", record=dict(seconds=seconds, failure=failure,
+            peak_gpu_mib=max(gpu_samples, default=None), gpu_memory_samples=len(gpu_samples),
+            process_cumulative_peak_rss_kib=getrusage(RUSAGE_SELF).ru_maxrss))
         print("Finished DarcyWarp", archive.name, "seconds", seconds, failure, flush=True)
     seconds = perf_counter() - ensemble_started
     write_record(path=output / "ensemble.json", record=dict(device=device, cores=list(cores),
-        revision=revision,
+        revision=revision, cudss_threading_lib=os.getenv("CUDSS_THREADING_LIB"),
+        omp_num_threads=os.getenv("OMP_NUM_THREADS"),
         models=len(archives), solved=solved, wall_seconds=seconds, models_per_minute=60.*solved/seconds))
 
 
@@ -165,7 +178,7 @@ def qualify_case(*, archive, suite, native_root, references, tolerances, native_
     serial = suite / "native_serial" / name / "native_run.json"
     native_receipt = native / "native_run.json"
     result = dict(model=name, status="failed", failure=dw["failure"],
-                  darcywarp_wall_seconds=dw["seconds"])
+                  darcywarp_wall_seconds=dw["seconds"], peak_gpu_mib=dw.get("peak_gpu_mib"))
     if serial.is_file():
         result["native"] = json.loads(serial.read_text())
     if native_receipt.is_file():
@@ -175,6 +188,8 @@ def qualify_case(*, archive, suite, native_root, references, tolerances, native_
         result["native_reference"] = str(native)
         if native_root == suite / "native_parallel":
             result["native_parallel_seconds"] = native_record["seconds"]
+            if "native" not in result:
+                result["native"] = native_record
     started = perf_counter()
     try:
         if not native_receipt.is_file():

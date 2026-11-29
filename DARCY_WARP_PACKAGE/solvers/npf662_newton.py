@@ -8,6 +8,7 @@ import warp as wp
 from warp.optim.linear import LinearOperator
 from DARCY_WARP_PACKAGE.solvers.terrain_gmres_3d import TerrainGMRES3D
 from DARCY_WARP_PACKAGE.solvers import npf662_kernels as kernels
+from DARCY_WARP_PACKAGE.solvers.npf662_relaxation import DeltaBarDelta
 from DARCY_WARP_PACKAGE.validation.head_checks import finite_diagnostics
 from DARCY_WARP_PACKAGE.solvers.work_counters_3d import increment_work
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
@@ -21,6 +22,11 @@ class NPF662NewtonControls:
     :param steady_initial_shift: Initial correction-diagonal shift in
         conductance units for steady convertible continuation in any number
         of layers. Zero disables it; transient storage is not regularised.
+    :param dbd_recovery: Try experimental local under-relaxation after a
+        rejected or heavily damped Newton direction. History advances only
+        on committed heads.
+    :param ptc_recovery_fraction: Experimental retry shift as a fraction of
+        the initial continuation shift. Zero disables the retry.
     """
     inner_forcing: float = .01
     newton_budget_fraction: float = .75
@@ -39,6 +45,8 @@ class NPF662NewtonControls:
     linear_stagnation_min_reduction: float = 1e-3
     linear_minimum_reduction: float = 1e-2
     steady_initial_shift: float = 0.
+    dbd_recovery: bool = False
+    ptc_recovery_fraction: float = 0.
 
     def validate(self):
         if not isinstance(self.line_search_steps, (int, np.integer)):
@@ -51,6 +59,10 @@ class NPF662NewtonControls:
         if not 1.<=self.recovery_growth<=1.10:raise ValueError('Recovery growth must be between1 and1.10')
         if not np.isfinite(self.steady_initial_shift) or self.steady_initial_shift < 0.:
             raise ValueError('The steady continuation shift must be finite and nonnegative')
+        if not isinstance(self.dbd_recovery, (bool, np.bool_)):
+            raise ValueError('dbd_recovery must be Boolean')
+        if not np.isfinite(self.ptc_recovery_fraction) or not 0. <= self.ptc_recovery_fraction <= 1.:
+            raise ValueError('ptc_recovery_fraction must lie in [0,1]')
         if not 0. < self.forcing_min <= self.forcing_max < 1. or not np.isfinite(self.forcing_power) or self.forcing_power <= 0.:
             raise ValueError('Adaptive forcing bounds/power must be positive, with bounds below one')
         if any(not isinstance(value, (bool, np.bool_)) for value in (self.adaptive_forcing, self.timestep_predictor, self.tiled_reductions, self.reuse_trial_state)):
@@ -70,6 +82,8 @@ class NPF662Workspace:
     def __init__(self,*,model,case,restart,krylov_budget,reference=None):
         self.device=model.device;self.shape=case.active.shape;self.n=case.active.size;self.closed=False
         self.restart=restart;self.active_snapshot=case.active.copy();self.fixed_snapshot=case.fixed.copy()
+        self.relaxation = None
+        self.sparse_recovery_backends = {}
         self.free_count=int(np.sum((case.active!=0)&(case.fixed==0)))
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
             'storage_previous','storage_ss','storage_sy','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
@@ -798,8 +812,15 @@ class NPF662Workspace:
                 ('boundary_throughput','trial_boundary_throughput'),('boundary_tangent','trial_boundary_tangent')):
                 wp.copy(dest=getattr(self,current),src=getattr(self,trial))
 
-    def accept_trial(self,*,metrics):
-        """Commit the evaluated state into stable buffers referenced by graphs."""
+    def accept_trial(self,*,metrics,record_relaxation=True):
+        """Commit the evaluated state into stable buffers referenced by graphs.
+
+        :param metrics: Physical checks evaluated on the trial buffers.
+        :param record_relaxation: Record a committed displacement in DBD
+            history. Temporary recovery probes and checkpoint restores skip it.
+        """
+        if record_relaxation and self.relaxation is not None:
+            self.relaxation.commit(workspace=self)
         if not self.reuse_trial_state:
             wp.copy(dest=self.head,src=self.trial)
             return self.evaluate(trial=False,linearize=True)
@@ -836,6 +857,7 @@ class NPF662Workspace:
         if self.diagonal_flexible is not None:self.diagonal_flexible.close()
         self.flexible=None;self.multigrid=None;self.diagonal_flexible=None
         self.closed=True;self.krylov=None
+        self.relaxation = None
         self.transition_head = self.transition_original = self.transition_count = None
         self.commit_graph=None
         self._native_state = self._faces_snapshot = self._types_snapshot = None
@@ -1097,6 +1119,7 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells):
     except (MatrixRankWarning, MemoryError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
         checks = dict(linear_accepted=False, stopping=f'{type(error).__name__}: {error}')
     checks['linear_backend'] = backend
+    workspace.sparse_recovery_backends[backend] = workspace.sparse_recovery_backends.get(backend, 0) + 1
     if fallback_reason is not None:
         checks['linear_fallback_reason'] = fallback_reason
     if checks['linear_accepted']:
@@ -1192,7 +1215,7 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
     improved = None
     candidate = None
     try:
-        probe = workspace.accept_trial(metrics=workspace.evaluate(trial=True))
+        probe = workspace.accept_trial(metrics=workspace.evaluate(trial=True), record_relaxation=False)
         for unused in range(max(1, controls.linear_stagnation_restarts)):
             recovery = reference_recovery_step(workspace=workspace, reference=reference,
                 current=probe, controls=controls, physical_tolerance=physical_tolerance,
@@ -1205,7 +1228,7 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
                 candidate = wp.clone(src=workspace.trial)
                 improved = dict(search, mode='corrected_ims_trial')
                 break
-            probe = workspace.accept_trial(metrics=next_metrics)
+            probe = workspace.accept_trial(metrics=next_metrics, record_relaxation=False)
     finally:
         wp.copy(dest=workspace.head, src=checkpoint)
         workspace.evaluate(trial=False, linearize=True)
@@ -1278,6 +1301,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.roundoff_acceptance=roundoff_acceptance
     workspace.physical_tolerance = physical_tolerance
     workspace.relative_tolerance = relative_tolerance
+    workspace.relaxation = None
+    if controls.dbd_recovery:
+        workspace.relaxation = DeltaBarDelta(workspace=workspace, threshold=1.e-7,
+                                             decrease=.7, increase=.05, floor=.15)
     blocks_start=getattr(workspace.krylov, 'restart_blocks', 0) if method=='gmres' else 0
     graph_start=(getattr(workspace.krylov, 'graph_captures', 0), getattr(workspace.krylov, 'graph_replays', 0))
     mg_reused=False;mg_seconds=0.;linear_history=[];mg_values_refreshed=False
@@ -1374,10 +1401,31 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     head_refinements = 0
     sparse_recovery_attempts = 0
     sparse_recovery_updates = 0
+    sparse_recovery_seconds = 0.
     local_regularised_updates = 0
     corrected_recovery_updates = 0
+    ptc_enabled = (controls.ptc_recovery_fraction > 0. and initial_shift > 0. and method == 'fgmres'
+                   and npf_preconditioner == 'kcycle' and workspace.backtracking is not None)
+    ptc_shift = controls.ptc_recovery_fraction * initial_shift
+    ptc_retry_after = np.inf
+    ptc_attempts = ptc_updates = 0
+    ptc_seconds = 0.
     workspace.sparse_recovery_solves = 0
-    for outer in range(max_outer):
+    workspace.sparse_recovery_backends.clear()
+    observer = None if workspace.transient else getattr(progress_callback, "steady_run_observer", None)
+    if observer is not None:
+        resume = observer.restore(workspace=workspace, conductance_scale=conductance_scale)
+        if resume is not None:
+            history = resume['history']
+            linear_history = resume['linear_history']
+            total = sum(row['krylov'] for row in history)
+            initial_physical_rms = resume['initial_physical_rms']
+            forcing_previous = resume['forcing_previous']
+            physical_balance_unscaled = resume['physical_balance_unscaled']
+            dry_projection_used = resume['dry_projection_used']
+            current = workspace.evaluate(trial=False, linearize=True)
+        observer.begin(workspace=workspace, reference=reference, controls=controls, metrics=current)
+    for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
         if polishing:
@@ -1462,12 +1510,24 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         # the primary linear solve fails to make useful progress. A saturated
         # preconditioner is an approximate inverse, not saturated physics.
         retry_newton = False
+        ptc_trigger = None
         directions = [(1, 'selected'), (1, 'saturated_retry'),
                       (1, 'diagonal_retry'), (0, 'selected'), (2, 'selected')]
         if polishing:
             directions = directions[:1]
+        elif ptc_enabled and current['relative_cell_imbalance'] > relative_tolerance:
+            directions.insert(1, (1, 'ptc_retry'))
         for mode, pc_choice in directions:
-            if pc_choice != 'selected':
+            retry_ptc = pc_choice == 'ptc_retry'
+            if retry_ptc:
+                if (remaining <= 0 or ptc_trigger is None or current['physical_rms'] >= ptc_retry_after
+                        or ptc_shift <= shift):
+                    continue
+                ptc_started = perf_counter()
+                ptc_attempts += 1
+                workspace.set_linear_shift(value=ptc_shift, typical_scale=typical_scale,
+                                           conductance_scale=conductance_scale)
+            elif pc_choice != 'selected':
                 if not retry_newton or method != 'fgmres' or npf_preconditioner != 'kcycle':
                     continue
                 if (pc_choice == 'saturated_retry'
@@ -1487,15 +1547,23 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             impossible=int(workspace.maximum.numpy()[0])
             if impossible:
                 attempts.append(dict(direction=direction,preconditioner=pc_choice,krylov=0,remaining=remaining,stopping='zero_row_nonzero_rhs',zero_rows=impossible))
+                if retry_ptc:
+                    workspace.set_linear_shift(value=shift, typical_scale=typical_scale,
+                                               conductance_scale=conductance_scale)
+                    ptc_seconds += perf_counter() - ptc_started
+                    ptc_retry_after = .5 * current['physical_rms']
                 if progress_callback is not None:
                     progress_callback("Linear direction skipped", direction=direction,
                                       zero_rows=impossible)
                 # A different preconditioner cannot repair a zero Jacobian row.
-                if mode == 1:
+                if mode == 1 and not retry_ptc:
                     retry_newton = False
+                    ptc_trigger = 'zero_row_nonzero_rhs'
                 continue
             if mode==2:saturated+=1
-            if polishing or (mode == 1 and physical_balance_unscaled and full_step):
+            if retry_ptc:
+                allowance = min(remaining, 3 * restart)
+            elif polishing or (mode == 1 and physical_balance_unscaled and full_step):
                 # Full steps in the refinement phase can spend the existing
                 # per-outer budget on cell balance instead of reserving work
                 # for Picard and saturated fallback directions.
@@ -1535,6 +1603,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 linear_history.append(dict(outer=outer+1,direction=direction,
                                            preconditioner=pc_label,**workspace.flexible.last_info))
             total+=int(used);remaining-=int(used)
+            if retry_ptc:
+                workspace.set_linear_shift(value=shift, typical_scale=typical_scale,
+                                           conductance_scale=conductance_scale)
             initial_linear = (workspace.flexible.last_info['initial_residual']
                               if method == 'fgmres' else current['scaled_l2'])
             reduction = (1. - error/initial_linear if np.isfinite(error)
@@ -1560,6 +1631,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     rejected='inadequate_linear_progress'))
                 if mode == 1 and pc_choice == 'selected':
                     retry_newton = True
+                    ptc_trigger = 'inadequate_linear_progress'
+                if retry_ptc:
+                    attempts[-1].update(trigger=ptc_trigger, correction_shift=ptc_shift)
+                    ptc_seconds += perf_counter() - ptc_started
+                    ptc_retry_after = .5 * current['physical_rms']
                 if progress_callback is not None:
                     progress_callback("Rejecting stalled linear direction", direction=direction,
                                       preconditioner=pc_label, relative_reduction=reduction)
@@ -1571,6 +1647,22 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             attempts.append(dict(direction=direction,preconditioner=pc_label,krylov=int(used),remaining=remaining,
                 achieved_scaled_l2=float(error),requested_scaled_l2=float(target),target_reached=bool(error<=target),
                 stopping=stopping,relative_reduction=float(reduction),search=search))
+            if retry_ptc:
+                attempts[-1].update(trigger=ptc_trigger, correction_shift=ptc_shift)
+                ratio = search['metrics']['physical_rms'] / max(current['physical_rms'], physical_tolerance)
+                search['accepted'] = search['accepted'] and ratio < 1. - controls.linear_minimum_reduction
+                ptc_seconds += perf_counter() - ptc_started
+                if search['accepted']:
+                    ptc_updates += 1
+                    # Successive evolution relaxation in inverse-timestep units.
+                    ptc_shift *= ratio
+                    ptc_retry_after = np.inf
+                else:
+                    ptc_retry_after = .5 * current['physical_rms']
+                    continue
+            if observer is not None and search['accepted']:
+                observer.trial(outer=outer+1, workspace=workspace, current=current,
+                               search=search, direction=direction, remaining=remaining)
             bounded_uphill = (workspace.backtracking is not None and search['accepted']
                 and search['metrics']['physical_rms'] > current['physical_rms']
                 and not device_accepted(metrics=search['metrics'], physical_tolerance=physical_tolerance,
@@ -1586,10 +1678,34 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     recovery_attempt = dict(direction=direction, preconditioner=pc_label,
                                             krylov=0, reused_candidate=True, search=search.copy())
                 search.update(accepted=False, deferred=True)
+            if (mode == 1 and not retry_ptc and not polishing
+                    and (not search['accepted'] or search['alpha'] <= .25)
+                    and workspace.relaxation is not None and workspace.relaxation.apply(workspace=workspace)):
+                original_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+                best_rms = (min(current['physical_rms'], search['metrics']['physical_rms'])
+                            if search['accepted'] else current['physical_rms'])
+                relaxed_search = search_direction(workspace=workspace, current=current, controls=controls,
+                    physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+                backtracks += max(len(relaxed_search['trials']) - 1, 0)
+                relaxed_search['accepted'] = (relaxed_search['accepted']
+                    and relaxed_search['metrics']['physical_rms'] < best_rms)
+                dbd_attempt = dict(direction='dbd_newton', preconditioner=pc_label,
+                                   krylov=0, remaining=remaining, search=relaxed_search)
+                if original_trial is not None and not relaxed_search['accepted']:
+                    wp.copy(dest=workspace.trial, src=original_trial)
+                    search['metrics'] = workspace.evaluate(trial=True)
+                    attempts.insert(len(attempts) - 1, dbd_attempt)
+                else:
+                    if search['accepted']:
+                        search.update(accepted=False, replaced_by_dbd=True)
+                    attempts.append(dbd_attempt)
+                    search = relaxed_search
             if progress_callback is not None:
                 progress_callback("Line search", direction=direction, accepted=search['accepted'],
                                   mode=search['mode'], alpha=search['alpha'],
                                   maximum_correction=search['raw_max'])
+            if mode == 1 and pc_choice == 'selected' and not search['accepted']:
+                ptc_trigger = 'nonlinear_correction_rejected'
             if mode == 1 and pc_choice != 'selected':
                 # A usable alternate solve whose line search rejects should
                 # move on to a different nonlinear direction.
@@ -1598,6 +1714,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 current=workspace.accept_trial(metrics=search['metrics'])
                 accepted=True;break
         if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
+            sparse_started = perf_counter()
             sparse_recovery_attempts += 1
             if progress_callback is not None:
                 progress_callback('Starting checked sparse recovery',
@@ -1633,6 +1750,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     if search['mode'] == 'corrected_ims_trial':
                         corrected_recovery_updates += 1
             attempts.append(record)
+            sparse_recovery_seconds += perf_counter() - sparse_started
             if progress_callback is not None:
                 progress_callback("Checked sparse recovery", accepted=accepted,
                                   physical_rms=current['physical_rms'],
@@ -1664,6 +1782,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             progress_callback("Newton update", outer=outer+1, accepted=accepted,
                               krylov_total=total, head_rms=current["head_residual_rms"],
                               relative_imbalance=current["relative_cell_imbalance"])
+        if observer is not None and accepted:
+            observer.accepted(workspace=workspace, conductance_scale=conductance_scale,
+                              history=history, linear_history=linear_history,
+                              initial_physical_rms=initial_physical_rms, forcing_previous=forcing_previous,
+                              physical_balance_unscaled=physical_balance_unscaled, dry_projection_used=dry_projection_used)
         if not accepted:
             if hasattr(reference, 'seed_unanchored_boundary_components'):
                 numerical_head = workspace.head.numpy().reshape(case.active.shape)
@@ -1672,6 +1795,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     # This is a new numerical guess, never a change to the
                     # physical previous head or an accepted historical state.
                     workspace.head.assign(seeded.ravel())
+                    if workspace.relaxation is not None:
+                        workspace.relaxation.reset()
                     workspace.refresh_previous_operator(activation_head=workspace.head)
                     workspace.maximum.zero_()
                     wp.launch(kernel=kernels.previous_storage_scale, dim=workspace.n,
@@ -1719,7 +1844,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         # Reassemble fluxes, saturation-dependent derivatives, and package
         # terms from the checkpoint heads instead of carrying trial buffers.
         wp.copy(dest=workspace.trial, src=recovery_checkpoint)
-        current = workspace.accept_trial(metrics=workspace.evaluate(trial=True))
+        current = workspace.accept_trial(metrics=workspace.evaluate(trial=True), record_relaxation=False)
+        if workspace.relaxation is not None:
+            workspace.relaxation.reset()
     workspace.mode.fill_(1)
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
@@ -1820,6 +1947,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         preconditioner='fixed diagonal within each GMRES solve')
     if conductance_scale is not None:
         result['scaling'] = 'physical flow residual throughout IMS backtracking'
+    if ptc_enabled:
+        result.update(ptc_recovery_attempts=ptc_attempts, ptc_recovery_updates=ptc_updates,
+                      ptc_recovery_seconds=ptc_seconds)
+    if controls.dbd_recovery:
+        searches = [attempt['search'] for row in history for attempt in row['attempts']
+                    if attempt['direction'] == 'dbd_newton']
+        result.update(dbd_recovery_attempts=len(searches),
+                      dbd_recovery_updates=sum(search['accepted'] for search in searches))
     result['balanced_nullspace_datum'] = nullspace_datum
     result['component_datum_refined'] = datum_refined
     result['component_connectivity'] = dict(
@@ -1869,6 +2004,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     result['sparse_recovery_attempts'] = sparse_recovery_attempts
     result['sparse_recovery_updates'] = sparse_recovery_updates
     result['sparse_recovery_solves'] = workspace.sparse_recovery_solves
+    result['sparse_recovery_backends'] = dict(workspace.sparse_recovery_backends)
+    result['sparse_recovery_seconds'] = sparse_recovery_seconds
     result['local_regularised_updates'] = local_regularised_updates
     result['corrected_recovery_updates'] = corrected_recovery_updates
     if method=='gmres':

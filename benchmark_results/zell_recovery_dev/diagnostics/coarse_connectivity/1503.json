@@ -1,0 +1,86 @@
+[
+  {
+    "strength": 0.0,
+    "components": 2,
+    "aggregate_overlap": [
+      {
+        "shape": [
+          1,
+          954,
+          676
+        ],
+        "aggregates": 335674,
+        "merged_components": 1
+      },
+      {
+        "shape": [
+          1,
+          477,
+          338
+        ],
+        "aggregates": 84549,
+        "merged_components": 1
+      },
+      {
+        "shape": [
+          1,
+          239,
+          169
+        ],
+        "aggregates": 21431,
+        "merged_components": 1
+      },
+      {
+        "shape": [
+          1,
+          120,
+          85
+        ],
+        "aggregates": 5491,
+        "merged_components": 1
+      }
+    ]
+  },
+  {
+    "strength": 0.25,
+    "components": 3,
+    "aggregate_overlap": [
+      {
+        "shape": [
+          1,
+          954,
+          676
+        ],
+        "aggregates": 335674,
+        "merged_components": 3
+      },
+      {
+        "shape": [
+          1,
+          477,
+          338
+        ],
+        "aggregates": 84549,
+        "merged_components": 3
+      },
+      {
+        "shape": [
+          1,
+          239,
+          169
+        ],
+        "aggregates": 21431,
+        "merged_components": 3
+      },
+      {
+        "shape": [
+          1,
+          120,
+          85
+        ],
+        "aggregates": 5491,
+        "merged_components": 2
+      }
+    ]
+  }
+]

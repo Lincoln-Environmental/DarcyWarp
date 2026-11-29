@@ -1012,9 +1012,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     metrics = info.get("device_final_metrics", {})
                     recovery = {name: info[name] for name in (
                         "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
-                        "sparse_recovery_solves", "local_regularised_updates",
+                        "sparse_recovery_solves", "sparse_recovery_backends", "sparse_recovery_seconds",
+                        "local_regularised_updates",
                         "corrected_recovery_updates", "restored_recovery_checkpoint",
-                        "physical_krylov_retry") if name in info}
+                        "physical_krylov_retry", "ptc_recovery_attempts", "ptc_recovery_updates",
+                        "ptc_recovery_seconds", "dbd_recovery_attempts", "dbd_recovery_updates",
+                        "rejected_updates", "rejected_direction_attempts") if name in info}
                     timing = {}
                     if "numerical_solution_seconds" in info:
                         step_assembly = assembly_seconds if kstp == 0 else 0.
