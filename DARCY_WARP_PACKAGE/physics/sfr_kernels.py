@@ -965,12 +965,10 @@ def solve_reach_transient(
     current_depth = _depth(current_in, reach, tolerance, max_iterations)
     ac = section_terms(current_depth, reach)[0]
     aa = section_terms(_depth(old_in, reach, tolerance, max_iterations), reach)[0]
-    ab = section_terms(_depth(old_out, reach, tolerance, max_iterations), reach)[0]
     qd = guess_out
     if qd == zero:
         qd = half * (current_in + old_out)
     downstream_depth = _depth(qd, reach, tolerance, max_iterations)
-    ad = section_terms(downstream_depth, reach)[0]
     depth = half * (current_depth + downstream_depth)
     total = current_in + lateral
     gain = wp.max(_exchange(depth, head, reach), -total)
@@ -983,6 +981,14 @@ def solve_reach_transient(
         if perturbed_area > area:
             courant = dq / (perturbed_area - area) * timestep / length
 
+    downstream_area_required = courant <= wp.float64(1.0)
+    ab = zero
+    ad = zero
+    if downstream_area_required:
+        ad = section_terms(downstream_depth, reach)[0]
+        ab = ad
+        if qd != old_out:
+            ab = section_terms(_depth(old_out, reach, tolerance, max_iterations), reach)[0]
     residual = wp.float64(0.0)
     converged = bool(False)
     picard_limit = max_picard
@@ -999,7 +1005,9 @@ def solve_reach_transient(
         for step in range(max_iterations):
             residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
                 source_density, length, weight, timestep, courant)
-            ad_next = section_terms(_depth(qd + dq, reach, tolerance, max_iterations), reach)[0]
+            ad_next = ad
+            if downstream_area_required:
+                ad_next = section_terms(_depth(qd + dq, reach, tolerance, max_iterations), reach)[0]
             residual_next = kinematic_residual(old_in, old_out, current_in, qd + dq, aa, ab, ac, ad_next,
                 source_density, length, weight, timestep, courant)
             derivative = (residual_next - residual) / dq
@@ -1009,13 +1017,18 @@ def solve_reach_transient(
             if qd + change < wp.float64(1.0e-30):
                 change = -qd
             qd += change
-            downstream_depth = _depth(qd, reach, tolerance, max_iterations)
-            ad = section_terms(downstream_depth, reach)[0]
+            if downstream_area_required:
+                downstream_depth = _depth(qd, reach, tolerance, max_iterations)
+                ad = section_terms(downstream_depth, reach)[0]
             residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
                 source_density, length, weight, timestep, courant)
             if wp.abs(change) < qtol and wp.abs(residual) <= continuity_tol:
                 discharge_converged = True
                 break
+        if not downstream_area_required:
+            # The high-Courant continuity and storage equations omit the
+            # downstream area. Only the final midpoint depth needs inversion.
+            downstream_depth = _depth(qd, reach, tolerance, max_iterations)
         depth = half * (current_depth + downstream_depth)
         next_gain = wp.max(_exchange(depth, head, reach), -total)
         residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
