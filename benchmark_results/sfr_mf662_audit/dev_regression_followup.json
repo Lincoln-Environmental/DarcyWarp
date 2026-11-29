@@ -1,0 +1,129 @@
+{
+  "full_suite": {
+    "cpu": {
+      "tests": 255,
+      "failures": 0,
+      "errors": 3,
+      "skipped": 9,
+      "passed": 243,
+      "status": "finished",
+      "revision": "c0b4104",
+      "seconds": 1093.951,
+      "failures_and_errors": [
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_picard_production_replay_500x500",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        },
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_alternate_nonlinear_backend_500x500[unconfined_semismooth_newton_kcycle]",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        },
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_alternate_nonlinear_backend_500x500[unconfined_fas]",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        }
+      ],
+      "log": "/tmp/dw-qualification-full-cpu.log",
+      "junit": "/tmp/dw-qualification-full-cpu.xml"
+    },
+    "cuda": {
+      "tests": 255,
+      "failures": 0,
+      "errors": 3,
+      "skipped": 0,
+      "passed": 252,
+      "status": "finished",
+      "revision": "c0b4104",
+      "seconds": 274.392,
+      "failures_and_errors": [
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_picard_production_replay_500x500",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        },
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_alternate_nonlinear_backend_500x500[unconfined_semismooth_newton_kcycle]",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        },
+        {
+          "test": "tests.test_unconfined_solvers_500x500::test_alternate_nonlinear_backend_500x500[unconfined_fas]",
+          "status": "error",
+          "message": "failed on setup with \"ModuleNotFoundError: No module named 'filelock'\""
+        }
+      ],
+      "log": "/tmp/dw-qualification-full-cuda.log",
+      "junit": "/tmp/dw-qualification-full-cuda.xml"
+    }
+  },
+  "missing_filelock_rerun": {
+    "cpu": {
+      "status": "running",
+      "revision": "c0b4104",
+      "log": "/tmp/dw-qualification-500-cpu.log"
+    },
+    "cuda": {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 3,
+      "status": "finished",
+      "revision": "c0b4104",
+      "seconds": 967.693,
+      "failures_and_errors": [],
+      "log": "/tmp/dw-qualification-500-cuda.log",
+      "junit": "/tmp/dw-qualification-500-cuda.xml"
+    }
+  },
+  "suite_selection": "pytest -q tests, including all ten regional_parity marks",
+  "dependency_recovery": "filelock 3.19.1 from the existing local Conda package cache, used for the 500x500 reruns",
+  "final_focused": {
+    "SFR_history_SFR_port_2D_SFR_SFR2_import": {
+      "cpu": {
+        "passed": 137,
+        "skipped": 4,
+        "log": "/tmp/dw-qualification-focused-final-cpu.log"
+      },
+      "cuda": {
+        "passed": 141,
+        "skipped": 0,
+        "log": "/tmp/dw-qualification-focused-final-cuda.log"
+      }
+    },
+    "joint_external_weak_and_incompatible_grounding": {
+      "cpu": 17,
+      "cuda": 17
+    },
+    "SFR_history_and_port_after_damped_recovery": {
+      "cpu": {
+        "passed": 78,
+        "skipped": 4
+      },
+      "cuda": {
+        "passed": 82
+      }
+    },
+    "2D_SFR_with_separate_recharge_and_well_budgets": {
+      "cpu": 5,
+      "cuda": 5
+    },
+    "MF6_and_SFR2_checkpoint_restart_and_wave_routing": {
+      "cpu": 4,
+      "cuda": 4
+    }
+  },
+  "baseline_million_cell_seconds": {
+    "mf6_solve_instrumented": 96.23,
+    "mf6_end_to_end_stock": 88.01,
+    "warp_cpu_solve": 24.23,
+    "warp_cpu_end_to_end": 30.19,
+    "warp_cuda_solve": 1.561,
+    "warp_cuda_end_to_end": 3.951,
+    "warp_cuda_sparse_cpu_solve": 0.242,
+    "warp_cuda_sparse_cpu_end_to_end": 3.114
+  }
+}

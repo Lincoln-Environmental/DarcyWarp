@@ -1,7 +1,8 @@
 # SFR and EVT implementation on dev
 
 DarcyWarp routes MF6 SFR reaches inside the 3D `mf6_6_6_2_npf` groundwater
-solver. Every nonlinear residual evaluation uses the current groundwater
+solver and the native 2D thickness-integrated semismooth Newton solver.
+Every nonlinear residual evaluation uses the current groundwater
 heads and reroutes the network, including line-search trials. Warp CPU and
 CUDA execute the physical calculations in FP64. The MF6 executable is used
 for comparison runs only.
@@ -10,7 +11,7 @@ for comparison runs only.
 
 | Input | Current support |
 | --- | --- |
-| Grid | Layered structured 3D DIS. Several reaches can exchange with the same free cell. Exchange is suppressed on prescribed-head and inactive cells. External reaches carry water through the network. |
+| Grid | Layered structured 3D DIS or a structured 2D grid. Several reaches can exchange with the same free cell. Exchange is suppressed on prescribed-head and inactive cells. External reaches carry water through the network. |
 | Hydraulics | One-point wide rectangular reaches and MF6 TAB6 cross sections with per-segment Manning multipliers. Conductance uses wetted perimeter, and groundwater head is clipped at the streambed bottom. |
 | Routing | Steady native midpoint iteration, kinematic-wave channel storage, splits and confluences, destination-based USTRF, four diversion priorities and external outlets. |
 | Stress data | Inflow, rainfall, wetted-area evaporation, signed runoff, `STATUS`, `STAGE`, diversions, `UPSTREAM_FRACTION`, `MANNING`, `BEDK`, period-selected TAB6 cross sections, initial stages, Manning unit conversions and eligible scalar TS6 values. Settings inherit by reach and keyword. |
@@ -20,8 +21,7 @@ SFR auxiliary input columns and actual MVR transfers remain unsupported. The
 SFR `MOVER` registration flag is accepted when the simulation has no MVR
 package. Additional model
 dependencies such as LAK, UZF, HFB and transport are subject to the MF6
-importer's package checks. A 2D coupled SFR interface and legacy SFR2 model
-import are pending.
+importer's package checks. Legacy MODFLOW-NWT model import remains open.
 
 ## Numerical implementation
 
@@ -37,6 +37,13 @@ import are pending.
   locally with upstream flows held fixed. The complete routed residual is
   evaluated when accepting a groundwater state, including dependencies on
   heads in upstream cells.
+- When streams provide the only apparent groundwater restraint, the
+  solver assembles the response to uniform head shifts of the coupled
+  components using one routing backend per sensitivity check. Joint modes
+  are verified with simultaneous perturbations. The 3D solver projects
+  the previous or initial datum onto compatible floating modes and checks
+  the full physical equations before it applies the correction. Components
+  independently grounded by storage or boundaries bypass routed sensitivity.
 - Accepted channel state contains the preceding upstream and downstream
   discharge per reach. Trial evaluations read that state and use scratch
   results. Rejected steps retain the preceding endpoint state. The
@@ -91,6 +98,34 @@ individual connection and diversion flows, realised rainfall, runoff and
 evaporation, exchange and channel storage. External outflow is the remainder
 after actual connected transfers. Discharges use the original model's
 volumetric units.
+
+For 2D, supply packages to `WarpDarcySolver.build_from_fields(sfr_packages=...)`
+or `update_sfr_packages(packages=...)`. Reach cells use `(0, row, column)`.
+`solve(formulation="unconfined")` uses the semismooth Newton backend when
+SFR is installed. The 2D residual converts areal recharge to volumetric
+flow and adds the routed SFR exchange in volumetric units. A history can
+provide `sfr_packages_per_period` to change forcing. Restart with the
+accepted 2D heads and the channel states returned by `sfr_state()`.
+`acceptance_mode` selects device, independent or periodic verification.
+The 2D tests cover streamflow-limited infiltration, shared cells, transient
+storage, rollback and agreement with a single-layer 3D model in the
+fully saturated range where their equations coincide.
+In 2D, stream-only components require an independently constrained datum
+or a routed sensitivity that supplies absolute restraint.
+
+The workspace runner writes a binary HEAD prefix, a JSON-lines timestep
+journal and an atomic accepted checkpoint. Continue an interrupted
+workspace using the same inputs and output directory.
+
+    python -m working_tests.continue_mf6_workspace /path/to/model /path/to/output
+
+Use `--existing-heads` once to seed a new run from an older accepted HEAD
+prefix when SFR channel storage is disabled. The checkpoint stores the
+heads needed by STO and any accepted channel state. The importer reconstructs
+inherited stresses, HFB and time-series settings from the original model at
+the next timestep. The regional receipt records the checkpoint and original
+reference locations.
+[Middle Humboldt continuation](../benchmark_results/sfr_mf662_audit/middle_humboldt_continuation.json)
 
 When the standard local Newton approximation stalls, routed SFR recovery
 forms finite-difference columns using a single baseline CPU route and
@@ -163,6 +198,13 @@ their importer or solver exclusions. Of the 25 completed cases, only
 `1e-6 m` maximum head, stage and depth difference and a native budget
 tolerance of `1e-6 + 1e-6 × peak magnitude` in original units. These
 comparison gates are separate from the solver's physical acceptance.
+
+The revised wetting comparison classifies finite Newton heads using NPF
+saturation and reads native DATA-SAT when available. It reports dry sentinels
+separately. The saved Middle Humboldt prefix and USGS rewetting case have
+zero wet/dry disagreements in either direction.
+[Wetting comparison](../benchmark_results/sfr_mf662_audit/wetting_drying_comparison.json)
+[Groundwater face-flow comparison](../benchmark_results/sfr_mf662_audit/wetting_drying_face_flows.json)
 
 The unchanged official `sfr-wetperim` case had maximum evaporation and outlet
 errors of `6.83e-8` and `1.55e-7` in original volumetric flow units. The
@@ -306,15 +348,19 @@ against native MF6. The routing backend remains explicitly selectable.
   [transient](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/GroundWaterFlow/submodules/gwf-sfr-transient.f90),
   [routing residual and storage](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/ModelUtilities/GwfSfrCommon.f90),
   and [cross-section routines](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/ModelUtilities/SfrCrossSectionUtils.f90).
-- The official [NWT 1.3.0 `gwf2sfr7_NWT.f`](https://github.com/MODFLOW-ORG/mfnwt/blob/d21872ae899b2401680a7213211f774443521853/src/gwf2sfr7_NWT.f)
-  provides `CALCUNSATFLOBOT`, `CALC_UNSAT_INFIL` and `TRAILWAVE`. The existing
-  legacy routines cover bed-bottom capacity and rectangular infiltration.
-  The Warp wave initialization computes moisture-dependent conductivity and
-  native trailing-wave groups. Wave propagation and interactions, unsaturated
-  storage, changing groundwater elevation, delayed recharge and coupled
-  legacy SFR2 solves remain pending. The official `Sfr2weltab` input
-  completed in native MODFLOW-NWT. Coupled DarcyWarp SFR2 qualification
-  remains pending.
+- The port covers native SFR2 infiltration capacity, rectangular and
+  eight-point compartment allocation, leading and trailing wave propagation,
+  interception, and the resulting volumetric recharge and storage in
+  individual compartments. The CPU and CUDA wave tests use a direct
+  comparison with the official Fortran routines. Storage and recharge
+  are measured independently. The largest closure residual reproduced in
+  the native pulse experiment was `1.04301e-6 L³/T` for a unit-area
+  compartment. Trial wave states own their data and accepted states can
+  be saved as NumPy archives. The coupled `Sfr2weltab` run still needs
+  the legacy segment solve, full reach budget assembly and the NWT
+  groundwater inputs, including nonuniform row widths and TABFILES wells.
+  [NWT 1.3.0 source](https://github.com/MODFLOW-ORG/mfnwt/blob/d21872ae899b2401680a7213211f774443521853/src/gwf2sfr7_NWT.f)
+  [Wave comparison receipt](../benchmark_results/sfr_mf662_audit/sfr2_native_wave_columns.json)
   [Native Sfr2weltab receipt](../benchmark_results/sfr_mf662_audit/sfr2weltab_native.json)
 - HFB and DIS pass-through now import the original Middle Humboldt River
   Basin model, with 1,583 SFR reaches, 249,996 owning cells and 70,073
@@ -328,18 +374,27 @@ against native MF6. The routing backend remains explicitly selectable.
   The archived 6.1.0 run reached all 661 timesteps. A separate 6.6.2 run
   with equivalent binary headers exposed an RCHA/EVTA auxiliary reset
   at period 2. The importer now follows the pinned 6.6.2 behavior.
-  The corrected CUDA rerun accepted 11 of 661 steps. Across those steps,
-  maximum/RMS head differences against MF6 6.6.2 were `0.0615405`/`8.752e-5 ft`.
-  The run ended during period 12 without a recorded solver failure.
-  The full regional history and preferred head tolerance remain unqualified.
+  The first 11 corrected CUDA steps survived a CUDA driver segfault in
+  period 12. The continuation recovered those steps without replay.
+  Tighter MF6 tolerances over the first ten periods reduced the maximum
+  head difference from `0.0615405 ft` to `0.00079724 ft`. The full
+  regional history remains open. Profiled sparse recovery in period 17
+  spent 224 seconds in one SuperLU factorization and 1.12 seconds in a
+  later cuDSS factorization. Native CUDA transient recovery now tries
+  cuDSS first and retains SuperLU as a fallback. The continuation uses
+  `--krylov-budget 128` and the established physical acceptance criteria.
+  [Regional continuation receipt](../benchmark_results/sfr_mf662_audit/middle_humboldt_continuation.json)
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
   maximum/RMS head differences of `9.19e-6`/`5.04e-6 m` against stock MF6
   controls and `1.74e-7`/`1.04e-7 m` against a tighter native IMS run
   using the same physical inputs.
-- The million-cell benchmark is synthetic. Published regional agreement,
-  2D coupling and end-to-end legacy SFR2 agreement remain open.
+- Routine NPF and coupled 2D SFR acceptance use device physical checks.
+  Rare 3D floating components and sparse nonlinear recovery still use
+  host calculations. Legacy 2D groundwater and the direct confined 3D
+  path still use CPU component and local balance checks, including
+  grouped roundoff and the established endpoint thresholds.
 
 See [third-party notices](../THIRD_PARTY_NOTICES.md) for USGS attribution and
 licensing.

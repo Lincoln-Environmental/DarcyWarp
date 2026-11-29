@@ -1,0 +1,19 @@
+{
+  "first_period": 12,
+  "last_period": 23,
+  "available_accepted_periods": 12,
+  "native_version": "6.6.2",
+  "length_units": "ft",
+  "flow_units": "ft\u00b3/day",
+  "stream_comparisons": {
+    "streams_sfr": {
+      "stage": {
+        "count": 17192,
+        "maximum": 4.880527558270842e-05,
+        "rms": 2.700274544612859e-06,
+        "reference_peak": 5174.860423914456,
+        "quantity": "stage"
+      }
+    }
+  }
+}

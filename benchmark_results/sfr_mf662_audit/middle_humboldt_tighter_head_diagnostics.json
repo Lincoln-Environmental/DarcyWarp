@@ -1,0 +1,939 @@
+{
+  "count": 2499960,
+  "steps": [
+    {
+      "period": 1,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 1.5949321095831692e-05,
+      "rms": 6.393877069670049e-07
+    },
+    {
+      "period": 2,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 0.00011674811230477644,
+      "rms": 7.968718779997279e-07
+    },
+    {
+      "period": 3,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 3.3378953048668336e-05,
+      "rms": 6.556374189700068e-07
+    },
+    {
+      "period": 4,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 0.0001783373745638528,
+      "rms": 7.607040641276165e-07
+    },
+    {
+      "period": 5,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 6.26265527898795e-05,
+      "rms": 6.508729178392135e-07
+    },
+    {
+      "period": 6,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 0.0007972383364176494,
+      "rms": 2.8376935119722407e-06
+    },
+    {
+      "period": 7,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 3.3701940992614254e-05,
+      "rms": 6.276544891554765e-07
+    },
+    {
+      "period": 8,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 0.00019435187368799234,
+      "rms": 7.312540547323803e-07
+    },
+    {
+      "period": 9,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 0.00013462755669024773,
+      "rms": 7.482525370527165e-07
+    },
+    {
+      "period": 10,
+      "timestep": 1,
+      "count": 249996,
+      "maximum": 3.263947110099252e-05,
+      "rms": 6.147835312279665e-07
+    }
+  ],
+  "maximum": 0.0007972383364176494,
+  "rms": 1.1133290551746942e-06,
+  "length_units": "feet",
+  "time_units": "days",
+  "cells": [
+    {
+      "period": 6,
+      "timestep": 1,
+      "cell": [
+        1,
+        198,
+        55
+      ],
+      "absolute_head_difference": 0.0007972383364176494,
+      "conductivity": [
+        77.82594,
+        77.82594,
+        5.6677456803648
+      ],
+      "hfb": [],
+      "native": {
+        "head": 4381.397554148142,
+        "physical_residual": 0.0,
+        "hydraulic_diagonal": 728970.5055131597,
+        "equivalent_head_residual": 0.0,
+        "saturation": 0.0,
+        "bottom": 4537.0,
+        "thickness": 50.0,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              1,
+              198,
+              54
+            ],
+            "head": 4611.032884716157,
+            "conductance": 0.0,
+            "outward_flow": -0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              198,
+              56
+            ],
+            "head": 4325.8268264855415,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              197,
+              55
+            ],
+            "head": 4327.436446157369,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              199,
+              55
+            ],
+            "head": 4331.4449012779005,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              3,
+              198,
+              55
+            ],
+            "head": 4381.397554148142,
+            "conductance": 728970.5055131597,
+            "outward_flow": 0.0,
+            "vertical_pass_through": true
+          }
+        ],
+        "sfr_outflow": 0.0
+      },
+      "darcywarp": {
+        "head": 4381.398351386479,
+        "physical_residual": -0.002796512119179631,
+        "hydraulic_diagonal": 728970.5055131597,
+        "equivalent_head_residual": -3.836248652078211e-09,
+        "saturation": 0.0,
+        "bottom": 4537.0,
+        "thickness": 50.0,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              1,
+              198,
+              54
+            ],
+            "head": 4611.032884731087,
+            "conductance": 0.0,
+            "outward_flow": -0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              198,
+              56
+            ],
+            "head": 4325.826826476728,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              197,
+              55
+            ],
+            "head": 4327.436446152223,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              199,
+              55
+            ],
+            "head": 4331.4449012676005,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              3,
+              198,
+              55
+            ],
+            "head": 4381.398351382642,
+            "conductance": 728970.5055131597,
+            "outward_flow": 0.002796512119179631,
+            "vertical_pass_through": true
+          }
+        ],
+        "sfr_outflow": 0.0
+      }
+    },
+    {
+      "period": 6,
+      "timestep": 1,
+      "cell": [
+        3,
+        198,
+        55
+      ],
+      "absolute_head_difference": 0.0007972345001689973,
+      "conductivity": [
+        77.82594,
+        77.82594,
+        5.6677456803648
+      ],
+      "hfb": [],
+      "native": {
+        "head": 4381.397554148142,
+        "physical_residual": 8.269586826587344e-08,
+        "hydraulic_diagonal": 819895.5742405199,
+        "equivalent_head_residual": 1.0086146439133509e-13,
+        "saturation": 0.0,
+        "bottom": 4524.8,
+        "thickness": 12.199999999999818,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              3,
+              199,
+              55
+            ],
+            "head": 4331.4449012779005,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              198,
+              55
+            ],
+            "head": 4381.397554148143,
+            "conductance": 90925.06872736017,
+            "outward_flow": -8.269586826587344e-08,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              198,
+              55
+            ],
+            "head": 4381.397554148142,
+            "conductance": 728970.5055131597,
+            "outward_flow": -0.0,
+            "vertical_pass_through": true
+          }
+        ],
+        "sfr_outflow": 0.0
+      },
+      "darcywarp": {
+        "head": 4381.398351382642,
+        "physical_residual": -0.0027952171012221986,
+        "hydraulic_diagonal": 819895.5742405199,
+        "equivalent_head_residual": -3.4092355039377366e-09,
+        "saturation": 0.0,
+        "bottom": 4524.8,
+        "thickness": 12.199999999999818,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              3,
+              199,
+              55
+            ],
+            "head": 4331.4449012676005,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              198,
+              55
+            ],
+            "head": 4381.398351321144,
+            "conductance": 90925.06872736017,
+            "outward_flow": 0.00559172922040183,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              1,
+              198,
+              55
+            ],
+            "head": 4381.398351386479,
+            "conductance": 728970.5055131597,
+            "outward_flow": -0.002796512119179631,
+            "vertical_pass_through": true
+          }
+        ],
+        "sfr_outflow": 0.0
+      }
+    },
+    {
+      "period": 6,
+      "timestep": 1,
+      "cell": [
+        4,
+        198,
+        55
+      ],
+      "absolute_head_difference": 0.0007971730010467581,
+      "conductivity": [
+        11.89207,
+        11.89207,
+        0.5802031545956
+      ],
+      "hfb": [],
+      "native": {
+        "head": 4381.397554148143,
+        "physical_residual": 3.018779182184517e-08,
+        "hydraulic_diagonal": 90932.13540897396,
+        "equivalent_head_residual": 3.31981556202033e-13,
+        "saturation": 0.0,
+        "bottom": 4475.0,
+        "thickness": 49.80000000000018,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              4,
+              198,
+              54
+            ],
+            "head": 4611.032884716157,
+            "conductance": 0.3732951075384915,
+            "outward_flow": -85.72174541902385,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              198,
+              56
+            ],
+            "head": 4325.8268264855415,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              197,
+              55
+            ],
+            "head": 4327.436446157369,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              199,
+              55
+            ],
+            "head": 4331.444901277896,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              3,
+              198,
+              55
+            ],
+            "head": 4381.397554148142,
+            "conductance": 90925.06872736017,
+            "outward_flow": 8.269586826587344e-08,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              198,
+              55
+            ],
+            "head": 4368.590622227215,
+            "conductance": 6.693386506260782,
+            "outward_flow": 85.72174530614019,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      },
+      "darcywarp": {
+        "head": 4381.398351321144,
+        "physical_residual": -1.3800811871078622e-07,
+        "hydraulic_diagonal": 90932.13540914358,
+        "equivalent_head_residual": -1.517704583641714e-12,
+        "saturation": 0.0,
+        "bottom": 4475.0,
+        "thickness": 49.80000000000018,
+        "source": 0.0,
+        "storage": 0.0,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              4,
+              198,
+              54
+            ],
+            "head": 4611.0328847310875,
+            "conductance": 0.3732952771505278,
+            "outward_flow": -85.72148679259692,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              198,
+              56
+            ],
+            "head": 4325.826826476728,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              197,
+              55
+            ],
+            "head": 4327.436446152225,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              4,
+              199,
+              55
+            ],
+            "head": 4331.4449012676005,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              3,
+              198,
+              55
+            ],
+            "head": 4381.398351382642,
+            "conductance": 90925.06872736017,
+            "outward_flow": -0.00559172922040183,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              198,
+              55
+            ],
+            "head": 4368.5906225907565,
+            "conductance": 6.693386506260782,
+            "outward_flow": 85.72707865982544,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      }
+    },
+    {
+      "period": 8,
+      "timestep": 1,
+      "cell": [
+        5,
+        196,
+        199
+      ],
+      "absolute_head_difference": 0.00019435187368799234,
+      "conductivity": [
+        0.07005705,
+        0.07005705,
+        0.011082100556939999
+      ],
+      "hfb": [],
+      "native": {
+        "head": 4769.886139225429,
+        "physical_residual": 8.640199666842818e-12,
+        "hydraulic_diagonal": 29.50159364307121,
+        "equivalent_head_residual": 2.9287230281107437e-13,
+        "saturation": 0.0,
+        "bottom": 4780.0,
+        "thickness": 1200.0,
+        "source": 0.0,
+        "storage": -846.0677678247582,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              5,
+              196,
+              198
+            ],
+            "head": 4731.971395116599,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              196,
+              200
+            ],
+            "head": 4782.070386020605,
+            "conductance": 1.2607655490543095,
+            "outward_flow": -15.361478600532736,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              195,
+              199
+            ],
+            "head": 4771.264139595491,
+            "conductance": 7.067641823297266,
+            "outward_flow": -9.739213047964158,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              197,
+              199
+            ],
+            "head": 4723.985131105833,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              6,
+              196,
+              199
+            ],
+            "head": 4728.741247363878,
+            "conductance": 21.173186270719633,
+            "outward_flow": 871.1684594732465,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      },
+      "darcywarp": {
+        "head": 4769.885944873556,
+        "physical_residual": -1.1368683772161603e-11,
+        "hydraulic_diagonal": 29.501593307156256,
+        "equivalent_head_residual": -3.85358297560284e-13,
+        "saturation": 0.0,
+        "bottom": 4780.0,
+        "thickness": 1200.0,
+        "source": 0.0,
+        "storage": -846.062116635452,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              5,
+              196,
+              198
+            ],
+            "head": 4731.971392712091,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              196,
+              200
+            ],
+            "head": 4782.07038408156,
+            "conductance": 1.260765413763248,
+            "outward_flow": -15.36171953955323,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              195,
+              199
+            ],
+            "head": 4771.264137118405,
+            "conductance": 7.067641622673373,
+            "outward_flow": -9.740568873745694,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              197,
+              199
+            ],
+            "head": 4723.985128995788,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              6,
+              196,
+              199
+            ],
+            "head": 4728.741244500637,
+            "conductance": 21.173186270719633,
+            "outward_flow": 871.1644050487622,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      }
+    },
+    {
+      "period": 4,
+      "timestep": 1,
+      "cell": [
+        5,
+        118,
+        129
+      ],
+      "absolute_head_difference": 0.0001783373745638528,
+      "conductivity": [
+        0.03019771,
+        0.03019771,
+        0.0023146318232175
+      ],
+      "hfb": [],
+      "native": {
+        "head": 4611.707457967138,
+        "physical_residual": -2.538058652135078e-11,
+        "hydraulic_diagonal": 5.436611179063076,
+        "equivalent_head_residual": -4.668457185074025e-12,
+        "saturation": 0.0,
+        "bottom": 4672.0,
+        "thickness": 1200.0,
+        "source": 0.0,
+        "storage": -113.40116021767712,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              5,
+              118,
+              128
+            ],
+            "head": 4611.418060638799,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              118,
+              130
+            ],
+            "head": 4585.607422374629,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              117,
+              129
+            ],
+            "head": 4623.079215879566,
+            "conductance": 2.106832489786039,
+            "outward_flow": -23.958389035884164,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              119,
+              129
+            ],
+            "head": 4575.270199763176,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              6,
+              118,
+              129
+            ],
+            "head": 4570.455602492199,
+            "conductance": 3.3297786892770365,
+            "outward_flow": 137.35954925358666,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      },
+      "darcywarp": {
+        "head": 4611.707279629763,
+        "physical_residual": -7.105427357601002e-13,
+        "hydraulic_diagonal": 5.436611172711585,
+        "equivalent_head_residual": -1.306958899923879e-13,
+        "saturation": 0.0,
+        "bottom": 4672.0,
+        "thickness": 1200.0,
+        "source": 0.0,
+        "storage": -113.40019196077492,
+        "storage_tangent": 0.0,
+        "boundary_outflow": 0.0,
+        "boundary_tangent": 0.0,
+        "boundary_outflows": {
+          "drn_outflow": 0.0,
+          "riv_outflow": 0.0,
+          "ghb_outflow": 0.0,
+          "reducing_wel_outflow": 0.0
+        },
+        "hydraulic_component_has_non_sfr_anchor": true,
+        "stream_reaches": [],
+        "neighbors": [
+          {
+            "cell": [
+              5,
+              118,
+              128
+            ],
+            "head": 4611.418060505555,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              118,
+              130
+            ],
+            "head": 4585.607422139378,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              117,
+              129
+            ],
+            "head": 4623.079215665284,
+            "conductance": 2.1068324834345478,
+            "outward_flow": -23.95876423917506,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              5,
+              119,
+              129
+            ],
+            "head": 4575.270199588263,
+            "conductance": 0.0,
+            "outward_flow": 0.0,
+            "vertical_pass_through": false
+          },
+          {
+            "cell": [
+              6,
+              118,
+              129
+            ],
+            "head": 4570.455602260847,
+            "conductance": 3.3297786892770365,
+            "outward_flow": 137.35895619995068,
+            "vertical_pass_through": false
+          }
+        ],
+        "sfr_outflow": 0.0
+      }
+    }
+  ]
+}
