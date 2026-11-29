@@ -93,12 +93,22 @@ class StreamCoupling2D:
         self.active = (model.active_host != 0)[None, ...]
         self.fixed = (model.bc_mask_host != 0)[None, ...]
         self.packages = packages
+        self.source_budget = None
         self.routers = []
         self.mappings = []
         positive = self.active[0] & (conductivity > 0.)
         east = positive[:, :-1] & positive[:, 1:]
         south = positive[:-1, :] & positive[1:, :]
         self.labels, count = _free_components(self.active[0] & ~self.fixed[0], east, south)
+        if model.wel_entries is not None:
+            from DARCY_WARP_PACKAGE.physics.wel import signed_rate_budget
+
+            free = self.labels != 0
+            recharge = np.asarray(model._recharge_input_host)[free] * model.dx ** 2
+            wells = model.wel_entries
+            well_rates = wells.rates[free[tuple(wells.cells.T)]]
+            self.source_budget = (
+                signed_rate_budget(rates=recharge), signed_rate_budget(rates=well_rates))
         size = self.active.size
         self.fp64_heads = wp.empty(size, dtype=wp.float64, device=self.device) if kernels.WP_FLOAT != wp.float64 else None
         self.rows = kernels.StreamRows()
@@ -108,7 +118,7 @@ class StreamCoupling2D:
         self.rows.components = wp.zeros(count + 1, dtype=wp.vec4d, device=self.device)
         self.rows.invalid = wp.zeros(1, dtype=wp.int32, device=self.device)
         self.rows.failed = wp.zeros(1, dtype=wp.int32, device=self.device)
-        self.rows.cell_flows = wp.empty((size, 7), dtype=wp.float64, device=self.device)
+        self.rows.cell_flows = wp.zeros((size, 7), dtype=wp.float64, device=self.device)
         self.rows.relative = budget_relative
         self.rows.head_tolerance = head_tolerance
         self.rows.epsilon = np.finfo(model.T_field_host.dtype).eps
@@ -213,12 +223,22 @@ class StreamCoupling2D:
                                          flows, strict=True):
             report[f"{name}_in"] = float(inflow)
             report[f"{name}_out"] = float(outflow)
-        incoming, outgoing = flows.sum(axis=0)
+        if self.source_budget is not None:
+            recharge, wells = self.source_budget
+            report.update(rcha_in=recharge["inflow"], rcha_out=recharge["outflow"],
+                          wel_in=wells["inflow"], wel_out=wells["outflow"])
+        incoming = sum(value for name, value in report.items() if name.endswith("_in"))
+        outgoing = sum(value for name, value in report.items() if name.endswith("_out"))
         report.update(total_in=float(incoming), total_out=float(outgoing),
                       total_in_with_storage=float(incoming), total_out_with_storage=float(outgoing),
                       in_minus_out=groundwater["in_minus_out"],
                       percent_discrepancy=modflow_percent_discrepancy(inflow=incoming, outflow=outgoing))
         return DataFrame([report])
+
+    def boundary_discharge(self):
+        """Return the evaluated drain and river volumetric outflow fields."""
+        rates = self.rows.cell_flows.numpy()[:, 2:4]
+        return tuple(rate.reshape(self.shape[1:]).copy() for rate in rates.T)
 
     def cell_rates(self, *, results):
         """Reduce accepted reach exchange to outward rate, slope, inflow and outflow grids."""

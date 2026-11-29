@@ -26,8 +26,9 @@ def test_steady_2d_streams_exchange_volumetric_rates(*, solver_device, routing_b
     top = np.full(shape, 7.)
     fixed_head = np.full(shape, 9.)
     with WarpDarcySolver(nx=2, ny=1, dx=20., device=solver_device) as model:
-        model.build_from_fields(T_field=top, R_field=0., active=np.ones(shape, dtype=bool),
-                                bc_mask=np.array([[True, False]]), bc_values=fixed_head)
+        model.build_from_fields(T_field=top, R_field=np.array([[0., .000125]]), active=np.ones(shape, dtype=bool),
+                                bc_mask=np.array([[True, False]]), bc_values=fixed_head,
+                                wel_entries=[((0, 1), -.05)])
         model.update_sfr_packages(packages=[package])
         head, info = model.solve(formulation="unconfined", initial_head=fixed_head, K_field=np.ones(shape),
                                  zbot_field=np.zeros(shape), ztop_field=top, acceptance_mode=acceptance_mode,
@@ -43,6 +44,8 @@ def test_steady_2d_streams_exchange_volumetric_rates(*, solver_device, routing_b
     assert result.groundwater_rhs.shape == shape
     assert result.groundwater_rhs[0, 1] == pytest.approx(-result.exchange.sum(), abs=1.e-12)
     assert info["budget_summary"]["in_minus_out"] == pytest.approx(0., abs=1e-9)
+    assert info["budget_summary"]["rcha_in"] == pytest.approx(.05, abs=1e-12)
+    assert info["budget_summary"]["wel_out"] == pytest.approx(.05, abs=1e-12)
     assert info["independent_audit_performed"] == (acceptance_mode == "independent")
 
 

@@ -612,17 +612,17 @@ def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
         from DARCY_WARP_PACKAGE.physics.drn_2d import drn_discharge_2d
         if streams is None:
             budget = compute_mass_balance_budget(
-            T_field=transmissivity,
-            R_field=np.asarray(model.R_field_host, dtype=np.float64),
-            head=head,
-            active=np.asarray(model.active_host, dtype=np.int32),
-            bc_mask=np.asarray(model.bc_mask_host, dtype=np.int32),
-            bc_values=np.asarray(model.bc_values_host, dtype=np.float64),
-            dx=float(model.dx), wel_entries=model.wel_entries,
-            recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
-            ghb_factor=model.ghb_factor_host if model.use_ghb else None,
-            **model._head_dependent_boundary_fields(),
-            case="unconfined_semismooth_newton_kcycle",
+                T_field=transmissivity,
+                R_field=np.asarray(model.R_field_host, dtype=np.float64),
+                head=head,
+                active=np.asarray(model.active_host, dtype=np.int32),
+                bc_mask=np.asarray(model.bc_mask_host, dtype=np.int32),
+                bc_values=np.asarray(model.bc_values_host, dtype=np.float64),
+                dx=float(model.dx), wel_entries=model.wel_entries,
+                recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
+                ghb_factor=model.ghb_factor_host if model.use_ghb else None,
+                **model._head_dependent_boundary_fields(),
+                case="unconfined_semismooth_newton_kcycle",
             )
             if storage_terms is not None:
                 budget = add_exact_storage_to_budget(budget, storage_terms.total)
@@ -630,7 +630,7 @@ def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
             balance = component_balance or streams.check_groundwater(head=operator.head_device)
             budget = streams.budget(groundwater=balance)
         accepted_drn_flux = np.zeros((ny, nx), dtype=np.float64)
-        if model.use_drn:
+        if streams is None and model.use_drn:
             accepted_drn_flux = drn_discharge_2d(
                 head=head,
                 elevation=np.asarray(model.drn_elev_host, dtype=np.float64),
@@ -639,11 +639,13 @@ def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
             )
         from DARCY_WARP_PACKAGE.physics.riv_2d import riv_discharge_2d
         accepted_riv_flux = np.zeros((ny, nx), dtype=np.float64)
-        if model.use_riv:
+        if streams is None and model.use_riv:
             accepted_riv_flux = riv_discharge_2d(
                 head=head, stage=model.riv_stage_host, bottom=model.riv_rbot_host,
                 conductance=model.riv_cond_host, mask=model.riv_mask_host,
                 device=model.device_str)
+        if streams is not None and (model.use_drn or model.use_riv):
+            accepted_drn_flux, accepted_riv_flux = streams.boundary_discharge()
         info = {
             "converged": bool(converged),
             "solver_type": "unconfined_semismooth_newton_kcycle",
