@@ -1,0 +1,89 @@
+{
+  "initial": {
+    "repetitions": 30,
+    "runs": [
+      {
+        "device": "cpu",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.0024957819007492316,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.39238591086662683,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": true,
+        "route_seconds_per_call": 0.3982095578995844,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      }
+    ]
+  },
+  "optimized": {
+    "repetitions": 15,
+    "runs": [
+      {
+        "device": "cpu",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.0017214183346368373,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.22868404366696873,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": true,
+        "route_seconds_per_call": 0.2285324196020762,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      }
+    ]
+  },
+  "fp64_optimized": {
+    "repetitions": 15,
+    "runs": [
+      {
+        "device": "cpu",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.0016406202029126385,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": false,
+        "route_seconds_per_call": 0.16173447146623707,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      },
+      {
+        "device": "cuda:0",
+        "cuda_graph": true,
+        "route_seconds_per_call": 0.1614928670693189,
+        "group_count": 1,
+        "reaches": 3000,
+        "outlet_reach_discharge": 2003.733084187395
+      }
+    ]
+  }
+}

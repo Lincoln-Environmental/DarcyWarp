@@ -118,15 +118,25 @@ solve clears transient storage terms.
 
 The MF6 6.6.2 contract covers default NPF connections and default Ss/Sy
 storage with Newton saturation smoothing. XT3D, variable CV, rewetting,
-perched flow and alternative STO options are outside this contract. SFR, UZF,
-transport, automatic dry-cell well-rate reduction and comprehensive
-drying/rewetting parity are not included. The original 3D promotion was qualified on CPU FP64;
+perched flow and alternative STO options are outside this contract. The
+layered formulation supports MF6 EVT/EVTA, convertible-cell WEL
+`AUTO_FLOW_REDUCE` and coupled MF6 SFR. Legacy SFR2, UZF, transport and
+comprehensive drying and rewetting parity remain unsupported. The original 3D
+promotion was qualified on CPU FP64, and
 subsequent GPU qualification and device-native history optimisations are
 now on `main`. The [current NPF GPU performance guide](../source/npf_gpu_native.rst)
 summarises final timings and acceptance. The
 [initial GPU qualification](3D_GPU_RELEASE_NOTES.md) remains available as
 historical evidence. GPU convergence still depends on the model and its
 explicit iteration budget.
+
+Pass `sfr_packages` to `build_from_layers()` and use
+`update_sfr_packages(packages=...)` between timesteps. Resident histories can
+take an `sfr_forcing` package tuple for each timestep while keeping network
+identity and channel-storage activation fixed. `sfr_state()` and
+`restore_sfr_state(states=...)` expose immutable, network-validated channel
+checkpoints. The [SFR verification report](SFR_PORT.md) describes the reach
+outputs and accepted storage conventions.
 
 Transient NPF also offers `npf_device_native=True` for device acceptance
 and persistent hierarchy refresh, and `solve_transient_npf()` for

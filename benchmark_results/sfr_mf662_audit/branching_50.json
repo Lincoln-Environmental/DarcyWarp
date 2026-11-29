@@ -1,0 +1,186 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "solve_seconds": 0.0022742458968423307,
+    "solve_timesteps": [
+      {
+        "kper": 1,
+        "kstp": 1,
+        "iteration_seconds": 0.0008058999665081501
+      },
+      {
+        "kper": 2,
+        "kstp": 1,
+        "iteration_seconds": 0.0004860939807258546
+      },
+      {
+        "kper": 2,
+        "kstp": 2,
+        "iteration_seconds": 0.0004732490051537752
+      },
+      {
+        "kper": 2,
+        "kstp": 3,
+        "iteration_seconds": 0.0005090029444545507
+      }
+    ],
+    "timing_build": "MF6 6.6.2, monotonic-wall-clock profiler, GCC 16.2.0"
+  },
+  "runs": {
+    "cpu": {
+      "solve_seconds": 0.1313676789868623,
+      "independent_acceptance_seconds": 0.00965642707888037,
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 7,
+      "krylov_iterations": 27,
+      "accepted_steps": 4,
+      "failure": null,
+      "sfr": {
+        "stream": {
+          "stage": {
+            "count": 200,
+            "maximum": 4.440892098500626e-14,
+            "rms": 1.5659167403757434e-14
+          },
+          "exchange": {
+            "count": 200,
+            "maximum": 1.9605117529408744e-10,
+            "rms": 4.9771299069366054e-11
+          },
+          "outlet": {
+            "count": 200,
+            "maximum": 8.267306839115918e-10,
+            "rms": 8.356942436476183e-11
+          },
+          "storage": {
+            "count": 200,
+            "maximum": 2.261524301161444e-12,
+            "rms": 8.229488589832689e-13
+          },
+          "storage_volume": {
+            "count": 200,
+            "maximum": 2.615685446016869e-12,
+            "rms": 9.364329746935592e-13
+          },
+          "rainfall": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "runoff": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "evaporation": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "connection_flows": {
+            "count": 260,
+            "maximum": 8.285496733151376e-10,
+            "rms": 3.2567240783274415e-10
+          }
+        }
+      },
+      "physical": {
+        "storage_max": 2.7755575615628914e-15,
+        "network_residual": 1.312183947193039e-09,
+        "exchange_balance_max": 0.0,
+        "continuity_scaled_rms": 1.4181030645705405e-07,
+        "continuity_max": 5.874981057196749e-11,
+        "surface_max": 0.0,
+        "continuity_rms": 3.3574833065923295e-11,
+        "storage_volume_max": 0.0,
+        "exchange_max": 0.0,
+        "depth_max": 2.7755575615628914e-17
+      },
+      "head": {
+        "steps": 4,
+        "count": 576,
+        "maximum": 3.3209044403292864e-09,
+        "rms": 8.132797398274467e-10
+      }
+    },
+    "cuda:0": {
+      "solve_seconds": 0.03773176996037364,
+      "independent_acceptance_seconds": 0.009607150976080447,
+      "warp_pool_peak_mib": 0.241455078125,
+      "outer_iterations": 7,
+      "krylov_iterations": 27,
+      "accepted_steps": 4,
+      "failure": null,
+      "sfr": {
+        "stream": {
+          "stage": {
+            "count": 200,
+            "maximum": 4.440892098500626e-14,
+            "rms": 1.5659167403757434e-14
+          },
+          "exchange": {
+            "count": 200,
+            "maximum": 1.9605064099925684e-10,
+            "rms": 4.977126432078277e-11
+          },
+          "outlet": {
+            "count": 200,
+            "maximum": 8.267306839115918e-10,
+            "rms": 8.356942436476183e-11
+          },
+          "storage": {
+            "count": 200,
+            "maximum": 2.261524301161444e-12,
+            "rms": 8.229698001325596e-13
+          },
+          "storage_volume": {
+            "count": 200,
+            "maximum": 2.615685446016869e-12,
+            "rms": 9.363908047839333e-13
+          },
+          "rainfall": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "runoff": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "evaporation": {
+            "count": 200,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "connection_flows": {
+            "count": 260,
+            "maximum": 8.285496733151376e-10,
+            "rms": 3.2567160128625227e-10
+          }
+        }
+      },
+      "physical": {
+        "storage_max": 2.7755575615628914e-15,
+        "network_residual": 1.3122912479444394e-09,
+        "exchange_balance_max": 0.0,
+        "continuity_scaled_rms": 1.4181030136569735e-07,
+        "continuity_max": 5.874981057196749e-11,
+        "surface_max": 0.0,
+        "continuity_rms": 3.3574829401930856e-11,
+        "storage_volume_max": 0.0,
+        "exchange_max": 0.0,
+        "depth_max": 2.7755575615628914e-17
+      },
+      "head": {
+        "steps": 4,
+        "count": 576,
+        "maximum": 3.3209097693998046e-09,
+        "rms": 8.13279167592339e-10
+      }
+    }
+  },
+  "solver_revision": "1d17a58"
+}

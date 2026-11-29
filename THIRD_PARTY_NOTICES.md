@@ -70,13 +70,19 @@ DarcyWarp.
 NVIDIA does not sponsor, endorse or certify DarcyWarp.
 
 
-## Experimental streamflow routing translations
+## Streamflow routing and evapotranspiration translations
 
-The isolated development modules DARCY_WARP_PACKAGE/physics/sfr.py and
-DARCY_WARP_PACKAGE/physics/sfr_kernels.py adapt selected numerical routines
-from the USGS MODFLOW 6.6.2 SFR source (CC0-1.0, subject to the upstream
-licence qualifications). Their AGPL-3.0-or-later implementations are
-not an official USGS release. The legacy SFR2 infiltration equations
-reference USGS MODFLOW-2005 gwf2sfr7.f (source provenance and version
-identified in [docs/SFR_PORT.md](docs/SFR_PORT.md)). This is an incomplete
-development port, not a claim of full SFR or SFR2 compatibility.
+`physics/sfr.py`, `physics/sfr_kernels.py`, and `physics/sfr_xsections.py`
+adapt SFR routines from USGS MODFLOW 6.6.2, including the steady, constant-stage
+and transient reach submodules, `GwfSfrCommon.f90`, `SfrCrossSectionUtils.f90`,
+and `SmoothingFunctions.f90`. `physics/evt_3d.py` and the corresponding NPF
+kernels adapt the groundwater EVT equations in `gwf-evt.f90`. These adaptations
+carry the AGPL-3.0-or-later licence. The upstream CC0-1.0 attribution and USGS
+licence qualifications are described above.
+
+The legacy SFR2 infiltration and wave-initialization routines also reference
+the official USGS MODFLOW-NWT 1.3.0 source, `src/gwf2sfr7_NWT.f`, at
+[commit d21872ae](https://github.com/MODFLOW-ORG/mfnwt/blob/d21872ae899b2401680a7213211f774443521853/src/gwf2sfr7_NWT.f).
+The NWT repository declares [CC0](https://github.com/MODFLOW-ORG/mfnwt#disclaimer).
+See [the SFR verification report](docs/SFR_PORT.md) for the sources, numerical
+scope and remaining work.

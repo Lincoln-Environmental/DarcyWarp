@@ -1,0 +1,290 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "solve_timesteps": [
+      {
+        "kper": 1,
+        "kstp": 1,
+        "iteration_seconds": 87.75024051399669
+      },
+      {
+        "kper": 2,
+        "kstp": 1,
+        "iteration_seconds": 3.459523148019798
+      },
+      {
+        "kper": 2,
+        "kstp": 2,
+        "iteration_seconds": 2.411178354988806
+      },
+      {
+        "kper": 2,
+        "kstp": 3,
+        "iteration_seconds": 2.613692442944739
+      }
+    ],
+    "solve_seconds": 96.23463445995003,
+    "timing_build": "MF6 6.6.2, monotonic-wall-clock profiler, GCC 16.2.0",
+    "profiled_vs_stock_heads": {
+      "steps": 4,
+      "count": 4000000,
+      "maximum": 1.8403056856186595e-12,
+      "rms": 7.756872449045865e-13
+    }
+  },
+  "runs": {
+    "cuda:0": {
+      "independent_acceptance_seconds": 4.02210338099394,
+      "warp_pool_peak_mib": 1570.0307235717773,
+      "accepted_steps": 4,
+      "outer_iterations": 10,
+      "krylov_iterations": 61,
+      "head": {
+        "steps": 4,
+        "count": 4000000,
+        "maximum": 3.291054824217099e-07,
+        "rms": 2.0778728959678246e-07
+      },
+      "stream": {
+        "stream": {
+          "stage": {
+            "count": 12000,
+            "maximum": 1.3652154962073837e-09,
+            "rms": 4.6219986313971814e-10
+          },
+          "exchange": {
+            "count": 12000,
+            "maximum": 1.3392671291412306e-08,
+            "rms": 9.431286494204462e-09
+          },
+          "outlet": {
+            "count": 12000,
+            "maximum": 2.54768476679601e-05,
+            "rms": 2.4881062882300624e-07
+          },
+          "storage": {
+            "count": 12000,
+            "maximum": 1.0965310881516643e-08,
+            "rms": 6.426510432251445e-09
+          },
+          "storage_volume": {
+            "count": 12000,
+            "maximum": 8.191288713987888e-08,
+            "rms": 2.7731991695933318e-08
+          },
+          "rainfall": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "runoff": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "evaporation": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "connection_flows": {
+            "count": 11996,
+            "maximum": 2.547667259023001e-05,
+            "rms": 8.610585717278033e-06
+          }
+        }
+      },
+      "physical": [
+        [
+          {
+            "accepted": true,
+            "continuity_max": 1.1365214325209649e-13,
+            "continuity_rms": 6.46692575390589e-14,
+            "continuity_scaled_rms": 1.6265105804158387e-10,
+            "exchange_max": 0.0,
+            "network_residual": -2.7053496771890957e-13,
+            "storage_max": 0.0,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 0.0,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 6.00106093290309e-11,
+            "continuity_rms": 3.308527477741947e-11,
+            "continuity_scaled_rms": 8.260489936507266e-08,
+            "exchange_max": 0.0,
+            "network_residual": -8.063276814122833e-08,
+            "storage_max": 6.661338147750939e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 3.6344899312368284e-11,
+            "continuity_rms": 1.6948436574086744e-11,
+            "continuity_scaled_rms": 4.1989900659430305e-08,
+            "exchange_max": 0.0,
+            "network_residual": -2.5882128873921592e-08,
+            "storage_max": 6.661338147750939e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 2.5517310486833367e-11,
+            "continuity_rms": 1.2824573531662371e-11,
+            "continuity_scaled_rms": 3.1788641339979744e-08,
+            "exchange_max": 0.0,
+            "network_residual": -2.145705000229501e-08,
+            "storage_max": 8.881784197001252e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ]
+      ],
+      "solve_seconds": 1.5447564899805002
+    },
+    "cpu": {
+      "independent_acceptance_seconds": 3.99800325097749,
+      "warp_pool_peak_mib": null,
+      "accepted_steps": 4,
+      "outer_iterations": 10,
+      "krylov_iterations": 70,
+      "head": {
+        "steps": 4,
+        "count": 4000000,
+        "maximum": 3.2706569541574027e-07,
+        "rms": 2.0643966360118347e-07
+      },
+      "stream": {
+        "stream": {
+          "stage": {
+            "count": 12000,
+            "maximum": 1.3560548239865966e-09,
+            "rms": 4.5907053695116785e-10
+          },
+          "exchange": {
+            "count": 12000,
+            "maximum": 1.3302743333970524e-08,
+            "rms": 9.3670199340442e-09
+          },
+          "outlet": {
+            "count": 12000,
+            "maximum": 2.530590563765145e-05,
+            "rms": 2.4714793477262477e-07
+          },
+          "storage": {
+            "count": 12000,
+            "maximum": 1.0890774948535409e-08,
+            "rms": 6.382761705382966e-09
+          },
+          "storage_volume": {
+            "count": 12000,
+            "maximum": 8.136327345198424e-08,
+            "rms": 2.7544232483485162e-08
+          },
+          "rainfall": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "runoff": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "evaporation": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "connection_flows": {
+            "count": 11996,
+            "maximum": 2.5305730787295033e-05,
+            "rms": 8.55227951823717e-06
+          }
+        }
+      },
+      "physical": [
+        [
+          {
+            "accepted": true,
+            "continuity_max": 1.1354459039658593e-13,
+            "continuity_rms": 6.622136132252605e-14,
+            "continuity_scaled_rms": 1.6656304583556454e-10,
+            "exchange_max": 0.0,
+            "network_residual": -7.546800129401088e-12,
+            "storage_max": 0.0,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 0.0,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 5.995499235966761e-11,
+            "continuity_rms": 3.308599704767671e-11,
+            "continuity_scaled_rms": 8.260666268115794e-08,
+            "exchange_max": 0.0,
+            "network_residual": -8.062992437780914e-08,
+            "storage_max": 6.661338147750939e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 3.637936479838899e-11,
+            "continuity_rms": 1.6950361692219868e-11,
+            "continuity_scaled_rms": 4.1994719274224785e-08,
+            "exchange_max": 0.0,
+            "network_residual": -2.5879945838376724e-08,
+            "storage_max": 8.881784197001252e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ],
+        [
+          {
+            "accepted": true,
+            "continuity_max": 2.553338790400872e-11,
+            "continuity_rms": 1.2825309117021845e-11,
+            "continuity_scaled_rms": 3.1790339883955545e-08,
+            "exchange_max": 0.0,
+            "network_residual": -2.1461298851858208e-08,
+            "storage_max": 6.661338147750939e-15,
+            "storage_volume_max": 0.0,
+            "surface_max": 0.0,
+            "depth_max": 8.326672684688674e-17,
+            "exchange_balance_max": 0.0
+          }
+        ]
+      ],
+      "solve_seconds": 24.749972303048708
+    }
+  },
+  "solver_revision": "1d17a58"
+}

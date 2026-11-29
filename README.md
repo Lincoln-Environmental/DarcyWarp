@@ -103,7 +103,7 @@ it shows a numerical solution and its analytical reference, not field observatio
 | --- | --- | --- | --- |
 | 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, Picard, semismooth Newton; experimental FAS |
 | 3D legacy Cartesian | Uniform layers, `(nz, ny, nx)` | Confined or unconfined, steady or transient; native GHB | Classic and fast K-cycle; opt-in confined FGMRES |
-| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)` | Confined or convertible, steady or backward-Euler transient Ss/Sy; native GHB, DRN, RIV and explicit WEL | K-cycle-preconditioned FGMRES by default; direct confined fast path; explicit diagonal reference; device-resident transient history |
+| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)` | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, WEL, EVT/EVTA and coupled MF6 SFR | K-cycle-preconditioned FGMRES by default, direct confined fast path, explicit diagonal reference and device-resident transient history |
 
 All formulations run on CPU or NVIDIA CUDA using Warp and support active-cell
 and fixed-head masks. In 2D and 3D, pass surface recharge as `R_field`
@@ -118,8 +118,10 @@ to mixed-fast execution: FP32 K-cycle preconditioning with FP64 heads,
 residuals, outer FGMRES and physical acceptance. Native NPF history calls
 can select mixed precision explicitly.
 
-SFR, UZF and transport are outside the supported scope, along with legacy
-Cartesian and experimental terrain DRN/RIV and comprehensive drying/rewetting parity.
+The [SFR verification report](docs/SFR_PORT.md) lists the MF6 SFR inputs
+implemented, model dependencies and measured comparisons. Legacy SFR2 model
+execution, UZF, transport and comprehensive drying and rewetting parity
+remain outside the supported scope.
 
 See [2D solver selection](source/capabilities.rst),
 [structured 3D models](docs/3D_CARTESIAN_NPF.md) and

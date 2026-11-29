@@ -290,8 +290,13 @@ independent MF6 checks and timing boundaries. The fast history is
 opt-in, and its measured runtime is not a library-default guarantee.
 Transformed terrain is archived research outside the maintained solver tree.
 
-SFR, UZF and transport are outside scope, along with legacy Cartesian and
-experimental terrain DRN/RIV and comprehensive drying/rewetting parity.
+The layered 3D NPF formulation supports MF6 EVT and EVTA groundwater
+evapotranspiration and development support for native MF6 SFR routing.
+The SFR solver couples individual reach fluxes to groundwater, supports
+optional kinematic-wave channel storage, and reports accepted reach budgets.
+Legacy SFR2, UZF and transport remain outside the supported import contract.
+See the `SFR verification report <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/SFR_PORT.md>`_
+for supported inputs and the results of native comparisons.
 Historical 2D regional comparisons
 did not all meet the preferred ``1e-6 m`` maximum head-error target, and
 particular Chebyshev configurations have known convergence limitations on

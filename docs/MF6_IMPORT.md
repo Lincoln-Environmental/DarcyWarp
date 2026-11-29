@@ -105,7 +105,20 @@ head is written to the accepted output.
   their original rates and package fractions, including across stress periods.
   The report records requested and realised reducing-well outflow separately
   from ordinary signed WEL source budgets.
-- TDIS fixed timesteps (including TSMULT) and steady/transient transitions.
+- EVT and EVTA provide MF6 groundwater evapotranspiration, including list
+  segments, optional surface-rate fraction and array receiving layers. The
+  3D solver retains individual EVT records and sums their volumetric fluxes
+  per cell. The result reports realised EVT inflow, outflow and net rate.
+- SFR supports wide and tabular channel sections, per-reach groundwater
+  exchange, diversion priorities, separate rainfall, runoff and evaporation,
+  fixed-stage and inactive reaches, and optional kinematic channel storage.
+  Period inputs can change upstream fractions, roughness, streambed
+  conductivity and TAB6 sections. Accepted reach stages, depths, flows and
+  storage appear in `sfr_reaches`. The run-level `sfr_topology` maps connection
+  and diversion arrays to zero-based reach indices. See [SFR implementation and verification](SFR_PORT.md).
+- TDIS fixed timesteps (including TSMULT), zero-duration steady initialization
+  and steady/transient transitions. Supported scalar TS6 inputs are evaluated
+  over the original timestep interval.
   Inherited periods and explicitly empty list stress periods are distinguished.
 - MF6 row/layer ordering and original model length/time units are retained.
   DarcyWarp uses its own solver and acceptance controls rather than IMS.
@@ -118,8 +131,9 @@ head is written to the accepted output.
 Unsupported packages or physical options raise UnsupportedMF6Model rather
 than being silently substituted. Current exclusions include DISV/DISU,
 vertical pass-through cells, active-cell pinch-outs, rotated anisotropy, XT3D, alternative
-conductance/storage options, time-series inputs, auxiliary multipliers, ATS,
-SFR/UZF and coupled models. GHB, WEL, DRN, RIV and RCH list entries on
+conductance/storage options, time-array series, ATS, UZF, MVR and coupled
+multi-model simulations. SFR settings outside the supported contract are
+reported by package and keyword. GHB, WEL, DRN, RIV and RCH list entries on
 CHD cells are suppressed, matching native MF6 zero exchange on prescribed
 heads. These suppressed records are counted by package and stress period.
 List stresses on IDOMAIN=0 cells are invalid in native MF6 and are rejected
