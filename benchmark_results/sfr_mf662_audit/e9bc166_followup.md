@@ -39,7 +39,9 @@ An immutable snapshot containing the final safeguard change passed 223
 tests in CPU mode, with 9 skips and 10 legacy-grid comparisons deselected.
 The matching frozen CUDA run passed 232 tests with 10 deselections.
 After the auxiliary reset change, the affected suites passed 140 on CUDA
-and 136 on CPU with four CUDA-only skips in CPU mode.
+and 136 on CPU with four CUDA-only skips in CPU mode. The final immutable
+selection passed 233 on CUDA and 224 on CPU. The CPU run had 9 skips and
+both runs deselected the same 10 long legacy-grid comparisons.
 
 | Model | Accepted steps CPU and CUDA | CUDA max / RMS head difference | Result |
 | --- | ---: | ---: | --- |
@@ -48,7 +50,7 @@ and 136 on CPU with four CUDA-only skips in CPU mode.
 | `test029_lgrsfr_parent` | 1 | `1.93e-5 / 5.83e-7` | Original input converges in 115 nonlinear iterations. Stock head gate remains outside target. |
 | `test029_lgrsfr_parent`, tighter native IMS | 1 | `1.84e-8 / 3.63e-10` | Same physical model. DarcyWarp groundwater RMS flow residual `2.35e-9`, max reach continuity `3.33e-16`. |
 | `sfr-wetperim` | 2 | `2.27e-7 / 1.08e-7 m` after datum alignment | Raw maximum `0.01751 m`; initial floating datum offset `0.01751 m`; maximum drift `7.91e-16 m`. |
-| `test_gwf_rch02`, DIS pass-through | 1 | `5.66e-7 / 3.61e-7 m` | CPU max / RMS `6.98e-9 / 3.97e-9 m`. |
+| `test_gwf_rch02`, DIS pass-through | 1 | `5.66e-7 / 3.61e-7` | CPU max / RMS `6.98e-9 / 3.97e-9` in model length units. |
 | `test036_twrihfb_nr`, HFB | 1 | `9.19e-6 / 5.04e-6 m` | Original input converges. A tighter native IMS run gives `1.74e-7 / 1.04e-7 m` on both backends. |
 
 The complete SFR-oriented official inventory recorded 69 native completed
@@ -111,7 +113,8 @@ gave RMS groundwater residual `1.69e-7 ft³/day` and signed imbalance
 `1.24e-3`/`5.59e-5 ft` against archived MF6 6.1.0 and
 `1.90e-3`/`7.14e-5 ft` against MF6 6.6.2. The second reference used a
 separate scratch copy with losslessly converted binary record headers and
-unchanged physical data. The next step exposed RCHA and EVTA auxiliary
+unchanged numerical inputs. That native run also completed all 661 steps.
+The next step exposed RCHA and EVTA auxiliary
 multiplier inheritance. In the version with incorrect forcing, the
 period-2 head maximum/RMS differences against MF6 6.6.2 were `606.35`/
 `6.23 ft`. `bndgrid_reset` confirms that MF6 6.6.2 resets AUXVAR before
@@ -119,7 +122,9 @@ reading each new block, so these two array packages apply zero flux in
 that period. With the corrected importer, the independent DarcyWarp
 groundwater RMS residual at the same native endpoint dropped from
 `841.83` to `1.35e-3 ft³/day`. The full 661-step regional comparison and
-the preferred head tolerance remain open.
+the preferred head tolerance remain open. The corrected DarcyWarp rerun
+accepted period 1 with `6.04e-11` relative imbalance and proceeded to
+period 2.
 
 The original `Sfr2weltab` ran to normal termination under MODFLOW-NWT
 1.3.0. DarcyWarp covers legacy infiltration, moisture-dependent

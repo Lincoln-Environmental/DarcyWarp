@@ -330,7 +330,7 @@ against native MF6. The routing backend remains explicitly selectable.
   at period 2. The importer now follows the pinned 6.6.2 behavior.
   Regional history and the preferred head tolerance remain unqualified.
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
-  `6.98e-9`/`3.97e-9 m` on CPU and `5.66e-7`/`3.61e-7 m` on CUDA.
+  `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
   maximum/RMS head differences of `9.19e-6`/`5.04e-6 m` against stock MF6
   controls and `1.74e-7`/`1.04e-7 m` against a tighter native IMS run
