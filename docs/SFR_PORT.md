@@ -328,7 +328,10 @@ against native MF6. The routing backend remains explicitly selectable.
   The archived 6.1.0 run reached all 661 timesteps. A separate 6.6.2 run
   with equivalent binary headers exposed an RCHA/EVTA auxiliary reset
   at period 2. The importer now follows the pinned 6.6.2 behavior.
-  Regional history and the preferred head tolerance remain unqualified.
+  The corrected CUDA rerun accepted 11 of 661 steps. Across those steps,
+  maximum/RMS head differences against MF6 6.6.2 were `0.0615405`/`8.752e-5 ft`.
+  The run ended during period 12 without a recorded solver failure.
+  The full regional history and preferred head tolerance remain unqualified.
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with

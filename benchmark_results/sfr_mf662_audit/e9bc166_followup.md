@@ -38,6 +38,8 @@ both backends.
 An immutable snapshot containing the final safeguard change passed 223
 tests in CPU mode, with 9 skips and 10 legacy-grid comparisons deselected.
 The matching frozen CUDA run passed 232 tests with 10 deselections.
+The full CPU suite on the earlier `f72b64c` snapshot finished with 233
+passed and 9 skipped. That snapshot precedes the array auxiliary reset fix.
 After the auxiliary reset change, the affected suites passed 140 on CUDA
 and 136 on CPU with four CUDA-only skips in CPU mode. The final immutable
 selection passed 233 on CUDA and 224 on CPU. The CPU run had 9 skips and
@@ -121,10 +123,13 @@ period-2 head maximum/RMS differences against MF6 6.6.2 were `606.35`/
 reading each new block, so these two array packages apply zero flux in
 that period. With the corrected importer, the independent DarcyWarp
 groundwater RMS residual at the same native endpoint dropped from
-`841.83` to `1.35e-3 ft³/day`. The full 661-step regional comparison and
-the preferred head tolerance remain open. The corrected DarcyWarp rerun
-accepted period 1 with `6.04e-11` relative imbalance and proceeded to
-period 2.
+`841.83` to `1.35e-3 ft³/day`. The corrected CUDA rerun accepted 11 of
+661 steps. Across 2,749,956 valid cell-head comparisons over those saved
+steps, the maximum and RMS differences against MF6 6.6.2 were
+`0.0615405 ft` and `8.752e-5 ft`. The highest relative cell imbalance among
+the accepted steps was `1.12351e-10`. The process ended during period 12
+with no solver failure recorded. The full regional comparison and the
+preferred head tolerance remain open.
 
 The original `Sfr2weltab` ran to normal termination under MODFLOW-NWT
 1.3.0. DarcyWarp covers legacy infiltration, moisture-dependent
