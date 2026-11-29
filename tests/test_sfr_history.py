@@ -66,6 +66,11 @@ def test_sfr_resident_history_and_restart(*, solver_device, use_graph, native_re
     with build_history_model(solver_device=solver_device, package=original, initial=head0) as model:
         contiguous, info = model.solve_transient_npf(head_prev=head0, dt=durations, sfr_forcing=settings, **storage)
         assert info['converged']
+        router = model._session._npf662_workspace_holder['workspace'].sfr_routers[0]
+        checkpoint = info['sfr_states'][0]
+        assert router.resident_state is checkpoint
+        np.testing.assert_array_equal(router.channel.upstream.numpy(), checkpoint.upstream)
+        np.testing.assert_array_equal(router.channel.downstream.numpy(), checkpoint.downstream)
     np.testing.assert_allclose(contiguous, expected_heads, atol=1.e-9, rtol=0.)
     for expected, period in zip(expected_results, info['periods'], strict=True):
         actual = period['sfr_results'][0]

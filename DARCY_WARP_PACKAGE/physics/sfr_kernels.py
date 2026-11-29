@@ -211,6 +211,26 @@ class ChannelData:
     max_picard: int
 
 
+@wp.kernel(enable_backward=False)
+def _advance_channel(
+    channel: ChannelData, status: wp.array(dtype=wp.int32), routed_upstream: wp.array(dtype=wp.float64),
+    routed_downstream: wp.array(dtype=wp.float64), transient: bool,
+):
+    """Commit the routed endpoint arrays to the device's accepted channel state.
+
+    :param channel: Resident buffers containing the previously accepted endpoint flows.
+    :param status: Current reach status.
+    :param routed_upstream: Upstream discharge of the accepted trial.
+    :param routed_downstream: Downstream discharge of the accepted trial.
+    :param transient: Whether the native transient routing updated upstream endpoint discharge.
+    :return: None.
+    """
+    i = wp.tid()
+    if transient and status[i] == 1:
+        channel.upstream[i] = routed_upstream[i]
+    channel.downstream[i] = routed_downstream[i]
+
+
 @wp.struct
 class ReachConnections:
     """Sparse ordinary and diversion connections with per-edge discharges."""
@@ -667,6 +687,7 @@ class SFRRouter:
         self.device = wp.get_device(ident=device)
         self.graph_enabled = bool(use_graph and self.device.is_cuda)
         self.graph = None
+        self.resident_state = None
         self.count = len(mapping)
         offsets = np.zeros(self.count + 1, dtype=np.int32)
         np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
@@ -732,9 +753,21 @@ class SFRRouter:
         :return: None.
         """
         self.channel.dt.fill_(value=0.0 if timestep is None else timestep)
-        if timestep is not None:
+        if previous is not None and previous is not self.resident_state:
             self.channel.upstream.assign(previous.upstream)
             self.channel.downstream.assign(previous.downstream)
+            self.resident_state = previous
+
+    def accept_channel(self, *, state, timestep):
+        """Advance the persistent previous-state buffers after public acceptance.
+
+        :param state: Immutable host checkpoint of the same accepted trial.
+        :param timestep: Routing step duration or None for steady routing.
+        :return: None.
+        """
+        wp.launch(kernel=_advance_channel, dim=self.count, device=self.device,
+                  inputs=[self.channel, self.modes.status, self.upstream, self.outflow, timestep is not None])
+        self.resident_state = state
 
     def _launch(self):
         """Enqueue the routing groups in dependency order.

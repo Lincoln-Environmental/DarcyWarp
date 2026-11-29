@@ -89,14 +89,18 @@ def accept_sfr_step(*, model, packages, info):
         return
     from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
+    workspace = model._session._npf662_workspace_holder['workspace']
     updated = {}
-    for index, (package, routed) in enumerate(zip(packages, info['sfr_results'], strict=True)):
+    for index, (package, routed, router) in enumerate(
+            zip(packages, info['sfr_results'], workspace.sfr_routers, strict=True)):
         if package.previous is not None:
             # MF6 usinflow is assigned by sfr_calc_transient alone.
             upstream = (np.where(package.reach_status == 1, routed.upstream, package.previous.upstream)
                         if package.timestep is not None else package.previous.upstream)
-            updated[index, package.network] = ChannelState(upstream=upstream, downstream=routed.outflow,
+            checkpoint = ChannelState(upstream=upstream, downstream=routed.outflow,
                 network_id=package.network.fingerprint)
+            router.accept_channel(state=checkpoint, timestep=package.timestep)
+            updated[index, package.network] = checkpoint
     model._sfr_states = updated
 
 
