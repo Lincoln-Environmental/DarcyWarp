@@ -109,8 +109,9 @@ def test_network_masks():
     np.testing.assert_array_equal(result.groundwater_rhs, 0.0)
 
 
-def test_warp_steady_matches_python(solver_device):
+def test_warp_steady_matches_python(request):
     pytest.importorskip("warp")
+    solver_device = request.getfixturevalue("solver_device")
     network, heads, inflow, lateral = network_fixture()
     reference = network.solve_steady(heads, inflow=inflow, lateral=lateral)
     for device in dict.fromkeys(("cpu", solver_device)):
@@ -175,3 +176,42 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
     assert result.stage[0] == pytest.approx(float(stage.ravel()[0]), abs=1.0e-7)
     assert result.exchange[0] == pytest.approx(gain, abs=1.0e-7)
     assert result.outflow[0] == pytest.approx(outlet, abs=1.0e-7)
+
+
+def test_warp_kinematic_and_sfr2_primitives(request):
+    wp = pytest.importorskip("warp")
+    from DARCY_WARP_PACKAGE.physics import sfr_kernels
+
+    @wp.kernel
+    def evaluate(waves: wp.array2d(dtype=wp.int32), result: wp.array2d(dtype=wp.float64)):
+        i = wp.tid()
+        courant = wp.float64(0.5)
+        if i == 1:
+            courant = wp.float64(2.0)
+        result[i, 0] = sfr_kernels.kinematic_residual(
+            wp.float64(1.0), wp.float64(2.0), wp.float64(3.0), wp.float64(5.0),
+            wp.float64(0.2), wp.float64(0.3), wp.float64(0.4), wp.float64(0.7),
+            wp.float64(0.02), wp.float64(100.0), wp.float64(0.7),
+            wp.float64(10.0), courant)
+        result[i, 1] = sfr_kernels.kinematic_storage(
+            wp.float64(0.2), wp.float64(0.3), wp.float64(0.4), wp.float64(0.7),
+            wp.float64(100.0), wp.float64(10.0), courant)
+        bottom_flow = sfr_kernels.sfr2_bottom_flow(
+            wp.float64(0.5), wp.float64(0.1), wp.float64(0.05),
+            wp.float64(2.0), wp.float64(0.5), wp.float64(20.0),
+            wp.float64(10.0), wp.float64(1.0e-8), waves, i, 100, 10,
+            wp.float64(0.0), wp.float64(1.0e-12))
+        result[i, 2] = bottom_flow
+        result[i, 3] = sfr_kernels.sfr2_rectangular_infiltration(
+            wp.float64(0.5), wp.float64(0.1), wp.float64(0.05),
+            wp.float64(0.5), wp.float64(2.0), wp.float64(10.0),
+            wp.float64(0.2), bottom_flow)
+
+    expected = np.array([[0.027, 3.0, 1.0, 0.01],
+                         [0.02, -2.0, 0.0, 0.0]])
+    solver_device = request.getfixturevalue("solver_device")
+    for device in dict.fromkeys(("cpu", solver_device)):
+        waves = wp.array(np.array([[10], [80]], dtype=np.int32), dtype=wp.int32, device=device)
+        result = wp.zeros((2, 4), dtype=wp.float64, device=device)
+        wp.launch(evaluate, dim=2, inputs=[waves], outputs=[result], device=device)
+        np.testing.assert_allclose(result.numpy(), expected, rtol=1.0e-12, atol=1.0e-12)
