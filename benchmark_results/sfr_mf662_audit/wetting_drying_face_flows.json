@@ -1,0 +1,46 @@
+{
+  "middle_humboldt": {
+    "saved_timesteps": 1,
+    "native_flow_source": "FLOW-JA-FACE",
+    "all_faces": {
+      "count": 653829,
+      "maximum": 0.5105036783329524,
+      "rms": 0.0071096909954186435
+    },
+    "adjacent_to_dry": {
+      "count": 207458,
+      "maximum": 0.10380864410394963,
+      "rms": 0.0010657798765742368
+    }
+  },
+  "test028_sfr_rewet_nr": {
+    "cpu": {
+      "saved_timesteps": 41,
+      "native_flow_source": "native HEAD evaluated with the imported DarcyWarp face law",
+      "all_faces": {
+        "count": 4182,
+        "maximum": 0.008480120216972864,
+        "rms": 0.00020150324127908486
+      },
+      "adjacent_to_dry": {
+        "count": 297,
+        "maximum": 0.0029603275388581096,
+        "rms": 0.00034264911649413676
+      }
+    },
+    "cuda_0": {
+      "saved_timesteps": 41,
+      "native_flow_source": "native HEAD evaluated with the imported DarcyWarp face law",
+      "all_faces": {
+        "count": 4182,
+        "maximum": 0.008479920099262017,
+        "rms": 0.00020151062634279405
+      },
+      "adjacent_to_dry": {
+        "count": 297,
+        "maximum": 0.0029603258735733107,
+        "rms": 0.00034270613673572986
+      }
+    }
+  }
+}

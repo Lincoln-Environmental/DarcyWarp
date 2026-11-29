@@ -2,6 +2,7 @@
 """Inspect large head differences using the physical equations of an MF6 input."""
 
 from argparse import ArgumentParser
+from contextlib import nullcontext
 from pathlib import Path
 import json
 
@@ -176,6 +177,98 @@ def diagnose(*, workspace, darcywarp_heads, native_heads, output, top_cells):
                   rms=np.sqrt(squared / count) if count else None, length_units=model.length_units,
                   time_units=model.time_units, cells=inspected)
     output.write_text(json.dumps(_serialisable_controls(report), indent=2, allow_nan=False) + "\n")
+
+
+def compare_saved_face_flows(*, workspace, darcywarp_heads, native_budget, native_grid, native_heads=None):
+    """Compare reconstructed DarcyWarp faces with available native FLOW-JA-FACE records.
+
+    :param workspace: Original workspace for NPF conductance and inherited HFB.
+    :param darcywarp_heads: Accepted DarcyWarp binary HEAD records.
+    :param native_budget: Native groundwater cell-budget file.
+    :param native_grid: Native structured DIS binary grid.
+    :param native_heads: Optional native heads for reconstructing faces if CBC omitted FLOW-JA-FACE.
+    :return: Volumetric flow error metrics for all faces and faces adjacent to a dry cell.
+    """
+    from flopy.mf6.utils.binarygrid_util import MfGrdFile
+    from flopy.utils import CellBudgetFile, HeadFile
+
+    model = import_simulation(load_mf6_workspace(directory=workspace))
+    timeline = _timesteps(model=model)
+    schedules = _schedules(model)
+    grid = MfGrdFile(native_grid)
+    ia, ja = grid.ia, grid.ja
+    count = model.active.size
+    if len(ia) != count + 1 or not np.array_equal(np.diff(ia) > 0, model.active.ravel()):
+        raise ValueError("Native FLOW-JA-FACE topology does not match imported active cells")
+    row = np.repeat(np.arange(count, dtype=np.int64), np.diff(ia))
+    keys = row * count + ja
+    order = np.argsort(keys)
+    keys = keys[order]
+    accumulators = dict(all_faces=dict(count=0, square=0., maximum=0.),
+                        adjacent_to_dry=dict(count=0, square=0., maximum=0.))
+    records = 0
+    reference_source = "FLOW-JA-FACE"
+    nz, ny, nx = model.shape
+    fallback = (nullcontext() if native_heads is None else HeadFile(native_heads, precision="double"))
+    with (HeadFile(darcywarp_heads, precision="double") as actual,
+          CellBudgetFile(native_budget, precision="double") as budget,
+          fallback as native_head_reader,
+          WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy, device="cpu",
+                            implementation="fast", formulation="mf6_6_6_2_npf") as solver):
+        saved_faces = "FLOW-JA-FACE" in {name.strip() for name in budget.get_unique_record_names(decode=True)}
+        if saved_faces:
+            common = set(actual.get_kstpkper()) & set(budget.get_kstpkper())
+        elif native_head_reader is not None:
+            common = set(actual.get_kstpkper()) & set(native_head_reader.get_kstpkper())
+            reference_source = "native HEAD evaluated with the imported DarcyWarp face law"
+        else:
+            common = set()
+        current_period = None
+        for key, step in timeline.items():
+            if key not in common:
+                continue
+            if saved_faces:
+                saved = budget.get_data(kstpkper=key, text="FLOW-JA-FACE")
+                if not saved:
+                    continue
+            if current_period != key[1]:
+                forcing = _stress_period(model=model, schedules=schedules, kper=key[1],
+                                         time_window=step["window"])
+                solver.build_from_layers(z_interfaces=model.interfaces, kx_field=model.kx, ky_field=model.ky,
+                    kz_field=model.kz, initial_head=model.initial, active=model.active,
+                    pass_through=model.pass_through, **forcing)
+                case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
+                reference = NPF662Reference(case=case)
+                left, right = reference.left, reference.right
+                wanted = left.astype(np.int64) * count + right
+                indices = np.searchsorted(keys, wanted)
+                if np.any(indices >= keys.size) or not np.array_equal(keys[indices], wanted):
+                    raise ValueError("A DarcyWarp face has no corresponding native connection")
+                positions = order[indices]
+                current_period = key[1]
+            head = _head(reader=actual, key=key, model=model)
+            conductance, _, _, saturation = reference.face_terms(head=head)
+            computed = conductance * (head.flat[left] - head.flat[right])
+            if saved_faces:
+                native = -saved[0].ravel()[positions]
+            else:
+                head = _head(reader=native_head_reader, key=key, model=model)
+                conductance, _, _, _ = reference.face_terms(head=head)
+                native = conductance * (head.flat[left] - head.flat[right])
+            delta = computed - native
+            dry = (saturation.flat[left] == 0.) | (saturation.flat[right] == 0.)
+            for name, errors in (("all_faces", delta), ("adjacent_to_dry", delta[dry])):
+                stats = accumulators[name]
+                stats["count"] += errors.size
+                stats["square"] += float(errors @ errors)
+                stats["maximum"] = max(stats["maximum"], float(np.max(np.abs(errors), initial=0.)))
+            records += 1
+    for stats in accumulators.values():
+        square = stats.pop("square")
+        stats["rms"] = float(np.sqrt(square / stats["count"])) if stats["count"] else None
+        if not stats["count"]:
+            stats["maximum"] = None
+    return dict(saved_timesteps=records, native_flow_source=reference_source, **accumulators)
 
 
 if __name__ == "__main__":
