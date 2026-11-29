@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from working_tests.benchmark_sfr import benchmark
 
 
@@ -45,7 +47,7 @@ def verify(*, source, output, executable, devices, selectors, native_timeout):
                 module = import_module(name)
                 cases = module.cases
                 build = module.build_models
-            except (ImportError, AttributeError) as error:
+            except (ImportError, AttributeError, pytest.skip.Exception) as error:
                 print(json.dumps(dict(module=name, phase='discovery', issue=str(error))), file=records, flush=True)
                 continue
             for index, case in enumerate(cases):
@@ -67,7 +69,9 @@ def verify(*, source, output, executable, devices, selectors, native_timeout):
                 else:
                     try:
                         result = benchmark(model_directory=workspace, output=root / 'results',
-                                           executable=executable, devices=devices, native_timeout=native_timeout)
+                                           executable=executable, devices=devices, native_timeout=native_timeout,
+                                           # This stock case has closed groundwater boundaries and zero SFR bed K.
+                                           floating_datum=name == 'test_gwf_sfr_wetstrmbedarea' and case == 'sfr-wetperim')
                         row.update(phase='compare', native=result['native'], runs=result['runs'])
                     except Exception as error:
                         row.update(phase='compare', issue=str(error))

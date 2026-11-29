@@ -557,7 +557,7 @@ class NPF662Workspace:
         for index, package in enumerate(case.sfr_packages):
             network = package.network
             controls = (package.unit_conversion, package.depth_tolerance, package.max_iterations,
-                        package.use_graph, package.storage_weight, package.max_picard)
+                        package.use_graph, package.storage_weight, package.max_picard, package.routing_backend)
             key = (index, network, controls)
             previous, router = cached.get(key, (None, None))
             weights = package.connection_weights()
@@ -567,34 +567,43 @@ class NPF662Workspace:
                 if router is not None and len(router.sections.points) != len(points):
                     router = None
             if router is None:
-                router = SFRRouter(geometry=package.hydraulic_geometry(), levels=network.levels,
+                inputs = dict(geometry=package.hydraulic_geometry(), levels=network.levels,
                     predecessors=network.predecessors,
                     mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
                     inflow=package.inflow, surface_forcing=package.surface_forcing(), unit_conversion=package.unit_conversion,
                     depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations,
-                    device=self.device, use_graph=package.use_graph,
                     storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
                     max_picard=package.max_picard, diversion_values=package.diversion_values,
                     diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
                     section_points=points, section_offsets=offsets,
                     reach_status=package.reach_status, constant_stage=package.constant_stage, edge_weights=weights,
                     diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
+                router = SFRRouter(device=self.device, use_graph=package.use_graph, **inputs)
+                if package.routing_backend == 'cpu' and router.device.is_cuda:
+                    router.enable_host_routing(router=SFRRouter(device='cpu', use_graph=False, **inputs))
             elif previous is not package:
-                router.inflow.assign(package.inflow)
-                router.surface.forcing.assign(package.surface_forcing())
-                router.modes.status.assign(package.reach_status)
-                router.modes.stage.assign(package.constant_stage)
-                if weights.size:
-                    router.connections.fractions.assign(weights)
-                if sections_changed:
-                    if len(points):
-                        router.sections.points.assign(points)
-                    router.sections.offsets.assign(offsets)
+                destinations = (router,) if router.host_router is None else (router, router.host_router)
+                surface = package.surface_forcing()
+                geometry = None
                 if (sections_changed or previous.manning_values is not None or package.manning_values is not None
                         or previous.bed_k_values is not None or package.bed_k_values is not None):
-                    router.inputs[0].assign(package.hydraulic_geometry())
-                if package.diversion_values.size:
-                    router.connections.diversion_values.assign(package.diversion_values)
+                    geometry = package.hydraulic_geometry()
+                for destination in destinations:
+                    destination.inflow.assign(package.inflow)
+                    destination.surface.forcing.assign(surface)
+                    destination.modes.status.assign(package.reach_status)
+                    destination.modes.stage.assign(package.constant_stage)
+                    if weights.size:
+                        destination.connections.fractions.assign(weights)
+                    if sections_changed:
+                        if len(points):
+                            destination.sections.points.assign(points)
+                        destination.sections.offsets.assign(offsets)
+                    if geometry is not None:
+                        destination.inputs[0].assign(geometry)
+                    if package.diversion_values.size:
+                        destination.connections.diversion_values.assign(package.diversion_values)
+            router.host_routing_calls = router.host_endpoint_copies = 0
             router.update_channel(previous=package.previous, timestep=package.timestep)
             routers.append(router)
             current[key] = (package, router)
@@ -2326,8 +2335,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         independent_audit_performed=independent_performed,device_native=device_native,tiled_reductions=tiled,
         full_saturated_safeguard_solves=saturated,timestep_predictor_used=predictor_used,
         device_final_metrics=current,workspace_reused=reused,seconds=seconds,setup_seconds=setup_seconds,controls=asdict(controls),
-        solution_retrieval_seconds=solution_finished-iteration_finished,
-        numerical_solution_seconds=solution_finished-setup_start,
+        solution_retrieval_seconds=solution_finished-iteration_finished-certificate_seconds,
+        numerical_solution_seconds=solution_finished-setup_start-certificate_seconds,
         independent_acceptance_seconds=independent_seconds, production_acceptance_seconds=production_seconds,
         acceptance_mode=acceptance_mode, acceptance_safeguard=safeguard,
         linear_budget_units='Krylov iterations shared across Newton and Picard per outer',
@@ -2389,6 +2398,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         inflow = ghb_budget['sfr_inflow']
         outflow = ghb_budget['sfr_outflow']
         result['sfr_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
+    if workspace.has_sfr:
+        result['sfr_routing_transfers'] = dict(
+            sparse_device_to_host=sum(router.host_routing_calls for router in workspace.sfr_routers),
+            sparse_host_to_device=sum(3 * router.host_routing_calls + router.host_endpoint_copies
+                                      for router in workspace.sfr_routers))
     accepted_state = None
     if retain_accepted_state and converged and (workspace.has_head_dependent_boundary or getattr(model, '_track_well_sources', False)):
         from .accepted_npf_state import own_accepted_state

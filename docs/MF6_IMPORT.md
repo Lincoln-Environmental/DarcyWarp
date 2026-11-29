@@ -19,7 +19,7 @@ defaults to overwrite=False to protect previous run results.
 The default precision profile is mixed_fast: FP64 geometry, physical
 coefficients, heads, outer FGMRES, residuals and acceptance, with a fast FP32
 K-cycle preconditioner, cached line factors and CUDA graphs where supported.
-CUDA transient solves use device-native acceptance by default. Pass
+NPF solves use production-device physical acceptance by default. Pass
 precision="float64" to run_mf6_model for a full FP64 preconditioner, or
 supply explicit native solver_options. Actual per-step head and preconditioner
 precision are recorded in the JSON report. The fast NPF backend owns its
@@ -34,9 +34,16 @@ npf_confined_runtime_controls.json otherwise. The package profile uses
 80 Newton iterations, 4000 shared Krylov iterations per outer iteration,
 restart 8, five multigrid levels, current coefficients and the qualified
 1e-7 relative cell-imbalance limit. The head-equivalent RMS gate remains
-1e-6 in model length units. CUDA transient acceptance is enabled only for
-transient steps; the CPU/steady endpoint uses the independent physical audit.
-Explicit solver_options take precedence.
+1e-6 in model length units. Explicit solver_options take precedence.
+
+Use `acceptance_mode="independent"` to add the CPU physical reference to
+each production endpoint. Use `acceptance_mode="periodic"` with a positive
+`acceptance_interval` to add it on multiples of that interval. Step numbers
+are one-based across the entire TDIS schedule, including steady steps.
+A failed check rejects the timestep and preserves the preceding channel
+checkpoint and saved groundwater outputs. Nullspace and roundoff
+safeguards can still require the reference. The per-step report separates
+production and independent acceptance time.
 
 For steady convertible imports (including mixed confined/convertible layers),
 the numerical starting profile uses restart 16, 500 shared Krylov iterations
@@ -53,7 +60,7 @@ regularised. The Newton diagonal is enabled for current-coefficient
 preconditioners in both steady and transient NPF; set newton_diagonal=False
 for diagnostic comparison. Drying damping and projection cannot suppress
 default NPF vertical exchange, and dry projection is committed only after
-independent physical acceptance. An exact dry zero row is distinguished from
+physical acceptance. An exact dry zero row is distinguished from
 a wet floating or forced component and from a transient cell releasing storage.
 
 Progress is printed and flushed by default: model and grid summary, profile

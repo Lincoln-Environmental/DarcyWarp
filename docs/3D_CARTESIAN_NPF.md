@@ -138,8 +138,17 @@ identity and channel-storage activation fixed. `sfr_state()` and
 checkpoints. The [SFR verification report](SFR_PORT.md) describes the reach
 outputs and accepted storage conventions.
 
-Transient NPF also offers `npf_device_native=True` for device acceptance
-and persistent hierarchy refresh, and `solve_transient_npf()` for
+NPF Newton solves accept physical endpoints on the selected Warp device.
+`acceptance_mode="independent"` adds the CPU reference.
+`acceptance_mode="periodic"` with `acceptance_interval=N` verifies on every
+Nth physical step. Give a continued `solve_transient_npf()` history the
+appropriate one-based `acceptance_step` to maintain the schedule.
+On failure the history reports `accepted_steps` and `accepted_head`.
+It retains the rejected trial as a diagnostic without advancing the
+accepted resident groundwater or stream checkpoint.
+
+Transient NPF also offers `npf_device_native=True` for device-resident
+storage and persistent hierarchy refresh, and `solve_transient_npf()` for
 multi-step GPU-resident histories. See the
 [current GPU guide](../source/npf_gpu_native.rst) for timings, validation
 and the reproducible comparison command.

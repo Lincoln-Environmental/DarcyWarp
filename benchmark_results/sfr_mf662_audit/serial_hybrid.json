@@ -1,0 +1,98 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 84.84659737697802
+  },
+  "runs": {
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "cpu",
+      "import_seconds": 0.9530961890122853,
+      "setup_seconds": 1.4557486260309815,
+      "solve_seconds": 0.23932030209107324,
+      "production_acceptance_seconds": 0.007527606037911028,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 1.6049814129946753,
+      "output_seconds": 0.009027216001413763,
+      "end_to_end_seconds": 2.9595886900206096,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 15,
+        "sparse_host_to_device": 65
+      },
+      "warp_pool_peak_mib": 1623.5281524658203,
+      "outer_iterations": 10,
+      "krylov_iterations": 68,
+      "accepted_steps": 4,
+      "failure": null,
+      "sfr": {
+        "stream": {
+          "stage": {
+            "count": 12000,
+            "maximum": 1.3682335264775247e-09,
+            "rms": 4.632765352633487e-10
+          },
+          "exchange": {
+            "count": 12000,
+            "maximum": 1.342409905805142e-08,
+            "rms": 9.451882561581644e-09
+          },
+          "outlet": {
+            "count": 12000,
+            "maximum": 2.5533174493830302e-05,
+            "rms": 2.4933529804990625e-07
+          },
+          "storage": {
+            "count": 12000,
+            "maximum": 1.0990641730046491e-08,
+            "rms": 6.441009752984744e-09
+          },
+          "storage_volume": {
+            "count": 12000,
+            "maximum": 8.209399204872625e-08,
+            "rms": 2.7796592255257686e-08
+          },
+          "rainfall": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "runoff": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "evaporation": {
+            "count": 12000,
+            "maximum": 0.0,
+            "rms": 0.0
+          },
+          "connection_flows": {
+            "count": 11996,
+            "maximum": 2.5533001235089614e-05,
+            "rms": 8.630666029593384e-06
+          }
+        }
+      },
+      "physical": {
+        "continuity_max": 6.0062052553711e-11,
+        "depth_max": 5.551115123125783e-17,
+        "storage_max": 4.440892098500626e-15,
+        "continuity_rms": 3.308460551133388e-11,
+        "network_residual": 8.06284696178855e-08,
+        "continuity_scaled_rms": 8.260320968268786e-08,
+        "surface_max": 0.0,
+        "exchange_max": 0.0
+      },
+      "head": {
+        "steps": 4,
+        "count": 4000000,
+        "maximum": 3.296815691555821e-07,
+        "rms": 2.0817444120566035e-07
+      },
+      "detail": "/tmp/darcywarp-sfr-hybrid-million/cuda_0/darcywarp_report.json"
+    }
+  }
+}

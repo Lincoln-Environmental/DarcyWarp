@@ -1,0 +1,37 @@
+{
+  "import_seconds": 0.6318311509676278,
+  "schedule_and_topology_seconds": 0.08290700300130993,
+  "repetitions": 30,
+  "runs": [
+    {
+      "device": "cpu",
+      "cuda_graph": false,
+      "setup_seconds": 0.0053146290010772645,
+      "first_route_seconds": 0.0070828219759278,
+      "route_seconds_per_call": 0.0016075968664760391,
+      "group_count": 21,
+      "reaches": 3070,
+      "outlet_reach_discharge": 2035.9377437876828
+    },
+    {
+      "device": "cuda:0",
+      "cuda_graph": false,
+      "setup_seconds": 0.06912747700698674,
+      "first_route_seconds": 0.022061281953938305,
+      "route_seconds_per_call": 0.0013670389676311363,
+      "group_count": 21,
+      "reaches": 3070,
+      "outlet_reach_discharge": 2035.9377437876828
+    },
+    {
+      "device": "cuda:0",
+      "cuda_graph": true,
+      "setup_seconds": 0.005322979995980859,
+      "first_route_seconds": 0.0019226340227760375,
+      "route_seconds_per_call": 0.0013434647000394762,
+      "group_count": 21,
+      "reaches": 3070,
+      "outlet_reach_discharge": 2035.9377437876828
+    }
+  ]
+}

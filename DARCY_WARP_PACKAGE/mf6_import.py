@@ -1314,7 +1314,7 @@ def _prepare_run_outputs(output, *, overwrite, reference_head_file=None):
 def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   precision="mixed_fast", solver_options=None, reference_head_file=None,
                   overwrite=False, ignore_inactive_boundaries=False, verbose=True,
-                  acceptance_mode='device', acceptance_interval=None):
+                  acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device'):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam.
@@ -1326,6 +1326,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param solver_options: Optional native NPF solver controls, not MF6 IMS controls.
     :param acceptance_mode: Device, independent or periodic physical acceptance.
     :param acceptance_interval: Positive timestep interval for periodic verification.
+    :param sfr_routing_backend: Use the groundwater device or Warp CPU for routing.
     :param reference_head_file: Optional existing MF6 binary head file for
         comparison at common (kstp, kper) records.
     :param overwrite: Replace the previous run's head, partial head, report and
@@ -1352,6 +1353,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
 
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=1)
+    if sfr_routing_backend not in ('device', 'cpu'):
+        raise ValueError('sfr_routing_backend must be device or cpu')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
                 "acceptance_mode", "acceptance_interval", "acceptance_step"}
@@ -1405,6 +1408,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
              initial_linear_shift=options["npf_newton_controls"].steady_initial_shift)
     progress("Reading stress-period schedules")
     schedules = _schedules(model)
+    for package, unused_records, controls in schedules:
+        if package.package_type == 'sfr':
+            controls['routing_backend'] = sfr_routing_backend
     progress("Stress-period schedules ready")
     head_path, partial_path, report_path, rejected_path = _prepare_run_outputs(
         output, overwrite=overwrite, reference_head_file=reference_head_file
@@ -1540,6 +1546,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     timing.update(acceptance_mode=info.get('acceptance_mode'),
                                   acceptance_safeguard=info.get('acceptance_safeguard'),
                                   independent_audit_performed=info.get('independent_audit_performed'))
+                    if 'sfr_routing_transfers' in info:
+                        timing['sfr_routing_transfers'] = info['sfr_routing_transfers']
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,

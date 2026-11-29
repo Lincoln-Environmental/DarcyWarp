@@ -235,9 +235,11 @@ def test_sfr_acceptance_modes(*, solver_device):
                          lateral=[0.], storage_weight=1., initial_stage=[10.], depth_tolerance=1.e-10)
     initial = np.full((1, 1, 2), 9.)
     expected = None
-    runs = [('device', None, [False, False]), ('independent', None, [True, True]), ('periodic', 2, [False, True])]
-    for mode, interval, scheduled in runs:
-        with build_history_model(solver_device=solver_device, package=package, initial=initial) as model:
+    runs = [('device', None, [False, False], 'device'), ('independent', None, [True, True], 'device'),
+            ('periodic', 2, [False, True], 'device'), ('device', None, [False, False], 'cpu')]
+    for mode, interval, scheduled, backend in runs:
+        configured = replace(package, routing_backend=backend)
+        with build_history_model(solver_device=solver_device, package=configured, initial=initial) as model:
             heads, info = model.solve_transient_npf(head_prev=initial, dt=[30., 60.], ss=.001, sy=0.,
                 acceptance_mode=mode, acceptance_interval=interval)
             assert info['converged']
@@ -245,6 +247,10 @@ def test_sfr_acceptance_modes(*, solver_device):
             assert all(row['physical_acceptance']['sfr_physical_acceptance'][0]['accepted'] for row in info['periods'])
             if expected is None:
                 expected = heads
+            elif backend == 'cpu':
+                np.testing.assert_allclose(heads, expected, atol=1.e-12, rtol=0.)
+                if solver_device.startswith('cuda'):
+                    assert all(row['sfr_routing_transfers']['sparse_device_to_host'] > 0 for row in info['periods'])
             else:
                 np.testing.assert_array_equal(heads, expected)
 

@@ -950,6 +950,9 @@ class SFRRouter:
         self.errors = wp.empty(shape=self.count, dtype=wp.int32, device=self.device)
         self.diagnostics = wp.empty(shape=self.count, dtype=wp.vec3d, device=self.device)
         self.audit = None
+        self.host_router = None
+        self.host_routing_calls = 0
+        self.host_endpoint_copies = 0
         self.channel = ChannelData()
         self.channel.upstream = wp.zeros_like(self.depth)
         self.channel.downstream = wp.zeros_like(self.depth)
@@ -1001,6 +1004,8 @@ class SFRRouter:
             self.channel.upstream.assign(previous.upstream)
             self.channel.downstream.assign(previous.downstream)
             self.resident_state = previous
+        if self.host_router is not None:
+            self.host_router.update_channel(previous=previous, timestep=timestep)
 
     def accept_channel(self, *, state, timestep):
         """Advance the persistent previous-state buffers after public acceptance.
@@ -1012,6 +1017,34 @@ class SFRRouter:
         wp.launch(kernel=_advance_channel, dim=self.count, device=self.device,
                   inputs=[self.channel, self.modes.status, self.upstream, self.outflow, timestep is not None])
         self.resident_state = state
+        if self.host_router is not None:
+            self.host_router.accept_channel(state=state, timestep=timestep)
+
+    def enable_host_routing(self, *, router):
+        """Install a Warp CPU route for a CUDA groundwater workspace.
+
+        :param router: Host router constructed with matching geometry and forcing.
+        :return: None.
+        """
+        self.host_router = router
+        router.head = wp.empty(shape=self.count, dtype=wp.float64, device='cpu', pinned=True)
+        router.inputs[2] = router.head
+
+    def publish_host_endpoint(self):
+        """Copy accepted or candidate endpoint diagnostics from the host route.
+
+        :return: None. Newton iterations already have the sparse coupled rates.
+        """
+        host = self.host_router
+        if host is None:
+            return
+        for target, source in ((self.depth, host.depth), (self.outflow, host.outflow),
+                (self.diagnostics, host.diagnostics), (self.surface.budget, host.surface.budget),
+                (self.connections.diversion_rates, host.connections.diversion_rates),
+                (self.connections.edge_rates, host.connections.edge_rates)):
+            if len(source):
+                wp.copy(dest=target, src=source)
+                self.host_endpoint_copies += 1
 
     def _launch(self):
         """Enqueue the routing groups in dependency order.
@@ -1031,6 +1064,15 @@ class SFRRouter:
         """
         wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
                   outputs=[self.head], device=self.device)
+        if self.host_router is not None:
+            host = self.host_router
+            wp.copy(dest=host.head, src=self.head)
+            wp.synchronize_stream(wp.get_stream(device=self.device))
+            host._launch()
+            for target, source in ((self.upstream, host.upstream), (self.exchange, host.exchange), (self.errors, host.errors)):
+                wp.copy(dest=target, src=source)
+            self.host_routing_calls += 1
+            return
         if not self.graph_enabled:
             self._launch()
             return
@@ -1072,6 +1114,7 @@ class SFRRouter:
             audit.diversions = wp.empty_like(self.connections.diversion_rates)
             audit.metrics = wp.zeros(10, dtype=wp.float64, device=self.device)
             self.audit = audit
+        self.publish_host_endpoint()
         self.audit.outgoing.zero_()
         self.audit.metrics.zero_()
         wp.launch(kernel=_audit_connections, dim=self.count, device=self.device,

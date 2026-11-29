@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+from time import perf_counter
 
 import numpy as np
 
@@ -28,14 +29,16 @@ def errors(*, actual, reference):
     if not np.isfinite(difference).all():
         raise ValueError('Comparison contains nonfinite values')
     return dict(count=int(difference.size), maximum=float(np.max(np.abs(difference))),
-                rms=float(np.sqrt(np.mean(difference ** 2))))
+                rms=float(np.sqrt(np.mean(difference ** 2))),
+                reference_peak=float(np.max(np.abs(reference))))
 
 
-def compare_heads(*, calculated, reference):
+def compare_heads(*, calculated, reference, floating_datum=False):
     """Compare saved, common accepted head records with no full-history allocation.
 
     :param calculated: DarcyWarp accepted or partial HEAD file.
     :param reference: Native HEAD file.
+    :param floating_datum: Also compare changes relative to a spatially uniform datum.
     :return: Count, max and RMS difference, with the number of common timesteps.
     """
     from flopy.utils import HeadFile
@@ -45,6 +48,8 @@ def compare_heads(*, calculated, reference):
         count = 0
         squared = 0.0
         maximum = 0.0
+        gauge_squared = 0.0
+        gauge_maximum = 0.0
         for key in common:
             observed = native.get_data(kstpkper=key)
             groundwater = actual.get_data(kstpkper=key)
@@ -54,8 +59,17 @@ def compare_heads(*, calculated, reference):
                 maximum = max(maximum, float(np.max(np.abs(delta))))
                 squared += float(np.sum(delta ** 2))
                 count += delta.size
-        return dict(steps=len(common), count=count, maximum=maximum if count else None,
-                    rms=float(np.sqrt(squared / count)) if count else None)
+                if floating_datum:
+                    centred = delta - np.mean(delta)
+                    gauge_maximum = max(gauge_maximum, float(np.max(np.abs(centred))))
+                    gauge_squared += float(np.sum(centred ** 2))
+        comparison = dict(steps=len(common), reference_steps=len(native.get_kstpkper()), count=count,
+                          maximum=maximum if count else None,
+                          rms=float(np.sqrt(squared / count)) if count else None)
+        if floating_datum and count:
+            comparison.update(datum_adjusted_maximum=gauge_maximum,
+                              datum_adjusted_rms=float(np.sqrt(gauge_squared / count)))
+        return comparison
 
 
 def compare_sfr(*, model, steps, topology):
@@ -93,7 +107,7 @@ def compare_sfr(*, model, steps, topology):
                     actual.extend(routed[present])
                     reference.extend(observed[present])
                 if reference:
-                    values['stage'] = errors(actual=actual, reference=reference)
+                    values['stage'] = dict(errors(actual=actual, reference=reference), quantity='stage')
         budget_file = package.budget_filerecord.get_data()
         budget_path = directory / str(budget_file[0][0]) if budget_file is not None else None
         if budget_path is not None and budget_path.is_file() and budget_path.stat().st_size:
@@ -118,9 +132,10 @@ def compare_sfr(*, model, steps, topology):
                                 actual_volume.extend(volume[record['node'] - 1])
                                 reference_volume.extend(record['VOLUME'])
                     if reference:
-                        values[field] = errors(actual=actual, reference=reference)
+                        values[field] = dict(errors(actual=actual, reference=reference), quantity=field)
                     if reference_volume:
-                        values['storage_volume'] = errors(actual=actual_volume, reference=reference_volume)
+                        values['storage_volume'] = dict(
+                            errors(actual=actual_volume, reference=reference_volume), quantity='storage_volume')
                 if 'FLOW-JA-FACE' in labels and name in topology:
                     metadata = topology[name]
                     edges = tuple(zip(metadata['connection_sources'], metadata['connection_targets'], strict=True))
@@ -135,7 +150,8 @@ def compare_sfr(*, model, steps, topology):
                             actual.extend(lookup[key]['sfr_reaches'][name]['connection_flows'])
                             reference.extend(rates[edge] for edge in edges)
                     if reference:
-                        values['connection_flows'] = errors(actual=actual, reference=reference)
+                        values['connection_flows'] = dict(
+                            errors(actual=actual, reference=reference), quantity='connection_flows')
         observation_fields = {'stage': ('stage', 1.), 'depth': ('depth', 1.),
                               'downstream-flow': ('outflow', -1.), 'ext-outflow': ('outlet', -1.),
                               'sfr': ('exchange', 1.), 'rainfall': ('rainfall', 1.),
@@ -159,12 +175,51 @@ def compare_sfr(*, model, steps, topology):
                     selected = np.abs(observed) < 1.e29
                     simulated = np.array([step['sfr_reaches'][name][field][int(identifier) - 1] for step in steps])
                     if np.any(selected):
-                        values[label] = errors(actual=simulated[selected], reference=sign * observed[selected])
+                        values[label] = dict(errors(actual=simulated[selected], reference=sign * observed[selected]),
+                                             quantity=field)
         result[name] = values
     return result
 
 
-def benchmark(*, model_directory, output, executable, devices, native_timeout=None, native_timing_listing=None):
+def comparison_gates(*, run, expected_steps, length_units, head_atol, stream_atol, stream_rtol):
+    """Check completed execution and each available native quantity against explicit targets.
+
+    :param run: DarcyWarp execution and comparison results.
+    :param expected_steps: Number of timesteps in the native TDIS schedule.
+    :param length_units: Native DIS length unit or an unspecified unit.
+    :param head_atol: Maximum head, stage and depth error in metres when known.
+    :param stream_atol: Absolute tolerance in the native stream budget units.
+    :param stream_rtol: Relative tolerance against each native quantity's peak magnitude.
+    :return: Separate execution, head and stream gates with per-quantity limits.
+    """
+    metres_per_unit = {'feet': 0.3048, 'ft': 0.3048, 'meters': 1., 'm': 1.,
+                       'centimeters': 0.01, 'cm': 0.01}
+    scale = metres_per_unit.get(str(length_units).lower())
+    head_limit = head_atol / scale if scale is not None else head_atol
+    head = run['head']
+    head_gate = None
+    if head is not None and head['count']:
+        head_error = head.get('datum_adjusted_maximum', head['maximum'])
+        head_gate = dict(passed=head_error <= head_limit and head['steps'] == head['reference_steps'],
+                         limit=head_limit, error=head_error, units=str(length_units or 'model units'),
+                         datum_adjusted='datum_adjusted_maximum' in head)
+    stream_gates = {}
+    for package, outputs in run['sfr'].items():
+        for label, data in outputs.items():
+            limit = (head_limit if data['quantity'] in ('stage', 'depth') else
+                     stream_atol + stream_rtol * data['reference_peak'])
+            stream_gates[f'{package}/{label}'] = dict(passed=data['maximum'] <= limit,
+                                                       limit=limit, error=data['maximum'])
+    complete = run['accepted_steps'] == expected_steps and run['failure'] is None
+    stream_passed = bool(stream_gates) and all(gate['passed'] for gate in stream_gates.values())
+    return dict(complete=complete, expected_steps=expected_steps, head=head_gate, stream=stream_gates,
+                stream_parity=complete and stream_passed,
+                coupled_parity=complete and stream_passed and bool(head_gate and head_gate['passed']))
+
+
+def benchmark(*, model_directory, output, executable, devices, native_timeout=None, native_timing_listing=None,
+              acceptance_mode='device', acceptance_interval=None, routing_backend='device',
+              head_atol=1.e-6, stream_atol=1.e-6, stream_rtol=1.e-6, floating_datum=False):
     """Benchmark native MODFLOW once and each requested Warp backend.
 
     :param model_directory: Disposable copy of the original MF6 workspace.
@@ -173,21 +228,33 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
     :param devices: Warp CPU and CUDA identifiers to benchmark in order.
     :param native_timeout: Optional maximum wall time in seconds for the reference.
     :param native_timing_listing: Listing for the same model from the instrumented MF6 wall timer.
+    :param acceptance_mode: Device, independent, or periodic DarcyWarp verification.
+    :param acceptance_interval: Positive timestep interval for periodic verification.
+    :param routing_backend: Routing on the groundwater device or sparse Warp CPU routing.
+    :param head_atol: Maximum head, stage and depth comparison error in metres, or model units if unspecified.
+    :param stream_atol: Absolute native stream budget comparison tolerance in the model's units.
+    :param stream_rtol: Relative native stream budget comparison tolerance.
+    :param floating_datum: Enable a secondary datum-adjusted head comparison for a verified floating model.
     :return: Benchmark report.
     :raises RuntimeError: If a native run fails.
     """
     binary, version, checksum, build = pinned_native_executable(executable=executable)
     output.mkdir(parents=True, exist_ok=True)
+    native_started = perf_counter()
     native = subprocess.run([str(binary)], cwd=model_directory, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, check=False, timeout=native_timeout)
+    native_elapsed = perf_counter() - native_started
     (output / 'native.log').write_text(native.stdout)
     if native.returncode or 'Normal termination of simulation' not in native.stdout:
         raise RuntimeError(f'MODFLOW failed. See {output / "native.log"}')
     simulation = load_mf6_workspace(directory=model_directory)
     model = simulation.get_model()
+    expected_steps = int(np.sum(simulation.tdis.perioddata.get_data()['nstp']))
+    length_units = model.get_package('dis').length_units.get_data() if model.get_package('dis') else None
     heads = model.output.head()
     reference = Path(heads.filename) if heads is not None else None
-    result = dict(native=dict(version=version, sha256=checksum, build=build), runs={})
+    result = dict(native=dict(version=version, sha256=checksum, build=build,
+                              end_to_end_seconds=native_elapsed), runs={})
     if native_timing_listing is not None:
         from working_tests.benchmark_transient_mf6 import native_step_clocks
 
@@ -200,13 +267,17 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
     for device in devices:
         run_output = output / device.replace(':', '_')
         failure = None
+        started = perf_counter()
         try:
             report = run_mf6_model(model_directory=model_directory, output_directory=run_output,
-                                   device=device, reference_head_file=reference, verbose=False)
+                                   device=device, reference_head_file=reference, verbose=False,
+                                   acceptance_mode=acceptance_mode, acceptance_interval=acceptance_interval,
+                                   sfr_routing_backend=routing_backend)
         except (RuntimeError, ValueError) as error:
             failure = str(error)
             detail = run_output / 'darcywarp_report.json'
             report = json.loads(detail.read_text()) if detail.is_file() else {}
+        elapsed = perf_counter() - started
         steps = report.get('steps', [])
         warp_pool_peak_mib = None
         if device.startswith('cuda') and steps:
@@ -216,10 +287,18 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
         head_file = run_output / 'darcywarp.hds'
         if not head_file.is_file():
             head_file = run_output / 'darcywarp.hds.partial'
-        head = (compare_heads(calculated=head_file, reference=reference)
+        head = (compare_heads(calculated=head_file, reference=reference, floating_datum=floating_datum)
                 if reference is not None and steps and head_file.is_file() else None)
-        result['runs'][device] = dict(solve_seconds=sum(step.get('solve_seconds') or 0. for step in steps),
+        result['runs'][device] = dict(acceptance_mode=acceptance_mode, routing_backend=routing_backend,
+            import_seconds=report.get('import_seconds'), setup_seconds=sum(step.get('numerical_setup_seconds') or 0. for step in steps),
+            solve_seconds=sum(step.get('solve_seconds') or 0. for step in steps),
+            production_acceptance_seconds=sum(step.get('production_acceptance_seconds') or 0. for step in steps),
             independent_acceptance_seconds=sum(step.get('independent_acceptance_seconds') or 0. for step in steps),
+            independent_audits=sum(bool(step.get('independent_audit_performed')) for step in steps),
+            public_solver_seconds=sum(step.get('seconds') or 0. for step in steps),
+            output_seconds=report.get('head_output_seconds'), end_to_end_seconds=elapsed,
+            sfr_routing_transfers={name: sum(step.get('sfr_routing_transfers', {}).get(name, 0) for step in steps)
+                for name in ('sparse_device_to_host', 'sparse_host_to_device')},
             warp_pool_peak_mib=warp_pool_peak_mib,
             outer_iterations=sum(step.get('outer_iterations') or 0 for step in steps),
             krylov_iterations=sum(step.get('krylov_iterations') or 0 for step in steps),
@@ -230,6 +309,9 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
                       for key in {key for step in steps for item in step.get('sfr_physical_acceptance', ()) or ()
                                   for key in item if key != 'accepted'}},
             head=head, detail=str(run_output / 'darcywarp_report.json'))
+        run = result['runs'][device]
+        run['comparison_gates'] = comparison_gates(run=run, expected_steps=expected_steps,
+            length_units=length_units, head_atol=head_atol, stream_atol=stream_atol, stream_rtol=stream_rtol)
     (output / 'sfr_comparison.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -243,7 +325,16 @@ if __name__ == "__main__":
     parser.add_argument('--native-timeout', type=float)
     parser.add_argument('--native-timing-listing', type=Path,
                         help='Separate instrumented MF6 listing for the same unmodified model physics')
+    parser.add_argument('--acceptance-mode', choices=('device', 'independent', 'periodic'), default='device')
+    parser.add_argument('--acceptance-interval', type=int)
+    parser.add_argument('--routing-backend', choices=('device', 'cpu'), default='device')
+    parser.add_argument('--head-atol', type=float, default=1.e-6, help='Head, stage and depth tolerance in metres')
+    parser.add_argument('--stream-atol', type=float, default=1.e-6, help='Stream budget absolute tolerance in model units')
+    parser.add_argument('--stream-rtol', type=float, default=1.e-6, help='Tolerance relative to the native variable peak')
     arguments = parser.parse_args()
     benchmark(model_directory=arguments.model_directory.resolve(), output=arguments.output.resolve(),
               executable=arguments.mf6.resolve(), devices=arguments.device,
-              native_timeout=arguments.native_timeout, native_timing_listing=arguments.native_timing_listing)
+              native_timeout=arguments.native_timeout, native_timing_listing=arguments.native_timing_listing,
+              acceptance_mode=arguments.acceptance_mode, acceptance_interval=arguments.acceptance_interval,
+              routing_backend=arguments.routing_backend, head_atol=arguments.head_atol,
+              stream_atol=arguments.stream_atol, stream_rtol=arguments.stream_rtol)

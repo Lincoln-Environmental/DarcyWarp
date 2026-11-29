@@ -1,0 +1,320 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 0.0860499549889937
+  },
+  "runs": {
+    "cpu": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.3556182180182077,
+      "setup_seconds": 1.106843302026391,
+      "solve_seconds": 3.4595483917510137,
+      "production_acceptance_seconds": 0.026928923500236124,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 4.645142897090409,
+      "output_seconds": 0.0017077179509215057,
+      "end_to_end_seconds": 5.067026102042291,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 444,
+      "krylov_iterations": 1070,
+      "accepted_steps": 101,
+      "failure": null,
+      "sfr": {
+        "sfr_0": {
+          "R01_STAGE": {
+            "count": 101,
+            "maximum": 4.970715963281691e-07,
+            "rms": 2.1905260323064404e-07,
+            "reference_peak": 1078.416847,
+            "quantity": "stage"
+          },
+          "R02_STAGE": {
+            "count": 101,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 1061.581,
+            "quantity": "stage"
+          },
+          "R03_STAGE": {
+            "count": 101,
+            "maximum": 4.924922905047424e-07,
+            "rms": 2.6030153744763625e-07,
+            "reference_peak": 1026.282912,
+            "quantity": "stage"
+          },
+          "R04_STAGE": {
+            "count": 101,
+            "maximum": 6.344203029584605e-08,
+            "rms": 3.121672797118906e-08,
+            "reference_peak": 993.3116527,
+            "quantity": "stage"
+          },
+          "R01_FLOW": {
+            "count": 101,
+            "maximum": 1.0648825821135688e-08,
+            "rms": 3.167984474860118e-09,
+            "reference_peak": 16.43184696,
+            "quantity": "outflow"
+          },
+          "R02_FLOW": {
+            "count": 101,
+            "maximum": 7.081671338227125e-08,
+            "rms": 8.80542382968779e-09,
+            "reference_peak": 3.585604451,
+            "quantity": "outflow"
+          },
+          "R03_FLOW": {
+            "count": 101,
+            "maximum": 1.6006667236112548e-07,
+            "rms": 2.6844833458167344e-08,
+            "reference_peak": 3.701876169,
+            "quantity": "outflow"
+          },
+          "R04_FLOW": {
+            "count": 101,
+            "maximum": 4.35029059531189e-06,
+            "rms": 1.1057364680339552e-06,
+            "reference_peak": 153.6770181,
+            "quantity": "outflow"
+          }
+        }
+      },
+      "physical": {
+        "depth_max": 0.0,
+        "network_residual": 2.5757174171303632e-14,
+        "continuity_rms": 2.738643894639976e-15,
+        "continuity_max": 1.1546319456101628e-14,
+        "surface_max": 0.0,
+        "continuity_scaled_rms": 1.7936574983314179e-10,
+        "storage_max": 0.0,
+        "exchange_max": 0.0
+      },
+      "head": {
+        "steps": 3,
+        "reference_steps": 3,
+        "count": 348,
+        "maximum": 9.111874987866031e-08,
+        "rms": 3.849896167779734e-08
+      },
+      "detail": "/tmp/darcywarp-sfr-p01-final-acceptance/cpu/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 101,
+        "head": {
+          "passed": true,
+          "limit": 3.280839895013123e-06,
+          "error": 9.111874987866031e-08,
+          "units": "feet",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_0/R01_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 4.970715963281691e-07
+          },
+          "sfr_0/R02_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 0.0
+          },
+          "sfr_0/R03_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 4.924922905047424e-07
+          },
+          "sfr_0/R04_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 6.344203029584605e-08
+          },
+          "sfr_0/R01_FLOW": {
+            "passed": true,
+            "limit": 1.743184696e-05,
+            "error": 1.0648825821135688e-08
+          },
+          "sfr_0/R02_FLOW": {
+            "passed": true,
+            "limit": 4.585604451e-06,
+            "error": 7.081671338227125e-08
+          },
+          "sfr_0/R03_FLOW": {
+            "passed": true,
+            "limit": 4.701876169e-06,
+            "error": 1.6006667236112548e-07
+          },
+          "sfr_0/R04_FLOW": {
+            "passed": true,
+            "limit": 0.0001546770181,
+            "error": 4.35029059531189e-06
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    },
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.027826746983919293,
+      "setup_seconds": 0.30630834691692144,
+      "solve_seconds": 1.1882491008145735,
+      "production_acceptance_seconds": 0.060371644503902644,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 1.6135171560454182,
+      "output_seconds": 0.001211530703585595,
+      "end_to_end_seconds": 1.7051882519735955,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": 0.24161529541015625,
+      "outer_iterations": 444,
+      "krylov_iterations": 1070,
+      "accepted_steps": 101,
+      "failure": null,
+      "sfr": {
+        "sfr_0": {
+          "R01_STAGE": {
+            "count": 101,
+            "maximum": 4.970715963281691e-07,
+            "rms": 2.1905260323064404e-07,
+            "reference_peak": 1078.416847,
+            "quantity": "stage"
+          },
+          "R02_STAGE": {
+            "count": 101,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 1061.581,
+            "quantity": "stage"
+          },
+          "R03_STAGE": {
+            "count": 101,
+            "maximum": 4.924922905047424e-07,
+            "rms": 2.6030154105546583e-07,
+            "reference_peak": 1026.282912,
+            "quantity": "stage"
+          },
+          "R04_STAGE": {
+            "count": 101,
+            "maximum": 6.344203029584605e-08,
+            "rms": 3.121672797118906e-08,
+            "reference_peak": 993.3116527,
+            "quantity": "stage"
+          },
+          "R01_FLOW": {
+            "count": 101,
+            "maximum": 1.0648825821135688e-08,
+            "rms": 3.167984474860118e-09,
+            "reference_peak": 16.43184696,
+            "quantity": "outflow"
+          },
+          "R02_FLOW": {
+            "count": 101,
+            "maximum": 7.081671338227125e-08,
+            "rms": 8.805422982863328e-09,
+            "reference_peak": 3.585604451,
+            "quantity": "outflow"
+          },
+          "R03_FLOW": {
+            "count": 101,
+            "maximum": 1.6006667236112548e-07,
+            "rms": 2.6844848655592203e-08,
+            "reference_peak": 3.701876169,
+            "quantity": "outflow"
+          },
+          "R04_FLOW": {
+            "count": 101,
+            "maximum": 4.350286772591971e-06,
+            "rms": 1.1057361926407402e-06,
+            "reference_peak": 153.6770181,
+            "quantity": "outflow"
+          }
+        }
+      },
+      "physical": {
+        "depth_max": 0.0,
+        "network_residual": 2.609024107869118e-14,
+        "continuity_rms": 2.738643894639976e-15,
+        "continuity_max": 1.1546319456101628e-14,
+        "surface_max": 0.0,
+        "continuity_scaled_rms": 1.7936574983314179e-10,
+        "storage_max": 0.0,
+        "exchange_max": 0.0
+      },
+      "head": {
+        "steps": 3,
+        "reference_steps": 3,
+        "count": 348,
+        "maximum": 9.111874987866031e-08,
+        "rms": 3.849897041980263e-08
+      },
+      "detail": "/tmp/darcywarp-sfr-p01-final-acceptance/cuda_0/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 101,
+        "head": {
+          "passed": true,
+          "limit": 3.280839895013123e-06,
+          "error": 9.111874987866031e-08,
+          "units": "feet",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "sfr_0/R01_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 4.970715963281691e-07
+          },
+          "sfr_0/R02_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 0.0
+          },
+          "sfr_0/R03_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 4.924922905047424e-07
+          },
+          "sfr_0/R04_STAGE": {
+            "passed": true,
+            "limit": 3.280839895013123e-06,
+            "error": 6.344203029584605e-08
+          },
+          "sfr_0/R01_FLOW": {
+            "passed": true,
+            "limit": 1.743184696e-05,
+            "error": 1.0648825821135688e-08
+          },
+          "sfr_0/R02_FLOW": {
+            "passed": true,
+            "limit": 4.585604451e-06,
+            "error": 7.081671338227125e-08
+          },
+          "sfr_0/R03_FLOW": {
+            "passed": true,
+            "limit": 4.701876169e-06,
+            "error": 1.6006667236112548e-07
+          },
+          "sfr_0/R04_FLOW": {
+            "passed": true,
+            "limit": 0.0001546770181,
+            "error": 4.350286772591971e-06
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    }
+  }
+}

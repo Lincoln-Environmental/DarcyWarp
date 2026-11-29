@@ -769,10 +769,13 @@ class WarpDarcySolver3D:
         )
 
     def solve(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
-        """Solve and time the public call, including independent acceptance.
+        """Solve and time the public call through final physical acceptance.
 
         Backend/event/synchronisation subintervals can overlap; this wall time
         is measured directly and is never assembled by adding those fields.
+
+        :param kwargs: Controls for the configured groundwater solver.
+        :return: Groundwater heads and diagnostics when requested.
         """
         started = perf_counter()
         result = self._solve(**kwargs)
@@ -792,7 +795,7 @@ class WarpDarcySolver3D:
                     dt=kwargs.get('dt') if kwargs.get('transient', False) else None,
                     entries=self._wel_entries, budgets=self.physical_source_budgets())
             result[1]['public_total_seconds'] = perf_counter()-started
-            result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and independent final acceptance'
+            result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and final physical acceptance'
         return result
 
     def _solve(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:

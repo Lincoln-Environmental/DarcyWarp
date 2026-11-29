@@ -1,0 +1,344 @@
+{
+  "native": {
+    "version": "mf6: 6.6.2 05/12/2025",
+    "sha256": "21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176",
+    "build": "historical-local-6.6.2",
+    "end_to_end_seconds": 0.33545381302246824
+  },
+  "runs": {
+    "cpu": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.6344662759802304,
+      "setup_seconds": 0.28762381890555844,
+      "solve_seconds": 0.3822305160574615,
+      "production_acceptance_seconds": 0.004901653970591724,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0.674594693002291,
+      "output_seconds": 0.00024452200159430504,
+      "end_to_end_seconds": 1.4104406720143743,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": null,
+      "outer_iterations": 11,
+      "krylov_iterations": 49,
+      "accepted_steps": 4,
+      "failure": null,
+      "sfr": {
+        "stream": {
+          "stage": {
+            "count": 12280,
+            "maximum": 5.32018873400375e-12,
+            "rms": 1.4610043566329854e-13,
+            "reference_peak": 9.982104369264158,
+            "quantity": "stage"
+          },
+          "exchange": {
+            "count": 12280,
+            "maximum": 3.8970224616741156e-10,
+            "rms": 5.284290182197585e-11,
+            "reference_peak": 0.06797715315866565,
+            "quantity": "exchange"
+          },
+          "outlet": {
+            "count": 12280,
+            "maximum": 9.930636224453337e-08,
+            "rms": 1.270386080188029e-09,
+            "reference_peak": 31462.79424927649,
+            "quantity": "outlet"
+          },
+          "storage": {
+            "count": 12280,
+            "maximum": 1.3434231505016214e-10,
+            "rms": 3.505611193420344e-12,
+            "reference_peak": 45.66397058133545,
+            "quantity": "storage"
+          },
+          "storage_volume": {
+            "count": 12280,
+            "maximum": 3.192415221064948e-10,
+            "rms": 8.765847935357989e-12,
+            "reference_peak": 56.436615498291104,
+            "quantity": "storage_volume"
+          },
+          "rainfall": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "rainfall"
+          },
+          "runoff": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "runoff"
+          },
+          "evaporation": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "evaporation"
+          },
+          "connection_flows": {
+            "count": 16368,
+            "maximum": 6.236859917407855e-08,
+            "rms": 1.1302333449258987e-09,
+            "reference_peak": 15757.46724801587,
+            "quantity": "connection_flows"
+          }
+        }
+      },
+      "physical": {
+        "surface_max": 0.0,
+        "continuity_rms": 7.362145586971495e-12,
+        "network_residual": 5.4941059571858695e-09,
+        "depth_max": 0.0,
+        "continuity_max": 3.4607382931595154e-11,
+        "continuity_scaled_rms": 2.2388520410529254e-06,
+        "exchange_max": 0.0,
+        "storage_max": 0.0
+      },
+      "head": {
+        "steps": 4,
+        "reference_steps": 4,
+        "count": 32768,
+        "maximum": 8.340409252127756e-09,
+        "rms": 1.4041110479734474e-09
+      },
+      "detail": "/tmp/darcywarp-sfr-wide-3070-results/cpu/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 4,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 8.340409252127756e-09,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "stream/stage": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 5.32018873400375e-12
+          },
+          "stream/exchange": {
+            "passed": true,
+            "limit": 1.0679771531586656e-06,
+            "error": 3.8970224616741156e-10
+          },
+          "stream/outlet": {
+            "passed": true,
+            "limit": 0.03146379424927649,
+            "error": 9.930636224453337e-08
+          },
+          "stream/storage": {
+            "passed": true,
+            "limit": 4.6663970581335446e-05,
+            "error": 1.3434231505016214e-10
+          },
+          "stream/storage_volume": {
+            "passed": true,
+            "limit": 5.74366154982911e-05,
+            "error": 3.192415221064948e-10
+          },
+          "stream/rainfall": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/runoff": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/evaporation": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/connection_flows": {
+            "passed": true,
+            "limit": 0.01575846724801587,
+            "error": 6.236859917407855e-08
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    },
+    "cuda:0": {
+      "acceptance_mode": "device",
+      "routing_backend": "device",
+      "import_seconds": 0.43570714397355914,
+      "setup_seconds": 0.23108012415468693,
+      "solve_seconds": 0.07433396897977218,
+      "production_acceptance_seconds": 0.003717463929206133,
+      "independent_acceptance_seconds": 0.0,
+      "independent_audits": 0,
+      "public_solver_seconds": 0.30805482203140855,
+      "output_seconds": 0.0002688760869204998,
+      "end_to_end_seconds": 0.8446039690170437,
+      "sfr_routing_transfers": {
+        "sparse_device_to_host": 0,
+        "sparse_host_to_device": 0
+      },
+      "warp_pool_peak_mib": 14.183265686035156,
+      "outer_iterations": 11,
+      "krylov_iterations": 49,
+      "accepted_steps": 4,
+      "failure": null,
+      "sfr": {
+        "stream": {
+          "stage": {
+            "count": 12280,
+            "maximum": 5.32018873400375e-12,
+            "rms": 1.4610049018534645e-13,
+            "reference_peak": 9.982104369264158,
+            "quantity": "stage"
+          },
+          "exchange": {
+            "count": 12280,
+            "maximum": 3.8970160431972545e-10,
+            "rms": 5.2842832362149936e-11,
+            "reference_peak": 0.06797715315866565,
+            "quantity": "exchange"
+          },
+          "outlet": {
+            "count": 12280,
+            "maximum": 9.930613487085793e-08,
+            "rms": 1.2703846328068789e-09,
+            "reference_peak": 31462.79424927649,
+            "quantity": "outlet"
+          },
+          "storage": {
+            "count": 12280,
+            "maximum": 1.3434231505016214e-10,
+            "rms": 3.505610954540657e-12,
+            "reference_peak": 45.66397058133545,
+            "quantity": "storage"
+          },
+          "storage_volume": {
+            "count": 12280,
+            "maximum": 3.192397457496554e-10,
+            "rms": 8.765835809416833e-12,
+            "reference_peak": 56.436615498291104,
+            "quantity": "storage_volume"
+          },
+          "rainfall": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "rainfall"
+          },
+          "runoff": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "runoff"
+          },
+          "evaporation": {
+            "count": 12280,
+            "maximum": 0.0,
+            "rms": 0.0,
+            "reference_peak": 0.0,
+            "quantity": "evaporation"
+          },
+          "connection_flows": {
+            "count": 16368,
+            "maximum": 6.236837180040311e-08,
+            "rms": 1.1302283697537427e-09,
+            "reference_peak": 15757.46724801587,
+            "quantity": "connection_flows"
+          }
+        }
+      },
+      "physical": {
+        "surface_max": 0.0,
+        "continuity_rms": 7.36214374204262e-12,
+        "network_residual": 5.494088641505628e-09,
+        "depth_max": 0.0,
+        "continuity_max": 3.4607382931595154e-11,
+        "continuity_scaled_rms": 2.2388515075792408e-06,
+        "exchange_max": 0.0,
+        "storage_max": 0.0
+      },
+      "head": {
+        "steps": 4,
+        "reference_steps": 4,
+        "count": 32768,
+        "maximum": 8.340391488559362e-09,
+        "rms": 1.4041084085382926e-09
+      },
+      "detail": "/tmp/darcywarp-sfr-wide-3070-results/cuda_0/darcywarp_report.json",
+      "comparison_gates": {
+        "complete": true,
+        "expected_steps": 4,
+        "head": {
+          "passed": true,
+          "limit": 1e-06,
+          "error": 8.340391488559362e-09,
+          "units": "meters",
+          "datum_adjusted": false
+        },
+        "stream": {
+          "stream/stage": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 5.32018873400375e-12
+          },
+          "stream/exchange": {
+            "passed": true,
+            "limit": 1.0679771531586656e-06,
+            "error": 3.8970160431972545e-10
+          },
+          "stream/outlet": {
+            "passed": true,
+            "limit": 0.03146379424927649,
+            "error": 9.930613487085793e-08
+          },
+          "stream/storage": {
+            "passed": true,
+            "limit": 4.6663970581335446e-05,
+            "error": 1.3434231505016214e-10
+          },
+          "stream/storage_volume": {
+            "passed": true,
+            "limit": 5.74366154982911e-05,
+            "error": 3.192397457496554e-10
+          },
+          "stream/rainfall": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/runoff": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/evaporation": {
+            "passed": true,
+            "limit": 1e-06,
+            "error": 0.0
+          },
+          "stream/connection_flows": {
+            "passed": true,
+            "limit": 0.01575846724801587,
+            "error": 6.236837180040311e-08
+          }
+        },
+        "stream_parity": true,
+        "coupled_parity": true
+      }
+    }
+  }
+}

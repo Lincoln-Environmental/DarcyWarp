@@ -873,6 +873,7 @@ class SFRPackage:
     :param network: Reach geometry and connectivity.
     :param inflow: External inflow per reach [L3/T].
     :param lateral: Signed runoff per reach [L3/T].
+    :param routing_backend: Use the groundwater device or Warp CPU for routing.
     :param rainfall: Volumetric rainfall per reach [L3/T].
     :param evaporation: Potential evaporation per reach [L/T].
     :param cross_sections: Optional per-reach table replacements in absolute distance and elevation.
@@ -914,6 +915,7 @@ class SFRPackage:
     rainfall: np.ndarray | None = None
     evaporation: np.ndarray | None = None
     cross_sections: tuple | None = None
+    routing_backend: str = 'device'
 
     def __post_init__(self):
         """Own forcing arrays and validate controls.
@@ -922,6 +924,8 @@ class SFRPackage:
         :raises ValueError: If forcing or numerical controls are invalid.
         """
         n = len(self.network.reaches)
+        if self.routing_backend not in ('device', 'cpu'):
+            raise ValueError('SFR routing_backend must be device or cpu')
         for name in ('inflow', 'lateral', 'rainfall', 'evaporation'):
             value = getattr(self, name)
             rates = np.zeros(n) if value is None and name in {'rainfall', 'evaporation'} else np.array(

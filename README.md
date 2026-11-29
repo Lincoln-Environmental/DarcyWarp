@@ -118,6 +118,11 @@ to mixed-fast execution: FP32 K-cycle preconditioning with FP64 heads,
 residuals, outer FGMRES and physical acceptance. Native NPF history calls
 can select mixed precision explicitly.
 
+The NPF Newton solver checks groundwater and stream conservation on the
+execution device. The independent CPU reference is available with
+`acceptance_mode="independent"` or at a specified interval with
+`acceptance_mode="periodic"`.
+
 The [SFR verification report](docs/SFR_PORT.md) lists the MF6 SFR inputs
 implemented, model dependencies and measured comparisons. Legacy SFR2 model
 execution, UZF, transport and comprehensive drying and rewetting parity
