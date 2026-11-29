@@ -121,6 +121,8 @@ class ReachResult:
     depth: float
     outflow: float
     exchange: float
+    storage: float = 0.0
+    kinematic_residual: float = 0.0
 
 
 def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
@@ -163,6 +165,44 @@ def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
     if float(failed):
         raise RuntimeError("SFR steady depth iteration failed")
     return ReachResult(depth=float(depth), outflow=float(outflow), exchange=float(exchange))
+
+
+def solve_transient_reach(*, reach, upstream, lateral, head, connected, old_in, old_out,
+                          dt, weight, unit_conversion, depth_tolerance, max_iterations, max_picard):
+    """Evaluate one transient reach using accepted endpoint flows.
+
+    :param reach: Reach geometry.
+    :param upstream: Routed and external upstream flow [L3/T].
+    :param lateral: Distributed surface inflow [L3/T].
+    :param head: Groundwater trial or accepted head.
+    :param connected: Whether to calculate aquifer exchange.
+    :param old_in: Accepted upstream flow for the previous timestep.
+    :param old_out: Accepted downstream flow for the previous timestep.
+    :param dt: Timestep length.
+    :param weight: Native numerical storage weight.
+    :param unit_conversion: Manning conversion factor.
+    :param depth_tolerance: Native maximum reach depth change.
+    :param max_iterations: Native Newton iteration limit.
+    :param max_picard: Native Picard iteration limit.
+    :return: Reach depth, downstream flow, exchange and storage.
+    :raises RuntimeError: If the kinematic reach equations fail to converge.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr_kernels import solve_rectangular_transient
+    from warp import float64
+
+    conductance = reach.bed_k * reach.length * reach.width / reach.bed_thickness if connected else 0.0
+    coefficient = unit_conversion * reach.width * math.sqrt(reach.slope) / reach.manning_n
+    solved = solve_rectangular_transient(head=float64(head), top=float64(reach.bed_top),
+        thickness=float64(reach.bed_thickness), conductance=float64(conductance),
+        coefficient=float64(coefficient), width=float64(reach.width), length=float64(reach.length),
+        current_in=float64(upstream), lateral=float64(lateral), old_in=float64(old_in), old_out=float64(old_out),
+        guess_out=float64(old_out), timestep=float64(dt), weight=float64(weight), tolerance=float64(depth_tolerance),
+        max_iterations=max_iterations, max_picard=max_picard)
+    depth, outflow, exchange, storage, residual, failed = map(float, solved)
+    if failed:
+        raise RuntimeError('SFR transient reach iteration failed')
+    return ReachResult(depth=depth, outflow=outflow, exchange=exchange,
+                       storage=storage, kinematic_residual=residual)
 
 
 def kinematic_residual(qa, qb, qc, qd, aa, ab, ac, ad, qsrc, length, weight, dt, courant):
@@ -275,6 +315,36 @@ class NetworkResult:
     exchange: np.ndarray
     outlet: np.ndarray
     groundwater_rhs: np.ndarray
+    storage: np.ndarray
+    storage_volume: np.ndarray
+    kinematic_residual: np.ndarray
+
+
+@dataclass(frozen=True, eq=False)
+class ChannelState:
+    """Accepted kinematic-wave endpoint discharge arrays in reach order.
+
+    :param upstream: Previous discharge at the upstream end [L3/T].
+    :param downstream: Previous discharge at the downstream end [L3/T].
+    """
+
+    upstream: np.ndarray
+    downstream: np.ndarray
+
+    def __post_init__(self):
+        """Own the arrays so trial evaluations cannot modify accepted state.
+
+        :return: None.
+        :raises ValueError: If endpoint discharges are invalid.
+        """
+        for name in ('upstream', 'downstream'):
+            values = np.array(getattr(self, name), dtype=np.float64, copy=True)
+            if values.ndim != 1 or not np.all(np.isfinite(values) & (values >= 0.0)):
+                raise ValueError('SFR accepted endpoint flows must be finite nonnegative vectors')
+            values.setflags(write=False)
+            object.__setattr__(self, name, values)
+        if self.upstream.shape != self.downstream.shape:
+            raise ValueError('SFR accepted endpoint flow sizes differ')
 
 
 class SFRNetwork:
@@ -362,10 +432,35 @@ class SFRNetwork:
         :param active: Optional active-cell mask.
         :param fixed: Optional prescribed-head mask; exchange is suppressed.
         :param unit_conversion: MF6 Manning conversion factor.
-        :param depth_tolerance: Depth bracket tolerance.
-        :param max_iterations: Bracket/bisection iteration limit.
+        :param depth_tolerance: Maximum reach depth change.
+        :param max_iterations: Reach iteration limit.
         :param device: None uses the Python reference; 'cpu' or 'cuda:0' uses Warp.
         :return: NetworkResult. groundwater_rhs is positive into the aquifer.
+        """
+        return self._route(heads=heads, inflow=inflow, lateral=lateral, active=active, fixed=fixed,
+                           unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
+                           max_iterations=max_iterations, device=device)
+
+    def _route(self, *, heads, inflow, lateral, active, fixed, unit_conversion, depth_tolerance,
+               max_iterations, device=None, previous=None, timestep=None, storage_weight=1., max_picard=100):
+        """Route the reach network with optional previous kinematic state.
+
+        :param heads: 2D or 3D groundwater head grid.
+        :param inflow: External end inflow per reach [L3/T].
+        :param lateral: Distributed lateral inflow per reach [L3/T].
+        :param active: Optional active-cell mask.
+        :param fixed: Optional prescribed-head cell mask.
+        :param unit_conversion: Manning unit conversion.
+        :param depth_tolerance: Maximum reach depth change.
+        :param max_iterations: Native reach iteration limit.
+        :param device: Optional device for bulk steady evaluation.
+        :param previous: Accepted endpoint flows for channel storage.
+        :param timestep: Timestep length when channel storage is active.
+        :param storage_weight: Kinematic-wave temporal weight.
+        :param max_picard: Native Picard iteration limit.
+        :return: Per-reach solution and cell-aggregated groundwater RHS.
+        :raises ValueError: If forcing, masks or controls are invalid.
+        :raises RuntimeError: If a reach fails to converge.
         """
         heads = np.asarray(heads, dtype=np.float64)
         if heads.ndim not in (2, 3):
@@ -392,6 +487,8 @@ class SFRNetwork:
         reach_heads[connected] = heads.ravel()[cells[connected]]
         if not np.isfinite(reach_heads).all():
             raise ValueError("Non-finite connected groundwater head")
+        storage = np.zeros(n, dtype=np.float64)
+        residual = np.zeros_like(storage)
         if device is None:
             depth = np.zeros(n, dtype=np.float64)
             outflow = np.zeros(n, dtype=np.float64)
@@ -401,14 +498,20 @@ class SFRNetwork:
                 for i in level:
                     for parent, fraction in self.predecessors[i]:
                         upstream[i] += outflow[parent] * fraction
-                    result = solve_steady_reach(
-                        self.reaches[i], upstream=upstream[i], lateral=lateral[i],
-                        head=reach_heads[i], connected=bool(connected[i]),
-                        unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
-                        max_iterations=max_iterations)
+                    options = dict(reach=self.reaches[i], upstream=upstream[i], lateral=lateral[i],
+                                   head=reach_heads[i], connected=bool(connected[i]),
+                                   unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
+                                   max_iterations=max_iterations)
+                    if timestep is None:
+                        result = solve_steady_reach(**options)
+                    else:
+                        result = solve_transient_reach(**options, dt=timestep, weight=storage_weight,
+                            old_in=previous.upstream[i], old_out=previous.downstream[i], max_picard=max_picard)
                     depth[i] = result.depth
                     outflow[i] = result.outflow
                     exchange[i] = result.exchange
+                    storage[i] = result.storage
+                    residual[i] = result.kinematic_residual
         else:
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import route_steady
             depth, upstream, outflow, exchange = route_steady(
@@ -421,13 +524,15 @@ class SFRNetwork:
             raise RuntimeError("Non-finite SFR solution")
         rhs = np.bincount(cells[connected], weights=-exchange[connected], minlength=heads.size).reshape(heads.shape)
         outlet = np.where(self.terminal, outflow, 0.0)
-        return NetworkResult(depth, self.geometry[:, 2] + depth, upstream,
-                             outflow, exchange, outlet, rhs)
+        return NetworkResult(depth=depth, stage=self.geometry[:, 2] + depth, upstream=upstream,
+            outflow=outflow, exchange=exchange, outlet=outlet, groundwater_rhs=rhs,
+            storage=storage, storage_volume=self.geometry[:, 0] * self.geometry[:, 1] * depth,
+            kinematic_residual=residual)
 
 
 @dataclass(frozen=True, eq=False)
-class SteadySFR:
-    """Steady rectangular channel routing coupled to an NPF groundwater model.
+class SFRPackage:
+    """Rectangular channel routing coupled to an NPF groundwater model.
 
     :param network: Reach geometry and connectivity.
     :param inflow: External inflow per reach [L3/T].
@@ -436,6 +541,11 @@ class SteadySFR:
     :param depth_tolerance: Maximum reach depth change [L].
     :param max_iterations: Maximum native iterations per reach.
     :param use_graph: Capture and replay CUDA routing kernel launches.
+    :param storage_weight: Enable channel storage with the specified temporal weight.
+    :param initial_stage: Optional initial stage per reach. The default is the bed surface.
+    :param max_picard: Native exchange Picard iteration limit.
+    :param previous: Accepted state, populated by the groundwater step driver.
+    :param timestep: Routing timestep, populated by the groundwater step driver.
     """
 
     network: SFRNetwork
@@ -445,6 +555,11 @@ class SteadySFR:
     depth_tolerance: float = 1.0e-5
     max_iterations: int = 100
     use_graph: bool = True
+    storage_weight: float | None = None
+    initial_stage: np.ndarray | None = None
+    max_picard: int = 100
+    previous: ChannelState | None = None
+    timestep: float | None = None
 
     def __post_init__(self):
         """Own forcing arrays and validate controls.
@@ -462,8 +577,34 @@ class SteadySFR:
         if (not math.isfinite(self.unit_conversion) or self.unit_conversion <= 0.0
                 or not math.isfinite(self.depth_tolerance) or self.depth_tolerance <= 0.0
                 or isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int)
-                or self.max_iterations < 1):
+                or self.max_iterations < 1 or not isinstance(self.max_picard, int) or self.max_picard < 1):
             raise ValueError("Invalid routing controls")
+        if self.storage_weight is not None and not 0.0 <= self.storage_weight <= 1.0:
+            raise ValueError('SFR storage weight must be between zero and one')
+        if self.initial_stage is not None:
+            stage = np.array(self.initial_stage, dtype=np.float64, copy=True)
+            if stage.shape != (n,) or not np.isfinite(stage).all() or np.any(stage < self.network.geometry[:, 2]):
+                raise ValueError('SFR initial stages must be finite and at or above the streambed')
+            stage.setflags(write=False)
+            object.__setattr__(self, 'initial_stage', stage)
+        if self.timestep is not None and (self.storage_weight is None or self.previous is None
+                or not math.isfinite(self.timestep) or self.timestep <= 0.):
+            raise ValueError('SFR transient routing requires storage, a previous state and a positive timestep')
+        if self.previous is not None and self.previous.upstream.shape != (n,):
+            raise ValueError('SFR accepted state does not match its reach count')
+
+    def initial_state(self):
+        """Initialize both endpoint discharges from the specified initial stages.
+
+        :return: Initial immutable channel state.
+        """
+        geometry = self.network.geometry
+        flows = np.zeros(len(geometry))
+        if self.initial_stage is not None:
+            for i, reach in enumerate(self.network.reaches):
+                flows[i] = manning_flow(depth=self.initial_stage[i] - reach.bed_top, reach=reach,
+                                        unit_conversion=self.unit_conversion)
+        return ChannelState(upstream=flows, downstream=flows)
 
     def evaluate(self, *, head, active, fixed):
         """Route the complete package at a groundwater trial or endpoint.
@@ -474,15 +615,16 @@ class SteadySFR:
         :return: Individual reach and aggregated groundwater budgets.
         :raises RuntimeError: If a reach fails to converge.
         """
-        return self.network.solve_steady(heads=head, inflow=self.inflow, lateral=self.lateral,
+        return self.network._route(heads=head, inflow=self.inflow, lateral=self.lateral,
             active=active, fixed=fixed, unit_conversion=self.unit_conversion,
-            depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations)
+            depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations, previous=self.previous,
+            timestep=self.timestep, storage_weight=self.storage_weight, max_picard=self.max_picard)
 
 
 def sfr_groundwater_terms(*, packages, head, active, fixed):
     """Assemble host verification terms for independently routed packages.
 
-    :param packages: Steady SFR packages for the current timestep.
+    :param packages: SFR packages for the current timestep.
     :param head: Groundwater head field.
     :param active: Active-cell mask.
     :param fixed: Prescribed-head mask.
@@ -503,9 +645,14 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
         # sfr_fn holds routed upstream flows fixed for its local perturbation.
         perturbation = 1.0e-4
         for i in selected:
-            shifted = solve_steady_reach(reach=package.network.reaches[i],
-                upstream=result.upstream[i], lateral=package.lateral[i],
+            options = dict(reach=package.network.reaches[i], upstream=result.upstream[i], lateral=package.lateral[i],
                 head=head.ravel()[cells[i]] + perturbation, unit_conversion=package.unit_conversion,
                 depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations)
+            if package.timestep is None:
+                shifted = solve_steady_reach(**options)
+            else:
+                shifted = solve_transient_reach(**options, connected=True, dt=package.timestep,
+                    weight=package.storage_weight, old_in=package.previous.upstream[i],
+                    old_out=package.previous.downstream[i], max_picard=package.max_picard)
             slope.ravel()[cells[i]] += (shifted.exchange - result.exchange[i]) / perturbation
     return outflow, slope, gross, np.concatenate(reach_rates)

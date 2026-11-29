@@ -121,7 +121,21 @@ class NPF662Workspace:
         self.has_riv = case.riv_conductance is not None or case.riv_entries is not None
         self.has_drn_riv = self.has_drn or self.has_riv
         self.has_reducing_wel = case.reducing_wel_entries is not None
-        self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel
+        self.has_evt = case.evt_entries is not None
+        self.has_sfr = bool(case.sfr_packages)
+        self.sfr_cells = wp.zeros(shape=self.n if self.has_sfr else 0, dtype=wp.vec4d, device=self.device)
+        self.sfr_failed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
+        self.sfr_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device) if self.has_sfr else None
+        self.sfr_routers = ()
+        self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel or self.has_evt or self.has_sfr
+        self.evt = kernels.EvtData()
+        self.evt.cell_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
+        self.evt.parameters = wp.zeros(shape=0, dtype=wp.vec4d, device=self.device)
+        self.evt.knot_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
+        self.evt.knots = wp.zeros(shape=0, dtype=wp.vec2d, device=self.device)
+        self.evt_cells = self.evt_entry_rate = self.evt_totals = None
+        if self.has_evt:
+            self.evt_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.well_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
         self.well_entries = wp.zeros(shape=0, dtype=wp.vec3d, device=self.device)
         self.well_cells = self.reducing_wel_entry_rate = self.well_totals = None
@@ -250,7 +264,8 @@ class NPF662Workspace:
         has_riv = case.riv_conductance is not None or case.riv_entries is not None
         return not self.closed and self.device==model.device and self.shape==case.active.shape and self.restart==restart \
             and self.has_drn == has_drn and self.has_riv == has_riv \
-            and self.has_reducing_wel == (case.reducing_wel_entries is not None) and np.array_equal(
+            and self.has_reducing_wel == (case.reducing_wel_entries is not None) \
+            and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) and np.array_equal(
             self.active_snapshot,case.active) and np.array_equal(self.fixed_snapshot,case.fixed)
 
     def load(self,*,model,case,reference=None):
@@ -265,6 +280,10 @@ class NPF662Workspace:
         if self.has_reducing_wel:
             self._load_well_entries(entries=case.reducing_wel_entries,
                                     revision=model._session.reducing_wel_revision)
+        if self.has_evt:
+            self._load_evt_entries(entries=case.evt_entries, revision=model._session.evt_revision)
+        if self.has_sfr:
+            self._load_sfr_packages(case=case)
         if self.anchor_revision != model._session.operator_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
             self.component_anchor = (None if anchors is None else
@@ -415,6 +434,32 @@ class NPF662Workspace:
             self.reducing_wel_entry_rate = wp.empty(shape=len(entries), dtype=wp.float64, device=self.device)
         self._well_revision = revision
 
+    def _load_evt_entries(self, *, entries, revision):
+        """Transfer changed EVT schedules into reusable device buffers.
+
+        :param entries: Validated EVT entries and segmented-curve arrays.
+        :param revision: Session revision for EVT.
+        """
+        if getattr(self, '_evt_revision', None) == revision:
+            return
+        for name, values, dtype in (('cell_offsets', entries.offsets, wp.int32),
+                                    ('parameters', entries.parameters, wp.vec4d),
+                                    ('knot_offsets', entries.knot_offsets, wp.int32),
+                                    ('knots', entries.knots, wp.vec2d)):
+            current = getattr(self.evt, name)
+            if len(current) == len(values):
+                if len(values):
+                    current.assign(values)
+            else:
+                setattr(self.evt, name, wp.array(data=values, dtype=dtype, device=self.device))
+        cells = entries.cells.astype(np.int32)
+        if self.evt_cells is None or len(self.evt_cells) != len(entries):
+            self.evt_cells = wp.array(data=cells, dtype=wp.int32, device=self.device)
+            self.evt_entry_rate = wp.empty(shape=len(entries), dtype=wp.float64, device=self.device)
+        else:
+            self.evt_cells.assign(cells)
+        self._evt_revision = revision
+
     def _assign_entry_package(self, *, package_list, offsets_name, conductance_name,
                               level_names, levels, rate_name):
         """Rewrite one package's CSR device arrays in place or reallocate.
@@ -491,6 +536,53 @@ class NPF662Workspace:
                   inputs=[self.operator_tangent, weights, value, typical_scale,
                           self.linear_diagonal], device=self.device)
 
+    def _load_sfr_packages(self, *, case):
+        """Keep device geometry resident across forcing updates.
+
+        :param case: Current model grid, boundary masks and SFR packages.
+        :return: None.
+        :raises ValueError: If a reach maps outside the groundwater grid.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
+
+        routers = []
+        cached = getattr(self, '_sfr_geometry', {})
+        current = {}
+        for index, package in enumerate(case.sfr_packages):
+            network = package.network
+            controls = (package.unit_conversion, package.depth_tolerance, package.max_iterations,
+                        package.use_graph, package.storage_weight, package.max_picard)
+            key = (index, network, controls)
+            previous, router = cached.get(key, (None, None))
+            if router is None:
+                router = SFRRouter(geometry=network.geometry, levels=network.levels,
+                    predecessors=network.predecessors,
+                    mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
+                    inflow=package.inflow, lateral=package.lateral, unit_conversion=package.unit_conversion,
+                    depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations,
+                    device=self.device, use_graph=package.use_graph,
+                    storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
+                    max_picard=package.max_picard)
+            elif previous is not package:
+                router.inflow.assign(package.inflow)
+                router.lateral.assign(package.lateral)
+            router.update_channel(previous=package.previous, timestep=package.timestep)
+            routers.append(router)
+            current[key] = (package, router)
+        self._sfr_geometry = current
+        self.sfr_routers = tuple(routers)
+
+    def _route_sfr(self, *, head):
+        """Recompute network exchange at a groundwater trial or endpoint.
+
+        :param head: Current device-resident groundwater heads.
+        :return: None.
+        """
+        self.sfr_cells.zero_()
+        self.sfr_failed.zero_()
+        for router in self.sfr_routers:
+            router.assemble(head=head, cells=self.sfr_cells, failed=self.sfr_failed)
+
     def refresh_previous_operator(self, *, activation_head=None):
         """Rebuild the previous-state diagonal from storage, GHB, DRN and RIV.
 
@@ -521,12 +613,14 @@ class NPF662Workspace:
                     device=self.device)
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
+            if self.has_sfr:
+                self._route_sfr(head=self.activation_head)
             wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
                     self.ghb_conductance if has_ghb else self.zero,
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                     self.riv_offsets, self.riv_entry_c, self.riv_entry_stage,
-                    self.riv_entry_bottom, self.well_offsets, self.well_entries,
+                    self.riv_entry_bottom, self.well_offsets, self.well_entries, self.evt, self.sfr_cells,
                     self.activation_head, has_ghb, int(self.has_head_dependent_boundary),
                     self.previous_ghb_operator], device=self.device)
 
@@ -557,6 +651,23 @@ class NPF662Workspace:
                 device=self.device)
             requested, realised = self.well_totals.numpy()
             result.update(reducing_wel_requested_outflow=float(requested), reducing_wel_outflow=float(realised))
+        if self.has_evt:
+            self.evt_totals.zero_()
+            wp.launch(kernel=kernels.evt_budget, dim=len(self.evt_cells),
+                inputs=[self.head, self.evt_cells, self.evt, self.evt_entry_rate, self.evt_totals],
+                device=self.device)
+            inflow, outflow = self.evt_totals.numpy()
+            result.update(evt_inflow=float(inflow), evt_outflow=float(outflow))
+        if self.has_sfr:
+            from DARCY_WARP_PACKAGE.physics.sfr_kernels import sum_exchange
+
+            self.sfr_totals.zero_()
+            for router in self.sfr_routers:
+                router.evaluate(head=self.head)
+                wp.launch(kernel=sum_exchange, dim=router.count, device=self.device,
+                          inputs=[router.exchange, self.sfr_totals])
+            inflow, outflow = self.sfr_totals.numpy()
+            result.update(sfr_inflow=float(inflow), sfr_outflow=float(outflow))
         return result
 
     def chd_budget(self):
@@ -590,6 +701,8 @@ class NPF662Workspace:
         row_inputs=[head,self.source,self.free,self.fixed,self.left,self.right,q,c,self.scale,r,rhs,
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
+        if self.has_sfr:
+            self._route_sfr(head=head)
         if self.has_head_dependent_boundary:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
             row_inputs.extend((
@@ -598,7 +711,7 @@ class NPF662Workspace:
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
                 self.drn_entry_rate, self.riv_entry_rate,
-                self.well_offsets, self.well_entries,
+                self.well_offsets, self.well_entries, self.evt, self.sfr_cells,
                 self.trial_boundary_throughput if trial else self.boundary_throughput,
                 self.trial_boundary_tangent if trial else self.boundary_tangent,
                 self.trial_boundary_operator if trial else self.boundary_operator))
@@ -613,6 +726,8 @@ class NPF662Workspace:
         wp.launch(kernel=kernels.combine_metrics_tiled if tiled else kernels.combine_physical_metrics,
             dim=256*metric_count if tiled else metric_count,
             inputs=[self.metric_partials,self.metrics,(self.n+block_size-1)//block_size],device=self.device,block_dim=256)
+        if self.has_sfr:
+            wp.launch(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
         self.residual_evaluations+=1
         if trial:self.candidate_evaluations+=1
         m=self.metrics.numpy()
@@ -679,7 +794,7 @@ class NPF662Workspace:
                         self.storage_previous,self.previous_storage_tangent,self.types,self.bottom,self.thickness,
                         self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
                         self.riv_offsets,self.riv_entry_c,self.riv_entry_stage,self.riv_entry_bottom,
-                        self.well_offsets,self.well_entries,
+                        self.well_offsets,self.well_entries,self.evt,
                         self.roundoff_partials],device=self.device)
                 else:
                     wp.launch(kernel=kernels.roundoff_rows,dim=self.n,inputs=[head,self.source,r,self.free,
@@ -752,7 +867,7 @@ class NPF662Workspace:
                 self.zero if self.ghb_head is None else self.ghb_head,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
-                self.well_offsets, self.well_entries,
+                self.well_offsets, self.well_entries, self.evt,
                 max(current['physical_rms'], physical_tolerance),
                 self.transition_head, self.transition_count])
         return self._evaluate_transition_trial(trial=trial)
@@ -778,7 +893,7 @@ class NPF662Workspace:
                 self.zero if self.ghb_head is None else self.ghb_head,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
-                self.well_offsets, self.well_entries,
+                self.well_offsets, self.well_entries, self.evt,
                 max(current['physical_rms'], physical_tolerance), self.transition_head, self.transition_count])
         return self._evaluate_transition_trial(trial=trial)
 
@@ -866,6 +981,9 @@ class NPF662Workspace:
         self.source_gross = None
         self.well_offsets = self.well_entries = self.well_cells = self.well_totals = None
         self.reducing_wel_entry_rate = None
+        self.evt = self.evt_cells = self.evt_entry_rate = self.evt_totals = None
+        self.sfr_cells = self.sfr_failed = self.sfr_totals = self._sfr_geometry = None
+        self.sfr_routers = ()
         self.activation_head = None
         self.ghb_conductance = self.ghb_head = self.ghb_totals = None
         self.ghb_operator = self.trial_ghb_operator = self.previous_ghb_operator = None
@@ -1883,7 +2001,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 datum_refined = True
     device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
     certificate = workspace.final_certificate() if device_native else None
-    independent_performed = not device_native or not certificate['all_free_cells_storage_anchored']
+    independent_performed = (workspace.has_sfr or not device_native
+                             or not certificate['all_free_cells_storage_anchored'])
     if independent_performed and head is None:
         head = workspace.head.numpy().reshape(case.active.shape).copy()
     solution_finished = perf_counter()
@@ -1892,10 +2011,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     current = dict(current, **chd_budget, **ghb_budget,
                    free_boundary_inflow=current['boundary_inflow'], free_boundary_outflow=current['boundary_outflow'],
                    boundary_inflow=chd_budget['chd_inflow'] + ghb_budget['ghb_inflow'] +
-                       ghb_budget['drn_inflow'] + ghb_budget['riv_inflow'],
+                       ghb_budget['drn_inflow'] + ghb_budget['riv_inflow'] + ghb_budget.get('evt_inflow', 0.) +
+                       ghb_budget.get('sfr_inflow', 0.),
                    boundary_outflow=chd_budget['chd_outflow'] + ghb_budget['ghb_outflow'] +
                        ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'] +
-                       ghb_budget.get('reducing_wel_outflow', 0.))
+                       ghb_budget.get('reducing_wel_outflow', 0.) + ghb_budget.get('evt_outflow', 0.) +
+                       ghb_budget.get('sfr_outflow', 0.))
     independent_seconds = 0.
     if independent_performed:
         independent_started = perf_counter()
@@ -1988,6 +2109,19 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             outflow=ghb_budget['reducing_wel_outflow'])
         if not device_sequence:
             result['reducing_wel_entry_rates'] = workspace.reducing_wel_entry_rate.numpy().copy()
+    if converged and workspace.has_evt:
+        inflow = ghb_budget['evt_inflow']
+        outflow = ghb_budget['evt_outflow']
+        result['evt_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
+        if not device_sequence:
+            result['evt_entry_rates'] = workspace.evt_entry_rate.numpy().copy()
+    if converged and workspace.has_sfr:
+        packages = tuple(package.evaluate(head=head, active=case.active, fixed=case.fixed)
+                         for package in case.sfr_packages)
+        result['sfr_results'] = packages
+        inflow = ghb_budget['sfr_inflow']
+        outflow = ghb_budget['sfr_outflow']
+        result['sfr_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
     accepted_state = None
     if retain_accepted_state and converged and (workspace.has_head_dependent_boundary or getattr(model, '_track_well_sources', False)):
         from .accepted_npf_state import own_accepted_state

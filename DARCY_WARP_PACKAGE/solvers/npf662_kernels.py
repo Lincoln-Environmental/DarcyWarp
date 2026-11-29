@@ -163,6 +163,83 @@ def reducing_wel_budget(head: wp.array(dtype=wp.float64), cells: wp.array(dtype=
     wp.atomic_add(totals, 1, flow)
 
 
+@wp.struct
+class EvtData:
+    cell_offsets: wp.array(dtype=wp.int32)
+    parameters: wp.array(dtype=wp.vec4d)
+    knot_offsets: wp.array(dtype=wp.int32)
+    knots: wp.array(dtype=wp.vec2d)
+
+
+@wp.func
+def evt_flow(head: wp.float64, index: int, data: EvtData):
+    """Evaluate the active MF6 EVT segment and its exact derivative.
+
+    :param head: Current cell head.
+    :param index: Index of the independently evaluated EVT entry.
+    :param data: Device parameter and segmented-curve arrays.
+    """
+    parameters = data.parameters[index]
+    rate = parameters[0]
+    surface = parameters[1]
+    extinction = parameters[2]
+    surface_fraction = parameters[3]
+    if head >= surface:
+        return wp.vec2d(rate * surface_fraction, wp.float64(0.))
+    depth = surface - head
+    if depth >= extinction:
+        return wp.vec2d(wp.float64(0.), wp.float64(0.))
+    start = data.knot_offsets[index]
+    stop = data.knot_offsets[index + 1]
+    if start == stop:
+        tangent = rate / extinction
+        return wp.vec2d(rate - tangent * depth, tangent)
+    above = wp.vec2d(wp.float64(0.), surface_fraction)
+    for knot_index in range(start, stop):
+        below = data.knots[knot_index]
+        if depth <= below[0] * extinction:
+            tangent = rate * (above[1] - below[1]) / ((below[0] - above[0]) * extinction)
+            return wp.vec2d(rate * above[1] - tangent * (depth - above[0] * extinction), tangent)
+        above = below
+    tangent = rate * above[1] / ((wp.float64(1.) - above[0]) * extinction)
+    return wp.vec2d(rate * above[1] - tangent * (depth - above[0] * extinction), tangent)
+
+
+@wp.func
+def evt_cell_flow(head: wp.float64, cell: int, data: EvtData):
+    """Sum signed EVT flow, its derivative, gross inflow and gross outflow.
+
+    :param head: Current cell head.
+    :param cell: Owning cell index.
+    :param data: Device EVT entries and curve tables.
+    """
+    terms = wp.vec4d(wp.float64(0.))
+    if data.cell_offsets.shape[0] != 0:
+        for index in range(data.cell_offsets[cell], data.cell_offsets[cell + 1]):
+            pair = evt_flow(head, index, data)
+            terms += wp.vec4d(pair[0], pair[1], wp.max(-pair[0], wp.float64(0.)),
+                              wp.max(pair[0], wp.float64(0.)))
+    return terms
+
+
+@wp.kernel
+def evt_budget(head: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
+               data: EvtData, rates: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp.float64)):
+    """Record realised EVT exchanges from accepted heads.
+
+    :param head: Accepted groundwater heads.
+    :param cells: Owning cell index per EVT entry.
+    :param data: Device EVT parameter and curve arrays.
+    :param rates: Signed outward per-entry rates, written in place.
+    :param totals: Gross inflow and gross outflow, accumulated in place.
+    """
+    index = wp.tid()
+    rate = evt_flow(head[cells[index]], index, data)[0]
+    rates[index] = rate
+    wp.atomic_add(totals, 0, wp.max(-rate, wp.float64(0.)))
+    wp.atomic_add(totals, 1, wp.max(rate, wp.float64(0.)))
+
+
 @wp.kernel
 def roundoff_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype=wp.float64),
     residual:wp.array(dtype=wp.float64), free:wp.array(dtype=wp.int32),
@@ -177,6 +254,7 @@ def roundoff_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     riv_offsets:wp.array(dtype=wp.int32), riv_c:wp.array(dtype=wp.float64),
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
+    evt: EvtData,
     partials:wp.array(dtype=wp.float64)):
     """Reduce equation-row rounding bounds including every CSR package entry.
 
@@ -205,6 +283,7 @@ def roundoff_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     :param riv_bottom: River entry bed bottoms.
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
+    :param evt: Device groundwater EVT entries and curve data.
     :param partials: Per-block maximum scaled row errors, updated in place.
     :return: None; this Warp kernel updates ``partials`` in place.
     """
@@ -233,6 +312,12 @@ def roundoff_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
             well_input = well_entries[index]
             well = reducing_wel_flow(head[i], well_input)
             scale += well[0] + well[1] * (wp.abs(head[i]) + wp.abs(well_input[1]) + wp.abs(well_input[2]))
+    if evt.cell_offsets.shape[0] != 0:
+        for index in range(evt.cell_offsets[i], evt.cell_offsets[i + 1]):
+            flow = evt_flow(head[i], index, evt)
+            parameters = evt.parameters[index]
+            scale += wp.abs(flow[0]) + wp.abs(flow[1]) * (
+                wp.abs(head[i]) + wp.abs(parameters[1]) + parameters[2])
     allowance=wp.float64(7.105427357601002e-15)*scale
     ratio=wp.float64(0.)
     if not wp.isfinite(allowance) or allowance<wp.float64(0.) or not wp.isfinite(residual[i]):
@@ -254,7 +339,7 @@ def physical_row_metrics_base(i:int,head:wp.array(dtype=wp.float64),source:wp.ar
     right:wp.array2d(dtype=wp.int32),flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     scale:wp.array(dtype=wp.float64),residual:wp.array(dtype=wp.float64),rhs:wp.array(dtype=wp.float64),
     storage:wp.array(dtype=wp.float64),storage_tangent:wp.array(dtype=wp.float64),
-    q_ghb:wp.float64,q_drn:wp.float64,q_riv:wp.float64,q_wel:wp.float64,boundary_c:wp.float64,
+    q_ghb:wp.float64,q_drn:wp.float64,q_riv:wp.float64,q_wel:wp.float64,q_evt:wp.float64,boundary_c:wp.float64,
     boundary_gross:wp.float64,source_gross:wp.float64,physical_tolerance:wp.float64):
     """Assemble one physical row with per-package gross exchange accounting.
 
@@ -266,6 +351,7 @@ def physical_row_metrics_base(i:int,head:wp.array(dtype=wp.float64),source:wp.ar
     :param q_drn: Outward DRN discharge.
     :param q_riv: Signed RIV exchange, positive out of the aquifer.
     :param q_wel: Realised outward flow from reducing WEL entries.
+    :param q_evt: Signed outward groundwater evapotranspiration.
     :param boundary_c: Combined active boundary tangent for the row diagonal.
     """
     metrics = NPFRowMetrics(wp.float64(0.))
@@ -292,9 +378,9 @@ def physical_row_metrics_base(i:int,head:wp.array(dtype=wp.float64),source:wp.ar
                 fixed_link = fixed_link or conductance[j,axis] > wp.float64(0.)
                 inflow+=wp.max(-q,wp.float64(0.));outflow+=wp.max(q,wp.float64(0.))
     diagonal+=storage_tangent[i]+boundary_c
-    r=source[i]-divergence-storage[i]-q_ghb-q_drn-q_riv-q_wel
-    inflow+=wp.max(-q_ghb,wp.float64(0.))+wp.max(-q_drn,wp.float64(0.))+wp.max(-q_riv,wp.float64(0.))
-    outflow+=wp.max(q_ghb,wp.float64(0.))+wp.max(q_drn,wp.float64(0.))+wp.max(q_riv,wp.float64(0.))+q_wel
+    r=source[i]-divergence-storage[i]-q_ghb-q_drn-q_riv-q_wel-q_evt
+    inflow+=wp.max(-q_ghb,wp.float64(0.))+wp.max(-q_drn,wp.float64(0.))+wp.max(-q_riv,wp.float64(0.))+wp.max(-q_evt,wp.float64(0.))
+    outflow+=wp.max(q_ghb,wp.float64(0.))+wp.max(q_drn,wp.float64(0.))+wp.max(q_riv,wp.float64(0.))+q_wel+wp.max(q_evt,wp.float64(0.))
     equivalent=wp.float64(0.)
     if diagonal>wp.float64(0.):equivalent=r/diagonal
     elif r!=wp.float64(0.):equivalent=wp.float64(wp.inf)
@@ -322,7 +408,7 @@ def physical_row_metrics(i:int,head:wp.array(dtype=wp.float64),source:wp.array(d
     storage:wp.array(dtype=wp.float64),storage_tangent:wp.array(dtype=wp.float64),
     source_gross:wp.float64,physical_tolerance:wp.float64):
     return physical_row_metrics_base(i,head,source,free,fixed,left,right,flux,conductance,
-        scale,residual,rhs,storage,storage_tangent,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
+        scale,residual,rhs,storage,storage_tangent,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
         wp.float64(0.),source_gross,physical_tolerance)
 
 
@@ -396,7 +482,7 @@ def trial_row_residual(i: int, row_head: wp.float64, trial: wp.array(dtype=wp.fl
                  drn_c: wp.array(dtype=wp.float64), elevation: wp.array(dtype=wp.float64),
                  riv_offsets: wp.array(dtype=wp.int32), riv_c: wp.array(dtype=wp.float64),
                  stage: wp.array(dtype=wp.float64), bed: wp.array(dtype=wp.float64),
-                 well_offsets: wp.array(dtype=wp.int32), well_entries: wp.array(dtype=wp.vec3d)):
+                 well_offsets: wp.array(dtype=wp.int32), well_entries: wp.array(dtype=wp.vec3d), evt: EvtData):
     r = source[i] - ghb_c[i]*(row_head-ghb_h[i])
     for axis in range(3):
         neighbour = right[i, axis]
@@ -411,7 +497,7 @@ def trial_row_residual(i: int, row_head: wp.float64, trial: wp.array(dtype=wp.fl
     if riv_offsets.shape[0] != 0:
         for entry in range(riv_offsets[i], riv_offsets[i + 1]):
             r -= riv_flow_pair(row_head, riv_c[entry], stage[entry], bed[entry])[0]
-    return r - reducing_wel_cell(row_head, i, well_offsets, well_entries)[0]
+    return r - reducing_wel_cell(row_head, i, well_offsets, well_entries)[0] - evt_cell_flow(row_head, i, evt)[0]
 
 
 @wp.kernel
@@ -426,7 +512,7 @@ def rebalance_drain_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dtyp
     elevation: wp.array(dtype=wp.float64), riv_offsets: wp.array(dtype=wp.int32),
     riv_c: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
     bed: wp.array(dtype=wp.float64), well_offsets: wp.array(dtype=wp.int32),
-    well_entries: wp.array(dtype=wp.vec3d), flow_scale: wp.float64,
+    well_entries: wp.array(dtype=wp.vec3d), evt: EvtData, flow_scale: wp.float64,
     corrected: wp.array(dtype=wp.float64), changed: wp.array(dtype=wp.int32)):
     """Resolve the newly active drain branches with trial neighbour heads held."""
     i = wp.tid()
@@ -452,7 +538,7 @@ def rebalance_drain_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dtyp
             break
         r = trial_row_residual(i, middle, trial, bottom, thickness, types, left, right,
             c0, source, ghb_c, ghb_h, drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed,
-            well_offsets, well_entries)
+            well_offsets, well_entries, evt)
         if r < wp.float64(0.):
             high = middle
         else:
@@ -474,7 +560,7 @@ def wetting_neighbourhood_merit(i: int, row_head: wp.float64, trial: wp.array(dt
                 elevation: wp.array(dtype=wp.float64),
                 riv_offsets: wp.array(dtype=wp.int32), riv_c: wp.array(dtype=wp.float64),
                 stage: wp.array(dtype=wp.float64), bed: wp.array(dtype=wp.float64),
-                well_offsets: wp.array(dtype=wp.int32), well_entries: wp.array(dtype=wp.vec3d)):
+                well_offsets: wp.array(dtype=wp.int32), well_entries: wp.array(dtype=wp.vec3d), evt: EvtData):
     """Measure the squared residual of the cell and its free neighbours.
 
     :param row_head: Proposed replacement for the owning cell's trial head.
@@ -483,7 +569,7 @@ def wetting_neighbourhood_merit(i: int, row_head: wp.float64, trial: wp.array(dt
     """
     r = trial_row_residual(i, row_head, trial, bottom, thickness, types, left, right,
         c0, source, ghb_c, ghb_h, drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed,
-        well_offsets, well_entries)
+        well_offsets, well_entries, evt)
     value = r * r
     for axis in range(3):
         neighbour = right[i, axis]
@@ -515,7 +601,7 @@ def rebalance_wetting_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dt
                          elevation: wp.array(dtype=wp.float64), riv_offsets: wp.array(dtype=wp.int32),
                          riv_c: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
                          bed: wp.array(dtype=wp.float64), well_offsets: wp.array(dtype=wp.int32),
-                         well_entries: wp.array(dtype=wp.vec3d), flow_scale: wp.float64,
+                         well_entries: wp.array(dtype=wp.vec3d), evt: EvtData, flow_scale: wp.float64,
                          out: wp.array(dtype=wp.float64), changed: wp.array(dtype=wp.int32)):
     """Bound excessive trial wetting while retaining the trial gradients.
 
@@ -557,10 +643,10 @@ def rebalance_wetting_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dt
             break
         left_value = wetting_neighbourhood_merit(i, left_head, trial, trial_residual, free, bottom, thickness,
                                  types, left, right, c0, trial_flux, source, ghb_c, ghb_h,
-                                 drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries)
+                                 drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries, evt)
         right_value = wetting_neighbourhood_merit(i, right_head, trial, trial_residual, free, bottom, thickness,
                                   types, left, right, c0, trial_flux, source, ghb_c, ghb_h,
-                                  drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries)
+                                  drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries, evt)
         if left_value <= right_value:
             high = right_head
         else:
@@ -568,13 +654,13 @@ def rebalance_wetting_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dt
     bounded = low + wp.float64(.5)*(high-low)
     initial_value = wetting_neighbourhood_merit(i, trial[i], trial, trial_residual, free, bottom, thickness,
                                 types, left, right, c0, trial_flux, source, ghb_c, ghb_h,
-                                drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries)
+                                drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries, evt)
     final_value = wetting_neighbourhood_merit(i, bounded, trial, trial_residual, free, bottom, thickness,
                               types, left, right, c0, trial_flux, source, ghb_c, ghb_h,
-                              drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries)
+                              drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries, evt)
     start_value = wetting_neighbourhood_merit(i, head[i], trial, trial_residual, free, bottom, thickness,
         types, left, right, c0, trial_flux, source, ghb_c, ghb_h,
-        drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries)
+        drn_offsets, drn_c, elevation, riv_offsets, riv_c, stage, bed, well_offsets, well_entries, evt)
     if start_value < final_value:
         bounded = head[i]
         final_value = start_value
@@ -640,7 +726,7 @@ def physical_rows_ghb(head:wp.array(dtype=wp.float64),source:wp.array(dtype=wp.f
     i=wp.tid()
     q=ghb_flow_at(i,head,ghb_conductance,ghb_head)
     values=physical_row_metrics_base(i,head,source,free,fixed,left,right,flux,conductance,
-        scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),
+        scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
         ghb_conductance[i],wp.abs(q),source_gross[i],physical_tolerance)
     for metric in range(PHYSICAL_METRIC_COUNT):
         if values[metric]!=wp.float64(0.):wp.atomic_add(metrics,i/block_size,metric,values[metric])
@@ -696,6 +782,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     drn_entry_rate:wp.array(dtype=wp.float64), riv_entry_rate:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
     boundary_throughput:wp.array(dtype=wp.float64),
     boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64)):
     """Evaluate physical rows with CSR DRN/RIV entries per cell.
@@ -732,6 +819,8 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     :param riv_entry_rate: Per-entry river discharge output.
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
+    :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr: Routed SFR flux, tangent and gross exchange by cell.
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
     :param operator_tangent: Storage plus boundary diagonal output.
@@ -744,16 +833,20 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
         riv_bottom, 1, i, riv_entry_rate)
     ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
     well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
-    combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1]
-    boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0]
+    et = evt_cell_flow(head[i], i, evt)
+    if sfr.shape[0] > 0:
+        et = et + sfr[i]
+    combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
+    boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
     boundary_tangent[i] = combined_tangent
     operator_tangent[i] = storage_tangent[i] + combined_tangent
     values = physical_row_metrics_base(i, head, source, free, fixed, left, right, flux, conductance,
         scale, residual, rhs, storage, storage_tangent,
-        ghb_flow, drain[0], river[0], well[0], combined_tangent, boundary_throughput[i], source_gross[i], physical_tolerance)
+        ghb_flow, drain[0], river[0], well[0], et[0], combined_tangent,
+        boundary_throughput[i], source_gross[i], physical_tolerance)
     if free[i] != 0:
-        extra_in = drain[2] + river[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0))
-        extra_out = drain[3] + river[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0))
+        extra_in = drain[2] + river[2] + et[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0)) - wp.max(-et[0], wp.float64(0.0))
+        extra_out = drain[3] + river[3] + et[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0)) - wp.max(et[0], wp.float64(0.0))
         values[3] += extra_in + extra_out
         values[4] += extra_in
         values[5] += extra_out
@@ -777,6 +870,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     drn_entry_rate:wp.array(dtype=wp.float64), riv_entry_rate:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
     boundary_throughput:wp.array(dtype=wp.float64),
     boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64)):
     """Tiled equivalent of :func:`physical_rows_drn_riv`.
@@ -809,6 +903,8 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     :param riv_entry_rate: Per-entry river discharge output.
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
+    :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr: Routed SFR flux, tangent and gross exchange by cell.
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
     :param operator_tangent: Storage plus boundary diagonal output.
@@ -821,16 +917,20 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
         riv_bottom, 1, i, riv_entry_rate)
     ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
     well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
-    combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1]
-    boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0]
+    et = evt_cell_flow(head[i], i, evt)
+    if sfr.shape[0] > 0:
+        et = et + sfr[i]
+    combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
+    boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
     boundary_tangent[i] = combined_tangent
     operator_tangent[i] = storage_tangent[i] + combined_tangent
     values = physical_row_metrics_base(i, head, source, free, fixed, left, right, flux, conductance,
         scale, residual, rhs, storage, storage_tangent,
-        ghb_flow, drain[0], river[0], well[0], combined_tangent, boundary_throughput[i], source_gross[i], physical_tolerance)
+        ghb_flow, drain[0], river[0], well[0], et[0], combined_tangent,
+        boundary_throughput[i], source_gross[i], physical_tolerance)
     if free[i] != 0:
-        extra_in = drain[2] + river[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0))
-        extra_out = drain[3] + river[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0))
+        extra_in = drain[2] + river[2] + et[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0)) - wp.max(-et[0], wp.float64(0.0))
+        extra_out = drain[3] + river[3] + et[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0)) - wp.max(et[0], wp.float64(0.0))
         values[3] += extra_in + extra_out
         values[4] += extra_in
         values[5] += extra_out
@@ -983,7 +1083,7 @@ def physical_rows_ghb_tiled(head:wp.array(dtype=wp.float64),source:wp.array(dtyp
     i=wp.tid()
     q=ghb_flow_at(i,head,ghb_conductance,ghb_head)
     values=physical_row_metrics_base(i,head,source,free,fixed,left,right,flux,conductance,
-        scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),
+        scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
         ghb_conductance[i],wp.abs(q),source_gross[i],physical_tolerance)
     for metric in range(PHYSICAL_METRIC_COUNT):
         wp.tile_store(metrics,wp.tile_sum(wp.tile(values[metric])),offset=(i/block_size)*PHYSICAL_METRIC_COUNT+metric)
@@ -997,12 +1097,24 @@ def ghb_diagonal(storage:wp.array(dtype=wp.float64),conductance:wp.array(dtype=w
 
 
 @wp.kernel
+def mark_sfr_failure(failed: wp.array(dtype=wp.int32), metrics: wp.array(dtype=wp.float64)):
+    """Merge the stream convergence flag into the groundwater acceptance metrics.
+
+    :param failed: Nonzero when a reach iteration failed.
+    :param metrics: Reduced groundwater metrics, including the nonfinite row count.
+    :return: None.
+    """
+    metrics[6] += wp.float64(failed[0])
+
+
+@wp.kernel
 def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     activation_tangent:wp.array(dtype=wp.float64), ghb_c:wp.array(dtype=wp.float64), drn_offsets:wp.array(dtype=wp.int32),
     drn_c:wp.array(dtype=wp.float64), drn_elevation:wp.array(dtype=wp.float64),
     riv_offsets:wp.array(dtype=wp.int32), riv_c:wp.array(dtype=wp.float64),
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
     previous:wp.array(dtype=wp.float64), has_ghb:int, has_entries:int,
     result:wp.array(dtype=wp.float64)):
     """Combine every previous-state restraint into one preconditioner diagonal.
@@ -1025,6 +1137,8 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     :param riv_bottom: Riverbed bottoms.
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
+    :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr: Routed SFR flux and tangent at the activation heads.
     :param previous: Previous accepted heads used to test branch activation.
     :param has_ghb: One when GHB arrays carry real fields.
     :param has_entries: One when CSR offsets are allocated.
@@ -1043,6 +1157,9 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
             river = riv_flow_pair(previous[i], riv_c[entry], riv_stage[entry], riv_bottom[entry])
             tangent = tangent + river[1]
         tangent += reducing_wel_cell(previous[i], i, well_offsets, well_entries)[1]
+        tangent += wp.max(wp.float64(0.), evt_cell_flow(previous[i], i, evt)[1])
+    if sfr.shape[0] > 0:
+        tangent += wp.max(wp.float64(0.0), sfr[i][1])
     result[i] = tangent
 
 

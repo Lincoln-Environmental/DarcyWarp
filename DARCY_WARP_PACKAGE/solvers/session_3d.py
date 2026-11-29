@@ -51,11 +51,13 @@ class ThreeDOperatorSession:
         drn_entries=None,
         riv_entries=None,
         reducing_wel_entries=None,
+        evt_entries=None,
     ) -> None:
         self._closed = False
         self.revision = 0
         self.source_revision = 0
         self.reducing_wel_revision = 0
+        self.evt_revision = 0
         self.operator_revision = 0
         self.topology_revision = 0
         self.dx = float(dx)
@@ -90,6 +92,10 @@ class ThreeDOperatorSession:
             shape=self.shape, active=self.active, fixed=self.bc_mask)
         self.reducing_wel_entries = validate_boundary_entries(entries=reducing_wel_entries,
             package='WEL', shape=self.shape, active=self.active, fixed=self.bc_mask)
+        from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
+        self.evt_entries = validate_evt_entries(entries=evt_entries, shape=self.shape,
+                                                active=self.active, fixed=self.bc_mask)
+        self.sfr_packages = ()
         if self.drn_entries is not None and (self.drn_conductance is not None
                 or self.drn_elevation is not None):
             raise ValueError('Supply DRN through dense fields or sparse entries, not both')
@@ -246,6 +252,31 @@ class ThreeDOperatorSession:
             return occupied
         return (np.zeros(self.active.size, dtype=bool) if self.riv_conductance is None
                 else (self.riv_conductance > 0.).ravel())
+
+    def update_evt_entries(self, *, entries):
+        """Replace the EVT stresses for the next solution.
+
+        :param entries: Groundwater EVT entry records, or None to clear them.
+        """
+        from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
+
+        self._ensure_open()
+        if entries is None and self.evt_entries is None:
+            return
+        validated = validate_evt_entries(entries=entries, shape=self.shape,
+                                         active=self.active, fixed=self.bc_mask)
+        previous = self.evt_entries
+        same_cells = previous is not None and validated is not None and np.array_equal(
+            previous.cells, validated.cells)
+        if same_cells and all(np.array_equal(getattr(previous, name), getattr(validated, name))
+                for name in ('parameters', 'knot_offsets', 'knots')):
+            return
+        self.evt_entries = validated
+        self.evt_revision += 1
+        self.operator_revision += 1
+        self.revision += 1
+        if not same_cells:
+            self.topology_revision += 1
 
     def update_drn(self, *, drn_conductance, drn_elevation, drn_mask=None):
         """Replace owned dense DRN fields after validating the complete update.

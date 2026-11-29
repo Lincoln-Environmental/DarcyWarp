@@ -261,6 +261,7 @@ class ImportedModel:
     length_units: str
     time_units: str
     newton_under_relaxation: bool = False
+    time_series: dict | None = None
 
 
 def import_simulation(simulation):
@@ -275,7 +276,7 @@ def import_simulation(simulation):
     if not gwf.model_type.lower().startswith("gwf"):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
     supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel",
-                 "rch", "rcha", "drn", "riv", "oc", "obs"}
+                 "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "oc", "obs", "ts"}
     packages = tuple(gwf.packagelist)
     unsupported = sorted({p.package_type.lower() for p in packages} - supported)
     if unsupported:
@@ -336,13 +337,16 @@ def import_simulation(simulation):
     ss = np.zeros(shape)
     sy = np.zeros(shape)
     if sto is not None:
-        _reject_options(sto, "storagecoefficient", "ss_confined_only",
+        _reject_options(sto, "ss_confined_only",
                         "dev_original_specific_storage", "dev_oldstorageformulation",
                         "_tvs_filerecord")
         iconvert = _array(sto, "iconvert", shape, dtype=int)
         if np.any(iconvert[active] < 0) or np.any((iconvert[active] > 0) != cell_type[active]):
             raise UnsupportedMF6Model("STO ICONVERT must match NPF ICELLTYPE")
         ss = _array(sto, "ss", shape)
+        if _present(_data(sto, 'storagecoefficient')):
+            # MF6 SsCapacity uses area times the supplied storage coefficient.
+            ss[active] /= (interfaces[:-1] - interfaces[1:])[active]
         sy = _array(sto, "sy", shape, default=0)
         for field in (ss, sy):
             if not np.all(np.isfinite(field[active]) & (field[active] >= 0)):
@@ -366,17 +370,28 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("TDIS contains no stress periods")
 
     boundaries = tuple(p for p in packages if p.package_type.lower() in
-                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv"})
+                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr"})
+    from DARCY_WARP_PACKAGE.mf6_timeseries import scalar_series
+    time_series = {}
     for package in boundaries:
-        _reject_options(package, "auxmultname", "auxdepthname", "mover",
+        if package.package_type == 'sfr':
+            _reject_options(package, "crosssections", "diversions", "auxiliary")
+        _reject_options(package, "auxdepthname", "mover",
                         "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
-                        "_ts_filerecord", "_tas_filerecord")
+                        "_tas_filerecord")
+        try:
+            named = scalar_series(package=package)
+        except ValueError as error:
+            raise UnsupportedMF6Model(str(error)) from error
+        if named:
+            time_series[package.package_name] = named
     return ImportedModel(gwf.name, shape, dx, dy, interfaces, active, initial,
                          kx, ky, kz, cell_type, ss, sy, tuple(periods), boundaries,
                          str(_data(dis, "length_units", "UNSPECIFIED")),
                          str(_data(tdis, "time_units", "UNSPECIFIED")),
-                         newton_under_relaxation=newton_under_relaxation)
+                         newton_under_relaxation=newton_under_relaxation,
+                         time_series=time_series or None)
 
 
 def _list_schedule(package, nper):
@@ -405,6 +420,155 @@ def _list_schedule(package, nper):
             current = ()
         result.append(current)
     return result
+
+
+def _sfr_schedule(*, package, shape, nper):
+    """Translate a one-point SFR network and its cumulative period settings.
+
+    :param package: FloPy SFR package.
+    :param shape: Structured groundwater grid dimensions.
+    :param nper: Number of stress periods.
+    :return: Period settings and common reach network and numerical controls.
+    :raises UnsupportedMF6Model: If geometry, settings or connectivity are unsupported.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork
+
+    count = int(_data(package, 'nreaches'))
+    reaches = [None] * count
+    fractions = np.zeros(count)
+    links = np.zeros(count, dtype=int)
+    try:
+        for record in _data(package, 'packagedata'):
+            idx = int(record['ifno'])
+            if idx < 0 or idx >= count or reaches[idx] is not None:
+                raise ValueError(f'duplicate or invalid reach {idx + 1}')
+            cellid = record['cellid']
+            external = (cellid is None or (isinstance(cellid, str) and cellid.lower() == 'none')
+                        or (isinstance(cellid, (tuple, list)) and tuple(cellid) == (-1, -1, -1)))
+            cell = None if external else _cell(cellid, shape)
+            if record['ndv']:
+                raise ValueError('diversions are unsupported')
+            reaches[idx] = Reach(length=record['rlen'], width=record['rwid'], bed_top=record['rtp'],
+                bed_thickness=record['rbth'], bed_k=record['rhk'], slope=record['rgrd'],
+                manning_n=_number(record['man'], 'SFR Manning roughness'), cell=cell)
+            fractions[idx] = record['ustrf']
+            links[idx] = record['ncon']
+        if not np.all(np.isfinite(fractions) & (fractions >= 0.0) & (fractions <= 1.0)):
+            raise ValueError('invalid USTRF data')
+        downstream = set()
+        upstream = set()
+        numbered = set()
+        for record in _data(package, 'connectiondata', ()):
+            reach = int(record['ifno'])
+            if reach in numbered or not 0 <= reach < count:
+                raise ValueError(f'invalid CONNECTIONDATA reach {reach + 1}')
+            numbered.add(reach)
+            neighbors = [entry for entry in tuple(record)[1:] if entry is not None and not np.isnan(entry)]
+            if len(neighbors) != links[reach]:
+                raise ValueError(f'CONNECTIONDATA count differs from NCON for reach {reach + 1}')
+            for entry in neighbors:
+                neighbor = abs(int(entry))
+                if not 0 <= neighbor < count or neighbor == reach or entry != int(entry):
+                    raise ValueError(f'invalid reach connection {entry}')
+                if np.signbit(entry):
+                    edge, collection = (reach, neighbor), downstream
+                else:
+                    edge, collection = (neighbor, reach), upstream
+                if edge in collection:
+                    raise ValueError(f'duplicate reach connection {edge}')
+                collection.add(edge)
+        if downstream != upstream or not set(np.flatnonzero(links)) <= numbered:
+            raise ValueError('SFR connections must be reciprocal')
+        totals = np.bincount([origin for origin, target in downstream],
+                             weights=[fractions[target] for origin, target in downstream], minlength=count)
+        for origin, target in downstream:
+            if abs(totals[origin] - 1.0) > 1.0e-6 or fractions[target] == 0.0:
+                raise ValueError(f'unsupported or invalid USTRF for downstream reach {target + 1}')
+        network = SFRNetwork(reaches=reaches, connections=[(origin, target, fractions[target] / totals[origin])
+                                                          for origin, target in sorted(downstream)])
+        conversion = float(_data(package, 'unit_conversion', 1.0))
+        length = float(_data(package, 'length_conversion', 1.0))
+        time = float(_data(package, 'time_conversion', 1.0))
+        if (conversion != 1.0 and (_present(_data(package, 'length_conversion'))
+                                   or _present(_data(package, 'time_conversion')))):
+            raise ValueError('UNIT_CONVERSION cannot be combined with LENGTH_CONVERSION or TIME_CONVERSION')
+        if length <= 0.0 or time <= 0.0:
+            raise ValueError('LENGTH_CONVERSION and TIME_CONVERSION must be positive')
+        conversion *= length ** (1.0 / 3.0) * time
+        storage = bool(_data(package, 'storage', False))
+        initial_stages = _data(package, 'initialstages', ())
+        stage = None
+        if len(initial_stages):
+            if not storage:
+                raise ValueError('INITIALSTAGES requires STORAGE')
+            stage = network.geometry[:, 2].copy()
+            for record in initial_stages:
+                idx = int(record['ifno'])
+                if not 0 <= idx < count:
+                    raise ValueError('invalid reach in INITIALSTAGES')
+                stage[idx] = float(record['initialstage'])
+        controls = dict(network=network, unit_conversion=conversion,
+                        depth_tolerance=float(_data(package, 'maximum_depth_change', 1.0e-5)),
+                        max_iterations=int(_data(package, 'maximum_iterations', 100)),
+                        max_picard=int(_data(package, 'maximum_picard_iterations', 100)),
+                        storage_weight=float(_data(package, 'dev_storage_weight', 1.0)) if storage else None,
+                        initial_stage=stage)
+        records = _data(package, 'perioddata', {})
+        inherited = {}
+        schedules = []
+        for period in range(nper):
+            entries = records.get(period)
+            if entries is not None:
+                for entry in entries:
+                    reach = int(entry['ifno'])
+                    keyword = str(entry['sfrsetting']).upper()
+                    value = entry['sfrsetting_data']
+                    if not 0 <= reach < count:
+                        raise ValueError(f'invalid reach {reach + 1} in period {period + 1}')
+                    if keyword == 'STATUS' and str(value).upper() == 'ACTIVE':
+                        continue
+                    if keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF'}:
+                        raise ValueError(f'unsupported period setting {keyword} {value}')
+                    inherited[reach, keyword] = tuple(entry)
+            schedules.append(np.array(list(inherited.values()), dtype=entries.dtype)
+                             if inherited and entries is not None else
+                             (schedules[-1] if schedules else ()))
+    except (TypeError, ValueError, IndexError) as error:
+        raise UnsupportedMF6Model(f'SFR {package.package_name}: {error}') from error
+    return schedules, controls
+
+
+def _sfr_forcing(*, records, controls, series_values):
+    """Resolve active rectangular reach forcings for a single timestep.
+
+    :param records: Inherited period settings.
+    :param controls: Network and its numerical controls.
+    :param series_values: Package TS6 names resolved over this timestep.
+    :return: SFR package ready for coupled simulation.
+    :raises UnsupportedMF6Model: If a rate or control is invalid or unsupported.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+
+    network = controls['network']
+    inflow = np.zeros(len(network.reaches))
+    lateral = np.zeros_like(inflow)
+    for record in records:
+        index = int(record['ifno'])
+        keyword = str(record['sfrsetting']).upper()
+        value = _number(record['sfrsetting_data'], f'SFR {keyword}', series_values=series_values)
+        if value < 0.0:
+            raise UnsupportedMF6Model(f'SFR: negative {keyword} is unsupported')
+        if keyword == 'INFLOW':
+            inflow[index] = value
+        elif keyword == 'RUNOFF':
+            lateral[index] += value
+        else:
+            reach = network.reaches[index]
+            lateral[index] += value * reach.length * reach.width
+    try:
+        return SFRPackage(inflow=inflow, lateral=lateral, **controls)
+    except ValueError as error:
+        raise UnsupportedMF6Model(str(error)) from error
 
 
 def _array_schedule(field, nper, default):
@@ -437,12 +601,15 @@ def _cell(value, shape):
     return tuple(int(i) for i in cell)
 
 
-def _number(value, label):
-    """Reject time-series names, nonfinite values and nonnumeric input.
+def _number(value, label, *, series_values=None):
+    """Resolve a numeric boundary value or an evaluated TS6 name.
 
     :param value: FloPy stress-package value.
     :param label: Diagnostic label.
+    :param series_values: TS6 name-to-value map for the current timestep.
     """
+    if isinstance(value, str) and series_values is not None and value.lower() in series_values:
+        return series_values[value.lower()]
     try:
         number = float(value)
     except (ValueError, TypeError) as error:
@@ -507,8 +674,99 @@ def _record_ignored_boundary(diagnostics, kind, reason, cell):
     entry["count"] += 1
 
 
+def _evt_array_entries(*, model, fields, fixed):
+    """Resolve EVTA layer selection and convert its mapped areal rates.
+
+    :param model: Imported structured geometry and active mask.
+    :param fields: Current surface, rate, depth, layer index and multiplier fields.
+    :param fixed: Prescribed-head mask for the current forcing.
+    :return: Conventional EVT records on the free receiving nodes.
+    """
+    surface, rate, depth, layer, multiplier = (
+        np.broadcast_to(np.asarray(field), model.shape[1:]) for field in fields)
+    layer = np.asarray(layer, dtype=np.int64)
+    if np.any((layer < 0) | (layer >= model.shape[0])):
+        raise UnsupportedMF6Model('EVTA: IEVT outside the structured grid')
+    row, column = np.indices(model.shape[1:])
+    receiving = model.active[layer, row, column] & ~fixed[layer, row, column]
+    selected = receiving & (rate != 0.) & (multiplier != 0.)
+    volume = rate[selected] * multiplier[selected] * model.dx * model.dy
+    cells = zip(layer[selected], row[selected], column[selected], strict=True)
+    return [(cell, flow, elevation, extinction, (), (), 1.)
+            for cell, flow, elevation, extinction in zip(
+                cells, volume, surface[selected], depth[selected], strict=True)]
+
+
+def _array_auxiliary_index(*, package, auxiliary_name):
+    """Map a multiplier name to its FloPy array position.
+
+    :param package: FloPy array boundary package.
+    :param auxiliary_name: Name of the multiplier auxiliary field.
+    """
+    declared = _data(package, 'auxiliary')
+    names = [] if declared is None else [str(name).lower() for name in declared[0][1:]]
+    try:
+        return names.index(auxiliary_name)
+    except ValueError as error:
+        raise UnsupportedMF6Model(f'{package.package_type.upper()}: unknown AUXMULTNAME {auxiliary_name}') from error
+
+
+def _referenced_series(*, records, series):
+    """Find TS6 values used by one inherited or explicit package list.
+
+    :param records: Structured FloPy period records.
+    :param series: Named series defined by the owning package.
+    """
+    if not series or not len(records):
+        return ()
+    names = set()
+    for field in records.dtype.names:
+        if field in {'cellid', 'boundname'} or records.dtype[field].kind not in {'O', 'U'}:
+            continue
+        names.update(value.lower() for value in records[field]
+                     if isinstance(value, str) and value.lower() in series)
+    return tuple(sorted(names))
+
+
+def _timestep_series_values(*, model, schedules, kper, time_window):
+    """Evaluate each used TS6 name once per package and timestep.
+
+    :param model: Imported model with package-scoped named TS6 data.
+    :param schedules: Original period records with inheritance resolved.
+    :param kper: Zero-based stress period.
+    :param time_window: Absolute start and end of the timestep.
+    """
+    if not model.time_series:
+        return {}
+    if time_window is None:
+        start = sum(float(dt) for unused, lengths in model.periods[:kper] for dt in lengths)
+        time_window = (start, start + float(model.periods[kper][1][0]))
+    start, end = time_window
+    result = {}
+    for package, rows, unused in schedules:
+        series = model.time_series.get(package.package_name)
+        if series:
+            names = _referenced_series(records=rows[kper], series=series)
+            try:
+                result[package.package_name] = {name: series[name].value(start=start, end=end) for name in names}
+            except ValueError as error:
+                raise UnsupportedMF6Model(str(error)) from error
+    return result
+
+
+def _entry_multiplier(*, record, name, series_values):
+    """Apply the package's auxiliary multiplier after evaluating its TS6 value.
+
+    :param record: One original stress entry.
+    :param name: Auxiliary field name, or None for an unscaled entry.
+    :param series_values: TS6 values at the current timestep.
+    """
+    return 1. if name is None else _number(record[str(name).lower()], 'AUXMULTNAME',
+                                           series_values=series_values)
+
+
 def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
-                   diagnostics=None):
+                   diagnostics=None, time_window=None):
     """Translate all packages for one stress period.
 
     :param model: Imported static geometry.
@@ -517,32 +775,48 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     :param ignore_inactive_boundaries: Explicitly allow list stresses on
         IDOMAIN=0 cells to be omitted. Native MF6 rejects such list input.
     :param diagnostics: Optional dictionary populated with excluded-entry counts.
+    :param time_window: Absolute timestep start and end for TS6 evaluation.
     :return: Keyword arguments for the native layered model builder.
     """
     ignored = {} if diagnostics is None else diagnostics
+    time_values = _timestep_series_values(model=model, schedules=schedules, kper=kper, time_window=time_window)
     fixed = np.zeros(model.shape, dtype=bool)
     values = np.zeros(model.shape)
     for package, rows, unused in schedules:
         if package.package_type != "chd":
             continue
+        series_values = time_values.get(package.package_name)
+        multiplier_name = _data(package, 'auxmultname')
         for record in rows[kper]:
             cell = _cell(record["cellid"], model.shape)
             if not model.active[cell] or fixed[cell]:
                 raise UnsupportedMF6Model(f"CHD: inactive or duplicate cell {cell}")
             fixed[cell] = True
-            values[cell] = _number(record["head"], "CHD head")
+            values[cell] = (_number(record["head"], "CHD head", series_values=series_values) *
+                            _entry_multiplier(record=record, name=multiplier_name, series_values=series_values))
 
     rhs = np.zeros(model.shape)
     ghb_cond = np.zeros(model.shape)
     ghb_weighted = np.zeros(model.shape)
-    wel, reducing_wel, drn, riv = [], [], [], []
+    wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
     for package, rows, layers in schedules:
         kind = package.package_type
         if kind == "chd":
             continue
+        if kind == 'sfr':
+            sfr.append(_sfr_forcing(records=rows[kper], controls=layers,
+                                    series_values=time_values.get(package.package_name)))
+            continue
         if kind == "rcha":
             _add_array_recharge(rhs, model, rows[kper], layers[kper], fixed)
             continue
+        if kind == "evta":
+            evt.extend(_evt_array_entries(model=model, fields=rows[kper], fixed=fixed))
+            continue
+        segments = int(_data(package, 'nseg', 1)) if kind == 'evt' else 1
+        surface_rate = bool(_data(package, 'surf_rate_specified', False)) if kind == 'evt' else False
+        multiplier_name = _data(package, 'auxmultname')
+        series_values = time_values.get(package.package_name)
         reduction = _data(package, "auto_flow_reduce") if kind == "wel" else None
         if reduction is not None:
             reduction = _number(reduction, "WEL AUTO_FLOW_REDUCE")
@@ -567,11 +841,13 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             if fixed[cell]:
                 _record_ignored_boundary(ignored, kind, "chd", cell)
                 continue
+            multiplier = _entry_multiplier(record=record, name=multiplier_name, series_values=series_values)
             if kind == "rch":
-                _add_recharge(rhs, model, cell, _number(record["recharge"], "RCH"), fixed)
+                rate = _number(record["recharge"], "RCH", series_values=series_values) * multiplier
+                _add_recharge(rhs, model, cell, rate, fixed)
                 continue
             if kind == "wel":
-                rate = _number(record["q"], "WEL rate")
+                rate = _number(record["q"], "WEL rate", series_values=series_values) * multiplier
                 if reduction is not None and rate < 0. and model.cell_type[cell] != 0:
                     layer, row, column = cell
                     bottom = model.interfaces[layer + 1, row, column]
@@ -581,17 +857,29 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 else:
                     wel.append((cell, rate))
                 continue
-            cond = _number(record["cond"], f"{kind.upper()} conductance")
+            if kind == 'evt':
+                rate = _number(record['rate'], 'EVT rate', series_values=series_values) * model.dx * model.dy * multiplier
+                pxdp = tuple(_number(record[f'pxdp_{index}'], 'EVT PXDP', series_values=series_values)
+                             for index in range(segments - 1))
+                petm = tuple(_number(record[f'petm_{index}'], 'EVT PETM', series_values=series_values)
+                             for index in range(segments - 1))
+                surface_fraction = (_number(record['petm0'], 'EVT PETM0', series_values=series_values)
+                                    if surface_rate else 1.)
+                surface = _number(record['surface'], 'EVT surface', series_values=series_values)
+                depth = _number(record['depth'], 'EVT depth', series_values=series_values)
+                evt.append((cell, rate, surface, depth, pxdp, petm, surface_fraction))
+                continue
+            cond = _number(record["cond"], f"{kind.upper()} conductance", series_values=series_values) * multiplier
             if cond < 0:
                 raise UnsupportedMF6Model(f"{kind.upper()}: negative conductance")
             if kind == "ghb":
                 ghb_cond[cell] += cond
-                ghb_weighted[cell] += cond * _number(record["bhead"], "GHB head")
+                ghb_weighted[cell] += cond * _number(record["bhead"], "GHB head", series_values=series_values)
             elif kind == "drn":
-                drn.append((cell, cond, _number(record["elev"], "DRN elevation")))
+                drn.append((cell, cond, _number(record["elev"], "DRN elevation", series_values=series_values)))
             elif kind == "riv":
-                riv.append((cell, cond, _number(record["stage"], "RIV stage"),
-                            _number(record["rbot"], "RIV bottom")))
+                riv.append((cell, cond, _number(record["stage"], "RIV stage", series_values=series_values),
+                            _number(record["rbot"], "RIV bottom", series_values=series_values)))
     inactive_counts = {kind: reasons["inactive"]["count"]
                        for kind, reasons in ignored.items() if "inactive" in reasons}
     if inactive_counts:
@@ -610,7 +898,8 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 ghb_conductance=ghb_cond if has_ghb else None,
                 ghb_head=ghb_head if has_ghb else None,
                 wel_entries=wel or None, drn_entries=drn or None,
-                riv_entries=riv or None, reducing_wel_entries=reducing_wel or None)
+                riv_entries=riv or None, reducing_wel_entries=reducing_wel or None,
+                evt_entries=evt or None, sfr_packages=tuple(sfr))
 
 
 def _schedules(model):
@@ -621,13 +910,57 @@ def _schedules(model):
     result = []
     nper = len(model.periods)
     for package in model.packages:
-        if package.package_type == "rcha":
+        if package.package_type == 'sfr':
+            rows, controls = _sfr_schedule(package=package, shape=model.shape, nper=nper)
+            result.append((package, rows, controls))
+        elif package.package_type == "rcha":
             recharge = _array_schedule(package.recharge, nper, 0.0)
             layers = _array_schedule(package.irch, nper, 0)
+            multiplier = _data(package, 'auxmultname')
+            if multiplier is not None:
+                index = _array_auxiliary_index(package=package, auxiliary_name=str(multiplier).lower())
+                auxiliary = _array_schedule(package.aux, nper, None)
+                recharge = [rate * values[index] if values is not None else 0.
+                            for rate, values in zip(recharge, auxiliary, strict=True)]
             result.append((package, recharge, layers))
+        elif package.package_type == 'evta':
+            multiplier = _data(package, 'auxmultname')
+            multipliers = [1.] * nper
+            if multiplier is not None:
+                auxiliary = str(multiplier).lower()
+                index = _array_auxiliary_index(package=package, auxiliary_name=auxiliary)
+                multipliers = [values[index] if values is not None else 0.
+                               for values in _array_schedule(package.aux, nper, None)]
+            fields = [_array_schedule(getattr(package, name), nper, 0.)
+                      for name in ('surface', 'rate', 'depth', 'ievt')]
+            result.append((package, list(zip(*fields, multipliers, strict=True)), None))
         else:
             result.append((package, _list_schedule(package, nper), None))
     return result
+
+
+def _update_forcing(*, solver, forcing, previous_ghb):
+    """Update stresses in place when the prescribed-head mask stays fixed.
+
+    :param solver: Built layered groundwater model.
+    :param forcing: Current timestep or stress-period boundary inputs.
+    :param previous_ghb: Whether the previous forcing enabled any GHB entries.
+    :return: Whether the new forcing enables any GHB entries.
+    """
+    solver.update_boundary_values(bc_values=forcing['bc_values'])
+    solver.update_rhs(rhs=forcing['rhs'])
+    solver.update_wel(entries=forcing['wel_entries'])
+    solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
+    has_ghb = forcing['ghb_conductance'] is not None
+    if has_ghb:
+        solver.update_ghb(ghb_conductance=forcing['ghb_conductance'], ghb_head=forcing['ghb_head'])
+    elif previous_ghb:
+        solver.update_ghb(ghb_conductance=0., ghb_head=0.)
+    solver.update_drn_entries(entries=forcing['drn_entries'])
+    solver.update_riv_entries(entries=forcing['riv_entries'])
+    solver.update_evt_entries(entries=forcing['evt_entries'])
+    solver.update_sfr_packages(packages=forcing['sfr_packages'])
+    return has_ghb
 
 
 def _write_heads(stream, head, active, kstp, kper, pertim, totim):
@@ -664,6 +997,21 @@ def _numeric_summary(values):
             elif isinstance(value, dict):
                 result[key] = _numeric_summary(value)
     return result
+
+
+def _sfr_step_output(*, schedules, results):
+    """Build serializable reach budgets in original SFR package and reach order.
+
+    :param schedules: Original MF6 package schedules.
+    :param results: Routed package outputs at accepted groundwater heads.
+    :return: Reach stage, depth, discharge and exchange per original package.
+    """
+    packages = [package for package, unused_rows, unused_controls in schedules
+                if package.package_type == 'sfr']
+    return {package.package_name: {name: getattr(result, name).tolist()
+                                  for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet',
+                                               'storage', 'storage_volume', 'kinematic_residual')}
+            for package, result in zip(packages, results, strict=True)}
 
 
 def _regional_anchored_cell_head_tolerance(*, model):
@@ -938,7 +1286,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     model, schedules, kper,
                     ignore_inactive_boundaries=ignore_inactive_boundaries,
                     diagnostics=diagnostics,
+                    time_window=(elapsed, elapsed + float(lengths[0])),
                 )
+                timestep_forcing = bool(model.time_series and any(
+                    _referenced_series(records=rows[kper], series=model.time_series[package.package_name])
+                    for package, rows, unused in schedules if package.package_name in model.time_series))
                 if diagnostics:
                     excluded_boundaries.append(dict(kper=kper + 1, packages=diagnostics))
                 has_ghb = forcing["ghb_conductance"] is not None
@@ -948,6 +1300,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                          wel=len(forcing["wel_entries"] or ()) + len(forcing["reducing_wel_entries"] or ()),
                          drn=len(forcing["drn_entries"] or ()),
                          riv=len(forcing["riv_entries"] or ()),
+                         evt=len(forcing["evt_entries"] or ()),
                          excluded=diagnostics)
                 build_started = perf_counter()
                 import_seconds += build_started - translation_started
@@ -959,19 +1312,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         active=model.active, initial_head=previous, **forcing)
                     current_mask = forcing["bc_mask"].copy()
                 else:
-                    solver.update_boundary_values(forcing["bc_values"])
-                    solver.update_rhs(forcing["rhs"])
-                    solver.update_wel(forcing["wel_entries"])
-                    solver.update_reducing_wel_entries(entries=forcing["reducing_wel_entries"])
-                    if has_ghb:
-                        solver.update_ghb(ghb_conductance=forcing["ghb_conductance"],
-                                          ghb_head=forcing["ghb_head"])
-                    elif previous_ghb:
-                        # The native GHB update API disables existing entries
-                        # with zero conductance, not None.
-                        solver.update_ghb(ghb_conductance=0.0, ghb_head=0.0)
-                    solver.update_drn_entries(forcing["drn_entries"])
-                    solver.update_riv_entries(forcing["riv_entries"])
+                    _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
                 assembly_seconds = solver._layered_operator_assembly_seconds if rebuild else 0.
@@ -983,7 +1324,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 pertim = 0.0
                 for kstp, dt in enumerate(lengths):
                     assignment_started = perf_counter()
-                    solver.update_initial_head(previous)
+                    if kstp and timestep_forcing:
+                        forcing = _stress_period(model=model, schedules=schedules, kper=kper,
+                            ignore_inactive_boundaries=ignore_inactive_boundaries,
+                            time_window=(elapsed, elapsed + float(dt)))
+                        previous_ghb = _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
+                    solver.update_initial_head(initial_head=previous)
                     assignment_seconds = perf_counter() - assignment_started
                     state_update_seconds = 0.
                     if has_transient and steps:
@@ -1118,8 +1464,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                       budget=_numeric_summary(info.get("budget")),
                                       sources=_numeric_summary(info.get("source_budgets")),
                                       reducing_wel=_numeric_summary(info.get("reducing_wel_budget")),
+                                      evt=_numeric_summary(info.get("evt_budget")),
+                                      sfr=_numeric_summary(info.get("sfr_budget")),
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
+                    if "sfr_results" in info:
+                        steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
                     if has_transient:
                         state_started = perf_counter()
                         previous = head.copy()

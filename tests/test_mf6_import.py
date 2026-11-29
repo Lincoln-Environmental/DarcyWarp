@@ -174,6 +174,58 @@ def test_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_mf6
             previous = head
 
 
+def test_evt_linear_and_segmented_extinction():
+    """Check EVT at the surface, knots and extinction, including zero depth."""
+    from DARCY_WARP_PACKAGE.physics.evt_3d import evt_entry_terms, validate_evt_entries
+
+    shape = (1, 1, 8)
+    records = [((0, 0, index), 10., 10., 5., (), (), 1.) for index in range(5)]
+    records += [((0, 0, 5), 10., 10., 10., (0.2, 0.5), (0.3, 0.1), 1.),
+                ((0, 0, 6), 10., 10., 10., (0.2, 0.5), (0.3, 0.1), 1.),
+                ((0, 0, 7), 10., 10., 0., (), (), 0.8),
+                ((0, 0, 7), 1., 10., 0., (), (), 1.)]
+    entries = validate_evt_entries(entries=records, shape=shape, active=np.ones(shape), fixed=np.zeros(shape))
+    head = np.array([4., 5., 6., 10., 11., 8., 6., 10.]).reshape(shape)
+    rate, tangent, terms = evt_entry_terms(head=head, entries=entries)
+    np.testing.assert_allclose(rate, [0., 0., 2., 10., 10., 3., 5. / 3., 8., 1.])
+    np.testing.assert_allclose(tangent, [0., 0., 2., 0., 0., 3.5, 2. / 3., 0., 0.])
+    assert terms.discharge[0, 0, 7] == 9.
+
+
+def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned_mf6):
+    """Match mixed EVT inputs with wells, recharge, drains, rivers and GHB."""
+    archive = tmp_path / 'mf6'
+    sim = make_simulation(workspace=archive, convertible=True)
+    sim.exe_name = str(pinned_mf6)
+    gwf = sim.get_model()
+    flopy.mf6.ModflowGwfevt(gwf, pname='EVT_LIST', nseg=3, surf_rate_specified=True,
+        stress_period_data={0: [((0, 1, 3), 9.1, 0.0008, 1., 0.1, 0.4, 0.6, 0.2, 0.8),
+                                ((0, 1, 3), 9.2, 0.0003, 1., 0.2, 0.5, 0.65, 0.3, 1.),
+                                ((0, 1, 0), 9.2, 0.0003, 1., 0.2, 0.5, 0.65, 0.3, 1.)],
+                             2: []})
+    rate = np.zeros((3, 5))
+    rate[1, 4] = 0.001
+    rate[2, 3] = 0.0003
+    flopy.mf6.ModflowGwfevta(gwf, pname='EVT_ARRAY', ievt={0: 1, 1: 0},
+        surface={0: 9., 2: 8.8}, rate={0: rate, 1: 0.5 * rate}, depth=2.)
+    sim.write_simulation(silent=True)
+    success, output = sim.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(output)
+
+    report = run_mf6_model(archive, tmp_path / 'dw', device=solver_device, verbose=False)
+    assert report['accepted_steps'] == 4
+    assert report['excluded_boundary_entries'][0]['packages']['EVT']['chd']['count'] == 1
+    with (flopy.utils.HeadFile(archive / 'aquifer.hds', precision='double') as native,
+          flopy.utils.HeadFile(tmp_path / 'dw' / 'darcywarp.hds', precision='double') as darcywarp):
+        np.testing.assert_allclose(darcywarp.get_alldata(), native.get_alldata(), atol=5e-6, rtol=0.)
+    with flopy.utils.CellBudgetFile(archive / 'aquifer.cbc', precision='double') as budget:
+        for step in report['steps']:
+            index = (step['kstp'] - 1, step['kper'] - 1)
+            rates = -sum(np.sum(block['q']) for package in ('EVT', 'EVTA')
+                         for block in budget.get_data(kstpkper=index, text=package))
+            assert step['evt']['outflow'] == pytest.approx(rates, abs=1e-6)
+
+
 def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):
     """FloPy can load a native-valid trailing MXITER without editing input."""
     workspace = tmp_path / "archive"

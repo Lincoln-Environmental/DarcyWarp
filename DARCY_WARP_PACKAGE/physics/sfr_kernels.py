@@ -147,6 +147,54 @@ def solve_rectangular_steady(
     return wp.vec4d(depth, total, zero, wp.float64(1.0))
 
 
+@wp.struct
+class ChannelData:
+    """Device-resident accepted endpoint flows and timestep controls."""
+
+    upstream: wp.array(dtype=wp.float64)
+    downstream: wp.array(dtype=wp.float64)
+    dt: wp.array(dtype=wp.float64)
+    weight: wp.float64
+    max_picard: int
+
+
+@wp.func
+def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64),
+                    connected: bool, upstream: wp.float64, lateral: wp.float64,
+                    unit_conversion: wp.float64, tolerance: wp.float64,
+                    max_iterations: int, channel: ChannelData) -> wp.vec4d:
+    """Select native steady or kinematic reach equations for the current step.
+
+    :param i: Reach index.
+    :param head: Groundwater head in the owning cell.
+    :param geometry: Reach geometry table.
+    :param connected: Whether aquifer exchange is enabled.
+    :param upstream: Routed inflow including external end inflow.
+    :param lateral: Distributed water input.
+    :param unit_conversion: Manning unit conversion.
+    :param tolerance: Native reach depth tolerance.
+    :param max_iterations: Native reach iteration cap.
+    :param channel: Previous accepted endpoint discharges and timestep.
+    :return: Depth, downstream discharge, aquifer exchange and failure flag.
+    """
+    zero = wp.float64(0.0)
+    length = geometry[i, 0]
+    width = geometry[i, 1]
+    top = geometry[i, 2]
+    thickness = geometry[i, 3]
+    coefficient = unit_conversion * width * wp.sqrt(geometry[i, 5]) / geometry[i, 6]
+    conductance = zero
+    if connected:
+        conductance = geometry[i, 4] * length * width / thickness
+    if channel.dt[0] == zero:
+        return solve_rectangular_steady(head, top, thickness, conductance, coefficient, upstream + lateral,
+            upstream + wp.float64(0.5) * lateral, tolerance, max_iterations)
+    result = solve_rectangular_transient(head, top, thickness, conductance, coefficient, width, length,
+        upstream, lateral, channel.upstream[i], channel.downstream[i], channel.downstream[i], channel.dt[0],
+        channel.weight, tolerance, max_iterations, channel.max_picard)
+    return wp.vec4d(result[0], result[1], result[2], result[5])
+
+
 @wp.func
 def _route_reach(
     i: int,
@@ -161,6 +209,7 @@ def _route_reach(
     unit_conversion: wp.float64,
     depth_tolerance: wp.float64,
     max_iterations: int,
+    channel: ChannelData,
     depths: wp.array(dtype=wp.float64),
     upstream: wp.array(dtype=wp.float64),
     outflow: wp.array(dtype=wp.float64),
@@ -181,6 +230,7 @@ def _route_reach(
     :param unit_conversion: Manning unit conversion.
     :param depth_tolerance: Maximum reach depth change.
     :param max_iterations: Native iteration cap.
+    :param channel: Previous accepted endpoint discharges and timestep.
     :param depths: Output midpoint depth.
     :param upstream: Output upstream flow including external inflow.
     :param outflow: Output downstream flow.
@@ -188,31 +238,16 @@ def _route_reach(
     :param errors: Output convergence flags.
     :return: None.
     """
-    zero = wp.float64(0.0)
-    half = wp.float64(0.5)
     qu = inflow[i]
     for j in range(offsets[i], offsets[i + 1]):
         qu = qu + outflow[parents[j]] * fractions[j]
     upstream[i] = qu
-    total = qu + lateral[i]
-    midpoint = qu + half * lateral[i]
-
-    length = geometry[i, 0]
-    width = geometry[i, 1]
-    top = geometry[i, 2]
-    thickness = geometry[i, 3]
-    bed_k = geometry[i, 4]
-    slope = geometry[i, 5]
-    roughness = geometry[i, 6]
-    head = top
-    coefficient = unit_conversion * width * wp.sqrt(slope) / roughness
-    conductance = zero
     cell = cells[i]
+    head = geometry[i, 2]
     if cell >= 0:
         head = heads[cell]
-        conductance = bed_k * length * width / thickness
-    result = solve_rectangular_steady(head, top, thickness, conductance, coefficient,
-                                      total, midpoint, depth_tolerance, max_iterations)
+    result = _reach_solution(i, head, geometry, cell >= 0, qu, lateral[i], unit_conversion,
+                             depth_tolerance, max_iterations, channel)
     depths[i] = result[0]
     outflow[i] = result[1]
     exchange[i] = result[2]
@@ -226,7 +261,7 @@ def _steady_group(
     parents: wp.array(dtype=wp.int32), fractions: wp.array(dtype=wp.float64),
     heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64), lateral: wp.array(dtype=wp.float64),
-    unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int,
+    unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int, channel: ChannelData,
     depths: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
     outflow: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32),
@@ -246,6 +281,7 @@ def _steady_group(
     :param unit_conversion: Manning unit conversion.
     :param depth_tolerance: Maximum reach depth change.
     :param max_iterations: Native iteration cap.
+    :param channel: Previous accepted endpoint discharges and timestep.
     :param depths: Output midpoint depth.
     :param upstream: Output upstream flow including external inflow.
     :param outflow: Output downstream flow.
@@ -256,7 +292,7 @@ def _steady_group(
     start = wp.tid() * serial
     for index in range(start, start + serial):
         _route_reach(reaches[index], geometry, offsets, parents, fractions, heads, cells, inflow,
-                     lateral, unit_conversion, depth_tolerance, max_iterations, depths, upstream,
+                     lateral, unit_conversion, depth_tolerance, max_iterations, channel, depths, upstream,
                      outflow, exchange, errors)
 
 
@@ -282,7 +318,7 @@ def _scatter_exchange(
     heads: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
     lateral: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32), unit_conversion: wp.float64,
-    tolerance: wp.float64, max_iterations: int, cells: wp.array(dtype=wp.vec4d),
+    tolerance: wp.float64, max_iterations: int, channel: ChannelData, cells: wp.array(dtype=wp.vec4d),
     failed: wp.array(dtype=wp.int32),
 ):
     """Accumulate routed fluxes and native local perturbations by GWF cell.
@@ -297,6 +333,7 @@ def _scatter_exchange(
     :param unit_conversion: Manning unit conversion.
     :param tolerance: Native maximum reach depth change.
     :param max_iterations: Native reach iteration limit.
+    :param channel: Previous accepted endpoint discharges and timestep.
     :param cells: Cell flux, tangent, inflow and outflow accumulator.
     :param failed: Global reach failure flag.
     :return: None.
@@ -308,14 +345,11 @@ def _scatter_exchange(
     cell = mapping[i]
     if cell < 0:
         return
-    conductance = geometry[i, 4] * geometry[i, 0] * geometry[i, 1] / geometry[i, 3]
-    if conductance == wp.float64(0.0):
+    if geometry[i, 4] == wp.float64(0.0):
         return
-    coefficient = unit_conversion * geometry[i, 1] * wp.sqrt(geometry[i, 5]) / geometry[i, 6]
     perturbation = wp.float64(1.0e-4)
-    shifted = solve_rectangular_steady(heads[i] + perturbation, geometry[i, 2], geometry[i, 3],
-        conductance, coefficient, upstream[i] + lateral[i], upstream[i] + wp.float64(0.5) * lateral[i],
-        tolerance, max_iterations)
+    shifted = _reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], lateral[i],
+                              unit_conversion, tolerance, max_iterations, channel)
     if shifted[3] != wp.float64(0.0):
         wp.atomic_max(failed, 0, 1)
         return
@@ -325,11 +359,12 @@ def _scatter_exchange(
                                      wp.max(rate, wp.float64(0.0))))
 
 
-class SteadyRouter:
+class SFRRouter:
     """Persistent rectangular reach routing on a Warp CPU or CUDA device."""
 
     def __init__(self, *, geometry, levels, predecessors, mapping, inflow, lateral,
-                 unit_conversion, depth_tolerance, max_iterations, device, use_graph=True):
+                 unit_conversion, depth_tolerance, max_iterations, device, use_graph=True,
+                 storage_weight=1., max_picard=100):
         """Upload network geometry, CSR and forcing and allocate routing outputs.
 
         :param geometry: Reach geometry in ``Reach`` field order.
@@ -343,6 +378,8 @@ class SteadyRouter:
         :param max_iterations: Native reach iteration cap.
         :param device: Warp CPU or CUDA device.
         :param use_graph: Capture repeat routing launches when using CUDA.
+        :param storage_weight: Native kinematic temporal weight.
+        :param max_picard: Native kinematic exchange iteration cap.
         :return: None.
         """
         self.device = wp.get_device(ident=device)
@@ -363,12 +400,18 @@ class SteadyRouter:
         self.outflow = wp.empty_like(self.depth)
         self.exchange = wp.empty_like(self.depth)
         self.errors = wp.empty(shape=self.count, dtype=wp.int32, device=self.device)
+        self.channel = ChannelData()
+        self.channel.upstream = wp.zeros_like(self.depth)
+        self.channel.downstream = wp.zeros_like(self.depth)
+        self.channel.dt = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
+        self.channel.weight = storage_weight
+        self.channel.max_picard = max_picard
         self.inputs = [wp.array(data=geometry, dtype=wp.float64, device=self.device),
                        wp.array(data=offsets, dtype=wp.int32, device=self.device),
                        wp.array(data=np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=self.device),
                        wp.array(data=np.asarray(fractions, dtype=np.float64), dtype=wp.float64, device=self.device),
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
-                       self.lateral, unit_conversion, depth_tolerance, max_iterations]
+                       self.lateral, unit_conversion, depth_tolerance, max_iterations, self.channel]
         self.groups = []
         first = 0
         while first < len(levels):
@@ -379,6 +422,18 @@ class SteadyRouter:
             indices = np.concatenate(levels[first:last])
             self.groups.append((wp.array(data=indices, dtype=wp.int32, device=self.device), last - first))
             first = last
+
+    def update_channel(self, *, previous, timestep):
+        """Set the accepted endpoint flows and routing mode once per timestep.
+
+        :param previous: Accepted channel state, or None without channel storage.
+        :param timestep: Active routing step length, or None for steady routing.
+        :return: None.
+        """
+        self.channel.dt.fill_(value=0.0 if timestep is None else timestep)
+        if timestep is not None:
+            self.channel.upstream.assign(previous.upstream)
+            self.channel.downstream.assign(previous.downstream)
 
     def _launch(self):
         """Enqueue the routing groups in dependency order.
@@ -419,7 +474,22 @@ class SteadyRouter:
         self.evaluate(head=head)
         wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
             inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.lateral,
-                    self.exchange, self.errors, *self.inputs[-3:], cells, failed])
+                    self.exchange, self.errors, *self.inputs[-4:], cells, failed])
+
+
+@wp.kernel
+def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp.float64)):
+    """Accumulate groundwater inflow and outflow independently by reach.
+
+    :param exchange: Per-reach groundwater-outward exchange.
+    :param totals: Two-element accumulator for inflow and outflow magnitudes.
+    :return: None.
+    """
+    rate = exchange[wp.tid()]
+    if rate < wp.float64(0.0):
+        wp.atomic_add(totals, 0, -rate)
+    elif rate > wp.float64(0.0):
+        wp.atomic_add(totals, 1, rate)
 
 
 def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
@@ -440,7 +510,7 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
     :return: Depth, upstream flow, outflow and outward groundwater exchange.
     :raises RuntimeError: If any reach fails to converge.
     """
-    router = SteadyRouter(geometry=geometry, levels=levels, predecessors=predecessors,
+    router = SFRRouter(geometry=geometry, levels=levels, predecessors=predecessors,
         mapping=np.where(connected, np.arange(len(heads)), -1).astype(np.int32),
         inflow=inflow, lateral=lateral, unit_conversion=unit_conversion,
         depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False)
@@ -474,6 +544,103 @@ def kinematic_storage(
     if courant > wp.float64(1.0):
         return (aa - ac) * length / dt
     return wp.float64(0.5) * ((ac + ad) - (aa + ab)) * length / dt
+
+
+KinematicResult = wp.types.vector(length=6, dtype=wp.float64)
+
+
+@wp.func
+def solve_rectangular_transient(
+    head: wp.float64, top: wp.float64, thickness: wp.float64, conductance: wp.float64,
+    coefficient: wp.float64, width: wp.float64, length: wp.float64, current_in: wp.float64,
+    lateral: wp.float64, old_in: wp.float64, old_out: wp.float64, guess_out: wp.float64,
+    timestep: wp.float64, weight: wp.float64, tolerance: wp.float64,
+    max_iterations: int, max_picard: int,
+) -> KinematicResult:
+    """Route a rectangular reach with the MF6 kinematic-wave equation.
+
+    :param head: Groundwater head in the receiving cell.
+    :param top: Streambed surface.
+    :param thickness: Streambed thickness.
+    :param conductance: Fully wet conductance, or zero for disconnected cells.
+    :param coefficient: Rectangular Manning coefficient.
+    :param width: Channel width.
+    :param length: Reach length.
+    :param current_in: Routed and external inflow at the upstream end.
+    :param lateral: Volumetric distributed surface input.
+    :param old_in: Accepted previous upstream inflow.
+    :param old_out: Accepted previous downstream discharge.
+    :param guess_out: Current estimate of downstream discharge.
+    :param timestep: Length of the groundwater timestep.
+    :param weight: Native temporal weighting factor.
+    :param tolerance: Native maximum reach depth change.
+    :param max_iterations: Maximum Newton discharge iterations.
+    :param max_picard: Maximum Picard exchange iterations.
+    :return: Depth, outflow, exchange, storage release rate, residual and failure flag.
+    """
+    zero = wp.float64(0.0)
+    half = wp.float64(0.5)
+    dq = wp.float64(0.999) * tolerance
+    qtol = wp.float64(2.0) * dq
+    ac = _depth(current_in, coefficient) * width
+    aa = _depth(old_in, coefficient) * width
+    ab = _depth(old_out, coefficient) * width
+    qd = guess_out
+    if qd == zero:
+        qd = half * (current_in + old_out)
+    ad = _depth(qd, coefficient) * width
+    depth = half * (ac + ad) / width
+    total = current_in + lateral
+    gain = wp.max(_exchange(depth, head, top, thickness, conductance), -total)
+
+    final_discharge = total + gain
+    courant = wp.float64(0.0)
+    if final_discharge > zero:
+        area = width * _depth(final_discharge, coefficient)
+        perturbed_area = width * _depth(final_discharge + dq, coefficient)
+        if perturbed_area > area:
+            courant = dq / (perturbed_area - area) * timestep / length
+
+    residual = wp.float64(0.0)
+    failed = wp.float64(0.0)
+    picard_limit = max_picard
+    if conductance == zero:
+        picard_limit = 1
+    for iteration in range(picard_limit):
+        source_density = (lateral + gain) / length
+        failed = wp.float64(1.0)
+        for step in range(max_iterations):
+            residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
+                source_density, length, weight, timestep, courant)
+            ad_next = _depth(qd + dq, coefficient) * width
+            residual_next = kinematic_residual(old_in, old_out, current_in, qd + dq, aa, ab, ac, ad_next,
+                source_density, length, weight, timestep, courant)
+            derivative = (residual_next - residual) / dq
+            change = wp.float64(0.0)
+            if derivative > zero:
+                change = -residual / derivative
+            if qd + change < wp.float64(1.0e-30):
+                change = -qd
+            qd += change
+            ad = _depth(qd, coefficient) * width
+            residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
+                source_density, length, weight, timestep, courant)
+            if wp.abs(change) < qtol and (wp.abs(residual) < qtol or (qd == zero and residual >= zero)):
+                failed = zero
+                break
+        depth = half * (ac + ad) / width
+        next_gain = wp.max(_exchange(depth, head, top, thickness, conductance), -total)
+        if wp.abs(next_gain - gain) <= qtol:
+            break
+        if iteration < picard_limit - 1:
+            gain = next_gain
+
+    # Report release to the reach as positive. In MF6 6.6.2 the storage
+    # output helper reverses sign between branches, and its DONE is undefined.
+    storage = kinematic_storage(aa, ab, ac, ad, length, timestep, courant)
+    if courant <= wp.float64(1.0):
+        storage = -storage
+    return KinematicResult(depth, qd, gain, storage, residual * length, failed)
 
 
 @wp.func

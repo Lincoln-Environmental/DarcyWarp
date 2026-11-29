@@ -94,6 +94,7 @@ class WarpDarcySolver3D:
         if formulation == "mf6_6_6_2_npf" and self.solver != "kcycle":
             raise ValueError("mf6_6_6_2_npf requires solver='kcycle'.")
         self.formulation=formulation
+        self._sfr_states = {}
         # The NPF equations and acceptance own their FP64 physical fields;
         # legacy models retain the configured precision.
         self._np_dtype = np.float64 if formulation == 'mf6_6_6_2_npf' else NP_FLOAT
@@ -360,7 +361,8 @@ class WarpDarcySolver3D:
                           R_field=None, wel_entries=None, ghb_conductance=None, ghb_head=None, ghb_mask=None,
                           drn_conductance=None, drn_elevation=None, drn_mask=None,
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-                          drn_entries=None, riv_entries=None, reducing_wel_entries=None):
+                          drn_entries=None, riv_entries=None, reducing_wel_entries=None,
+                          evt_entries=None, sfr_packages=()):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -375,6 +377,10 @@ class WarpDarcySolver3D:
         :param reducing_wel_entries: Optional flow-reducing WEL records
             ``(cell, withdrawal, upper, lower)`` for convertible cells.
             Withdrawal is the requested positive outflow [L³/T].
+        :param evt_entries: Optional EVT records ``(cell, maximum_volumetric_rate,
+            surface, extinction_depth, pxdp, petm, surface_fraction)``. Empty
+            knot lists select the conventional linear extinction function.
+        :param sfr_packages: Optional rectangular SFR packages.
         """
         if self.formulation!='mf6_6_6_2_npf':
             raise ValueError('build_from_layers requires formulation=mf6_6_6_2_npf')
@@ -397,7 +403,7 @@ class WarpDarcySolver3D:
             drn_mask=drn_mask,riv_conductance=riv_conductance,riv_stage=riv_stage,
             riv_bottom=riv_bottom,riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
-            reducing_wel_entries=reducing_wel_entries)
+            reducing_wel_entries=reducing_wel_entries, evt_entries=evt_entries)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
         assembly_started = perf_counter()
@@ -410,7 +416,8 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,drn_mask=drn_mask,
             riv_conductance=riv_conductance,riv_stage=riv_stage,riv_bottom=riv_bottom,riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
-            reducing_wel_entries=case.reducing_wel_entries)
+            reducing_wel_entries=case.reducing_wel_entries, evt_entries=case.evt_entries)
+        session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
         # The layered contract already enforces positive active K; finite
         # inactive conductivity markers remain compatible with that schema.
         fields = self._validated_K_fields(kx_field=case.kx, ky_field=case.ky, kz_field=case.kz,
@@ -524,6 +531,89 @@ class WarpDarcySolver3D:
             raise ValueError("Flow-reducing wells require a Cartesian NPF model")
         self._session.update_reducing_wel_entries(entries=entries)
 
+    def update_evt_entries(self, *, entries) -> None:
+        """Replace the native groundwater EVT package for the next solve.
+
+        :param entries: EVT records as in :meth:`build_from_layers`, or None.
+        """
+        if self._session is None:
+            raise RuntimeError('Build the model before updating EVT')
+        if self.formulation != 'mf6_6_6_2_npf' or self.geometry == 'terrain':
+            raise ValueError('EVT requires a Cartesian NPF model')
+        self._session.update_evt_entries(entries=entries)
+
+    def _validate_sfr_packages(self, *, packages, session):
+        """Validate SFR package types and groundwater mappings.
+
+        :param packages: Iterable of steady SFR packages.
+        :param session: Owning groundwater grid and masks.
+        :return: Tuple of validated packages.
+        :raises ValueError: If the solver, package type or mapping is unsupported.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+
+        packages = tuple(packages)
+        if packages and (self.formulation != 'mf6_6_6_2_npf' or session.z_interfaces is None):
+            raise ValueError('SFR requires the mf6_6_6_2_npf groundwater formulation')
+        for package in packages:
+            if not isinstance(package, SFRPackage) or package.timestep is not None:
+                raise ValueError('Expected SFRPackage instances with no active trial timestep')
+            package.network.groundwater_mapping(active=session.active, fixed=session.bc_mask)
+        return packages
+
+    def update_sfr_packages(self, *, packages) -> None:
+        """Update SFR forcing or network geometry between groundwater solves.
+
+        :param packages: Iterable of SFR packages. An empty iterable clears SFR.
+        :return: None.
+        :raises ValueError: If the solver, package type or mapping is unsupported.
+        """
+        session = self._session
+        if session is None:
+            raise RuntimeError('Build the model before updating SFR')
+        validated = self._validate_sfr_packages(packages=packages, session=session)
+        if validated != session.sfr_packages:
+            session.sfr_packages = validated
+            session.revision += 1
+
+    def sfr_state(self):
+        """Return immutable accepted channel states in current package order.
+
+        :return: Tuple of channel states or None entries for steady-only packages.
+        :raises RuntimeError: If the groundwater model has not been built.
+        """
+        if self._session is None:
+            raise RuntimeError('Build the model before reading SFR state')
+        states = []
+        for index, package in enumerate(self._session.sfr_packages):
+            state = self._sfr_states.get((index, package.network))
+            if state is None and package.storage_weight is not None:
+                state = package.initial_state()
+            states.append(state)
+        return tuple(states)
+
+    def restore_sfr_state(self, *, states) -> None:
+        """Replace accepted channel state from a matching earlier checkpoint.
+
+        :param states: Channel states from :meth:`sfr_state` in the same package and reach order.
+        :return: None.
+        :raises ValueError: If state coverage or reach counts do not match.
+        :raises RuntimeError: If the model has not been built.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+
+        if self._session is None:
+            raise RuntimeError('Build the model before restoring SFR state')
+        restored = {}
+        for index, (package, state) in enumerate(zip(self._session.sfr_packages, states, strict=True)):
+            if package.storage_weight is None and state is None:
+                continue
+            if (package.storage_weight is None or not isinstance(state, ChannelState)
+                    or len(state.upstream) != len(package.network.reaches)):
+                raise ValueError('SFR checkpoint does not match the current package reach counts and storage options')
+            restored[index, package.network] = state
+        self._sfr_states = restored
+
     def _verify_accepted_state(self, *, head, info, package):
         """Verify accepted-state ownership before releasing package rates.
 
@@ -546,7 +636,7 @@ class WarpDarcySolver3D:
     def accepted_boundary_entry_rates(self, *, package, head, info) -> np.ndarray:
         """Materialize independently owned accepted entry discharges.
 
-        :param package: ``DRN``, ``RIV`` or ``REDUCING_WEL``, case-insensitive.
+        :param package: ``DRN``, ``RIV``, ``REDUCING_WEL`` or ``EVT``.
         :param head: Groundwater heads belonging to the accepted period.
         :param info: Metadata belonging to that same accepted equation.
         :return: Owned per-entry rates, positive out of the groundwater model.
@@ -554,8 +644,8 @@ class WarpDarcySolver3D:
         :raises RuntimeError: If the accepted state is absent or unowned.
         """
         name = str(package).lower()
-        if name not in ('drn', 'riv', 'reducing_wel'):
-            raise ValueError('Entry exchange is available for DRN, RIV or REDUCING_WEL')
+        if name not in ('drn', 'riv', 'reducing_wel', 'evt'):
+            raise ValueError('Entry exchange is available for DRN, RIV, REDUCING_WEL or EVT')
         if self._session is None:
             raise RuntimeError('The model has not been built')
         from DARCY_WARP_PACKAGE.solvers.accepted_npf_state import verified_package_rates
@@ -996,6 +1086,7 @@ class WarpDarcySolver3D:
         """Release stored host arrays."""
         if hasattr(self, '_accepted_well_states'):
             self._accepted_well_states.clear()
+        self._sfr_states.clear()
         if self._session is not None:
             self._session.close()
             self._session = None

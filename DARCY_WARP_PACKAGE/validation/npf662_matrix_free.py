@@ -16,6 +16,7 @@ from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
 from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
 from DARCY_WARP_PACKAGE.physics.drn_riv_3d import (csr_entry_terms,
     csr_from_boundary_field, reducing_wel_roundoff_scale, validate_drn_fields, validate_riv_fields)
+from DARCY_WARP_PACKAGE.physics.evt_3d import evt_entry_terms, evt_roundoff_scale
 
 
 class NPF662MatrixFreeReference:
@@ -122,6 +123,21 @@ class NPF662MatrixFreeReference:
             boundary_exchange += well.discharge
             boundary_tangent += well.diagonal
             boundary_gross += well.discharge
+        evt_rates = evt = None
+        if case.evt_entries is not None:
+            evt_rates, unused_evt_tangent, evt = evt_entry_terms(head=head, entries=case.evt_entries)
+            boundary_exchange += evt.discharge
+            boundary_tangent += evt.diagonal
+            boundary_gross += np.bincount(case.evt_entries.cells, weights=np.abs(evt_rates),
+                                          minlength=case.active.size).reshape(self.shape)
+        sfr_rates = None
+        if case.sfr_packages:
+            from DARCY_WARP_PACKAGE.physics.sfr import sfr_groundwater_terms
+            sfr_flow, sfr_tangent, sfr_gross, sfr_rates = sfr_groundwater_terms(
+                packages=case.sfr_packages, head=head, active=case.active, fixed=case.fixed)
+            boundary_exchange += sfr_flow
+            boundary_tangent += sfr_tangent
+            boundary_gross += sfr_gross
         residual = np.where(self.free, case.source-divergence-boundary_exchange, 0.)
         n = case.active.size
         diagonal = (np.bincount(self.left, weights=conductance, minlength=n)+
@@ -132,8 +148,14 @@ class NPF662MatrixFreeReference:
         reverse = self.free.ravel()[self.right]&(case.fixed.ravel()[self.left] != 0)
         drain_rates = drain[0][self.free] if drn_entries is None else drn_entries
         river_rates = river[0][self.free] if riv_entries is None else riv_entries
-        exchange = np.concatenate([flux[boundary], -flux[reverse],ghb_exchange[self.free],
-            drain_rates, river_rates] + ([] if well_rates is None else [well_rates]))
+        exchange_parts = [flux[boundary], -flux[reverse], ghb_exchange[self.free], drain_rates, river_rates]
+        if well_rates is not None:
+            exchange_parts.append(well_rates)
+        if evt_rates is not None:
+            exchange_parts.append(evt_rates)
+        if sfr_rates is not None:
+            exchange_parts.append(sfr_rates)
+        exchange = np.concatenate(exchange_parts)
         inflow = stable_sum(values=np.maximum(-exchange, 0.)); outflow = stable_sum(values=np.maximum(exchange, 0.))
         throughput = stable_sum(values=np.concatenate([np.abs(case.source[self.free]), np.abs(exchange)]))
         rms = stable_rms(values=residual[self.free]); hrms = stable_rms(values=scaled[self.free])
@@ -186,6 +208,9 @@ class NPF662MatrixFreeReference:
         if well_rates is not None:
             result.update(reducing_wel_outflow=stable_sum(values=well_rates),
                 reducing_wel_requested_outflow=stable_sum(values=case.reducing_wel_entries.conductance))
+        if evt_rates is not None:
+            result.update(evt_inflow=stable_sum(values=np.maximum(-evt_rates, 0.)),
+                          evt_outflow=stable_sum(values=np.maximum(evt_rates, 0.)))
         result['physical_metrics_valid'] = bool(valid and np.all(np.isfinite([
             result['signed_imbalance'], result['fixed_cell_source_total'], result['fixed_reservoir_required_inflow']])))
         result['independent_accepted'] = bool(checks['input_valid'] and checks['boundary_condition_valid'] and
@@ -205,6 +230,9 @@ class NPF662MatrixFreeReference:
             from .npf662_metrics import componentwise_roundoff, apply_roundoff_acceptance
             row_scale = None if well is None else reducing_wel_roundoff_scale(
                 head=head, entries=case.reducing_wel_entries)
+            if evt is not None:
+                scale = evt_roundoff_scale(head=head, entries=case.evt_entries)
+                row_scale = scale if row_scale is None else row_scale + scale
             apply_roundoff_acceptance(checks=result,certificate=componentwise_roundoff(
                 head=head,source=case.source,residual=residual,free=self.free,left=self.left,right=self.right,
                 conductance=conductance,ghb_conductance=self.ghb_conductance,ghb_head=self.ghb_head,
@@ -213,4 +241,5 @@ class NPF662MatrixFreeReference:
             principal_diagonal=diagonal,ghb_outflow=ghb_exchange,
             drn_outflow=drain[0],riv_outflow=river[0],
             reducing_wel_outflow=None if well is None else well.discharge,
+            evt_outflow=None if evt is None else evt.discharge,
             fixed_reservoir_required_inflow=np.where(case.fixed, divergence-case.source, 0.))

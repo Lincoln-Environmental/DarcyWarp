@@ -1,6 +1,6 @@
 """Opt-in pinned NPF flow and implicit STO, retaining the legacy session backend."""
 import numpy as np
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from time import perf_counter
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case,NPF662LayeredCase,NPF662Reference
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import final_tolerances
@@ -20,6 +20,8 @@ def case_from_model(*,model,top,cell_type=0):
             riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
             drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
             reducing_wel_entries=s.reducing_wel_entries,
+            evt_entries=s.evt_entries,
+            sfr_packages=s.sfr_packages,
             ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
         case._anchored_cell_head_tolerance_m = getattr(model, '_anchored_cell_head_tolerance_m', None)
         return case
@@ -30,6 +32,8 @@ def case_from_model(*,model,top,cell_type=0):
         riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
         drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
         reducing_wel_entries=s.reducing_wel_entries,
+        evt_entries=s.evt_entries,
+        sfr_packages=s.sfr_packages,
         ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
 
 
@@ -42,7 +46,7 @@ def independent_reference(*, model, case):
     case.validate()
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
                       'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
-                      'reducing_wel_entries')
+                      'reducing_wel_entries', 'evt_entries', 'sfr_packages')
     names = tuple(name for name in case.__dataclass_fields__
         if name not in ('source', 'source_gross', 'values', 'initial', *package_values))
     values = tuple(np.asarray(getattr(case, name)) for name in names)
@@ -120,11 +124,16 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if progress_callback is not None:
         progress_callback("Preparing NPF physical inputs")
     case=case_from_model(model=model,top=0. if top_elevation is None else top_elevation,cell_type=types)
+    if case.sfr_packages:
+        case.sfr_packages = tuple(
+            replace(package, previous=previous, timestep=dt if transient else None) if previous is not None else package
+            for package, previous in zip(case.sfr_packages, model.sfr_state(), strict=True))
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
     if anchored_head_tolerance is not None:
         thresholds['anchored_cell_head_error_m'] = anchored_head_tolerance
     has_head_dependent_boundary = (case.drn_conductance is not None or case.riv_conductance is not None
-        or case.drn_entries is not None or case.riv_entries is not None or case.reducing_wel_entries is not None)
+        or case.drn_entries is not None or case.riv_entries is not None
+        or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages))
     if case.reducing_wel_entries is not None and np.any(
             case.cell_types.ravel()[case.reducing_wel_entries.flat_cells] == 0):
         raise ValueError('Flow-reducing WEL entries require convertible cells; use ordinary WEL for confined pumping')
@@ -185,6 +194,15 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info,
             progress_callback=progress_callback)
         info['numerical_solution_seconds'] += preparation_seconds
+        if info['converged'] and case.sfr_packages:
+            from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+
+            updated = {}
+            for index, (package, routed) in enumerate(zip(case.sfr_packages, info['sfr_results'], strict=True)):
+                if package.previous is not None:
+                    upstream = routed.upstream if package.timestep is not None else package.previous.upstream
+                    updated[index, package.network] = ChannelState(upstream=upstream, downstream=routed.outflow)
+            model._sfr_states = updated
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
             device=model.device,precision='float64',
@@ -196,7 +214,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 packages=['CHD','WEL_SOURCE']+(['GHB'] if case.ghb_conductance is not None else [])
                 +(['DRN'] if case.drn_conductance is not None or case.drn_entries is not None else [])
                 +(['RIV'] if case.riv_conductance is not None or case.riv_entries is not None else [])
-                +(['WEL'] if case.reducing_wel_entries is not None else [])+(['STO'] if transient else [])))
+                +(['WEL'] if case.reducing_wel_entries is not None else [])
+                +(['EVT'] if case.evt_entries is not None else [])+(['SFR'] if case.sfr_packages else [])
+                +(['STO'] if transient else [])))
         if transient:
             info.update(dt=float(dt),storage_formulation='MF6 6.6.2 default SsTerms/SyTerms; Newton saturation smoothing',
                 storage_previous_fixed=True,

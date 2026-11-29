@@ -185,6 +185,72 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, in
     assert result.outflow[0] == pytest.approx(outlet, abs=1.0e-7)
 
 
+@pytest.mark.parametrize('device', ['cpu', 'cuda:0'])
+@pytest.mark.parametrize('storage', [False, True])
+def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage):
+    """Verify coupled heads, routed flow and source ownership across stress periods.
+
+    :param pinned_mf6: MODFLOW 6.6.2 executable.
+    :param tmp_path: Isolated model and result directories.
+    :param device: Warp execution backend.
+    :param storage: Enable transient stream channel storage.
+    :return: None.
+    """
+    import flopy
+    import warp as wp
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    if device.startswith('cuda') and not wp.is_cuda_available():
+        pytest.skip('Warp CUDA unavailable')
+    native = tmp_path / 'native'
+    sim = flopy.mf6.MFSimulation(sim_name='coupled', sim_ws=native, exe_name=str(pinned_mf6))
+    flopy.mf6.ModflowTdis(sim, time_units='seconds', nper=3, perioddata=[(1., 1, 1.), (2., 2, 1.), (1., 1, 1.)])
+    flopy.mf6.ModflowIms(sim, outer_dvclose=1.e-11, inner_dvclose=1.e-12,
+        rcloserecord=[1.e-11, 'STRICT'], outer_maximum=100, inner_maximum=100)
+    gwf = flopy.mf6.ModflowGwf(sim, modelname='aquifer', save_flows=True)
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=2, ncol=4, delr=100., delc=100., top=15., botm=0.)
+    flopy.mf6.ModflowGwfic(gwf, strt=10.)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=0.6)
+    flopy.mf6.ModflowGwfsto(gwf, iconvert=0, ss=0.0001, steady_state={0: True}, transient={1: True})
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=[((0, 0, 0), 9.), ((0, 1, 3), 12.)])
+    flopy.mf6.ModflowGwfwel(gwf, stress_period_data=[((0, 0, 1), -0.12)])
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, 1, 2), 10., 0.1)])
+    cells = [(0, 0, 1), (0, 1, 1), (0, 1, 1), (0, 1, 2)]
+    data = [(i, cell, 100., 2., 0.001, 10.2 - 0.1 * i, 0.5, 0.002, 0.03,
+             ncon, fraction, 0)
+            for i, (cell, ncon, fraction) in enumerate(zip(cells, [2, 2, 2, 2], [1., 0.3, 0.7, 1.], strict=True))]
+    flopy.mf6.ModflowGwfsfr(gwf, pname='stream', nreaches=4, packagedata=data,
+        storage=storage or None,
+        connectiondata=[(0, -1, -2), (1, 0, -3), (2, 0, -3), (3, 1, 2)],
+        perioddata={0: [(0, 'INFLOW', 1.5), (2, 'RAINFALL', 0.0005)], 2: [(0, 'INFLOW', 0.8)]},
+        maximum_depth_change=1.e-10, maximum_iterations=200,
+        stage_filerecord='sfr.stg', budget_filerecord='sfr.cbc', save_flows=True)
+    flopy.mf6.ModflowGwfoc(gwf, head_filerecord='aquifer.hds', budget_filerecord='aquifer.cbc',
+                          saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')])
+    sim.write_simulation(silent=True)
+    success, stdout = sim.run_simulation(silent=True, report=True)
+    assert success, '\n'.join(stdout)
+
+    output = tmp_path / 'darcywarp'
+    report = run_mf6_model(native, output, device=device, verbose=False)
+    heads = flopy.utils.HeadFile(output / 'darcywarp.hds', precision='double').get_alldata()
+    np.testing.assert_allclose(heads, gwf.output.head().get_alldata(), atol=1.e-6, rtol=0.)
+    stages = flopy.utils.HeadFile(native / 'sfr.stg', text='STAGE', precision='double').get_alldata()
+    budgets = flopy.utils.CellBudgetFile(native / 'sfr.cbc', precision='double')
+    for step, stage, exchange, outlet, channel_storage in zip(report['steps'], stages, budgets.get_data(text='GWF'),
+            budgets.get_data(text='EXT-OUTFLOW'), budgets.get_data(text='STORAGE'), strict=True):
+        result = step['sfr_reaches']['stream']
+        np.testing.assert_allclose(result['stage'], stage.ravel(), atol=1.e-7, rtol=0.)
+        np.testing.assert_allclose(result['exchange'], exchange['q'], atol=1.e-7, rtol=0.)
+        np.testing.assert_allclose(result['outlet'], -outlet['q'], atol=1.e-7, rtol=0.)
+        np.testing.assert_allclose(result['storage_volume'], channel_storage['VOLUME'], atol=2.e-5, rtol=0.)
+        lateral = np.array([0., 0., 0.1, 0.])
+        predicted = (np.asarray(result['upstream']) + lateral + result['exchange']
+                     + np.asarray(result['storage']) + result['kinematic_residual'])
+        np.testing.assert_allclose(result['outflow'], predicted, atol=1.e-10, rtol=0.)
+        assert abs(step['sfr']['net'] + np.sum(result['exchange'])) < 1.e-12
+
+
 def test_warp_kinematic_and_sfr2_primitives(request):
     wp = pytest.importorskip("warp")
     from DARCY_WARP_PACKAGE.physics import sfr_kernels
