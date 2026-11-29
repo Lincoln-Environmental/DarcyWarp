@@ -4,6 +4,29 @@
 from numbers import Integral
 
 
+class GroundwaterConvergenceError(RuntimeError):
+    """A head-only groundwater solve failed physical acceptance."""
+
+
+def accepted_head_result(*, head, info, return_info):
+    """Return diagnostics or require an accepted head-only solution.
+
+    :param head: Candidate groundwater head field.
+    :param info: Solver diagnostics carrying the physical convergence status.
+    :param return_info: Return the candidate together with diagnostics.
+    :return: Heads and diagnostics, or a physically accepted head field.
+    :raises GroundwaterConvergenceError: If a head-only candidate was rejected.
+    """
+    if return_info:
+        return head, info
+    if not info['converged']:
+        raise GroundwaterConvergenceError(
+            f"Groundwater solve failed: {info.get('stop_reason', 'physical acceptance failed')}. "
+            "Use return_info=True to inspect the rejected candidate."
+        )
+    return head
+
+
 def verification_due(*, mode, interval, step):
     """Select whether this physical timestep requires independent verification.
 

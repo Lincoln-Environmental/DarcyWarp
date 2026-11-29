@@ -226,6 +226,47 @@ def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned
             assert step['evt']['outflow'] == pytest.approx(rates, abs=1e-6)
 
 
+@pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry'])
+def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, invalid):
+    """Use native-format records to detect drifting datum and invalid calculated heads.
+
+    :param tmp_path: Isolated output directory.
+    :param invalid: Missing record or invalid calculated value to inject.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.mf6_import import _write_heads
+    from working_tests.benchmark_sfr import compare_heads, comparison_gates
+
+    native = tmp_path / 'native.hds'
+    actual = tmp_path / 'computed.hds'
+    shape = (1, 1, 3)
+    reference = np.array([[[10., 11., -1.e30]]])
+    for path in (native, actual):
+        with path.open('wb') as output:
+            for index in (1, 2):
+                if path == actual and index == 2 and invalid == 'missing':
+                    break
+                heads = reference.copy()
+                if path == actual:
+                    heads[0, 0, :2] += 0.1 if index == 1 else 1.1
+                    if invalid == 'nan':
+                        heads[0, 0, 0] = np.nan
+                    if invalid == 'dry':
+                        heads[0, 0, 0] = -1.e30
+                _write_heads(stream=output, head=heads, active=np.ones(shape, dtype=bool),
+                             kstp=index, kper=1, pertim=float(index), totim=float(index))
+    head = compare_heads(calculated=actual, reference=native, floating_datum=True)
+    gate = comparison_gates(run=dict(head=head, sfr={}, accepted_steps=2, failure=None),
+        expected_steps=2, length_units='meters', head_atol=1.e-6, stream_atol=1.e-6, stream_rtol=1.e-6)
+    assert not gate['head']['passed']
+    if invalid is None:
+        assert head['maximum'] == pytest.approx(1.1)
+        assert head['datum_adjusted_maximum'] == pytest.approx(1.)
+        assert head['datum_drift_maximum'] == pytest.approx(1.)
+    elif invalid != 'missing':
+        assert head['invalid_calculated_cells'] == 2
+
+
 def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):
     """FloPy can load a native-valid trailing MXITER without editing input."""
     workspace = tmp_path / "archive"

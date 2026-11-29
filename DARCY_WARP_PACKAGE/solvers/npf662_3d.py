@@ -145,8 +145,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param unsupported: Extra arguments, which are rejected.
     :return: Owned head field or the head and solve diagnostics.
     :raises ValueError: If the physical inputs or solve controls are invalid.
+    :raises GroundwaterConvergenceError: If a head-only solve fails acceptance.
     """
-    from .acceptance import verification_due
+    from .acceptance import accepted_head_result, verification_due
 
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
     started = perf_counter()
@@ -317,7 +318,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         info['source_budgets'] = model.physical_source_budgets()
         info['physical_acceptance'].setdefault('final_acceptance_thresholds', thresholds)
         accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
-        return (head,info) if return_info else head
+        return accepted_head_result(head=head, info=info, return_info=return_info)
     if iteration_overrides:
         raise ValueError('max_outer/krylov_restart require npf_krylov_method=gmres or fgmres; uniform confined default uses the historical direct K-cycle backend')
     head,info=model._session.solve(solver=model.solver,device=model.device,implementation=model.implementation,
@@ -344,4 +345,4 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     info.update(reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                 public_total_seconds=perf_counter()-started)
     info['source_budgets'] = model.physical_source_budgets()
-    return (head,info) if return_info else head
+    return accepted_head_result(head=head, info=info, return_info=return_info)

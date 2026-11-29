@@ -1261,7 +1261,8 @@ def combine_physical_metrics(partials:wp.array2d(dtype=wp.float64),
 @wp.kernel(enable_backward=False)
 def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dtype=wp.int32),
     fixed: wp.array(dtype=wp.int32), storage: wp.array(dtype=wp.float64),
-    boundary: wp.array(dtype=wp.float64), has_boundary: bool, grounded: wp.array(dtype=wp.float64)):
+    boundary: wp.array(dtype=wp.float64), has_boundary: bool, sfr: wp.array(dtype=wp.vec4d),
+    has_sfr: bool, grounded: wp.array(dtype=wp.float64)):
     """Mark wet components with a prescribed head or positive physical tangent.
 
     :param labels: Current hydraulic component indices by cell.
@@ -1270,15 +1271,23 @@ def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dt
     :param storage: Accepted storage tangent.
     :param boundary: Current boundary tangent when present.
     :param has_boundary: Whether the boundary array covers the active grid.
-    :param grounded: Per-component grounding flags.
+    :param sfr: Per-cell SFR rate, tangent and gross exchange.
+    :param has_sfr: Whether the SFR array covers the active grid.
+    :param grounded: Per-component flag, with 1 for SFR alone and 2 for other restraint.
     :return: None.
     """
     i = wp.tid()
-    restrained = fixed[i] != 0 or storage[i] > wp.float64(0.0)
+    local_boundary = wp.float64(0.0)
     if has_boundary:
-        restrained = restrained or boundary[i] > wp.float64(0.0)
-    if (free[i] != 0 or fixed[i] != 0) and restrained:
-        wp.atomic_max(grounded, labels[i], wp.float64(1.0))
+        local_boundary = boundary[i]
+    sfr_tangent = wp.float64(0.0)
+    if has_sfr:
+        sfr_tangent = sfr[i][1]
+    if free[i] != 0 or fixed[i] != 0:
+        if fixed[i] != 0 or storage[i] > wp.float64(0.0) or local_boundary - sfr_tangent > wp.float64(0.0):
+            wp.atomic_max(grounded, labels[i], wp.float64(2.0))
+        elif sfr_tangent > wp.float64(0.0):
+            wp.atomic_max(grounded, labels[i], wp.float64(1.0))
 
 
 @wp.kernel(enable_backward=False)
@@ -1308,8 +1317,12 @@ def final_storage_certificate(head:wp.array(dtype=wp.float64),prescribed:wp.arra
     if free[i]!=0 and storage_tangent[i]<=wp.float64(0.):
         wp.atomic_add(out,1,wp.float64(1.))
     invalid=not wp.isfinite(storage_tangent[i]) or storage_tangent[i]<wp.float64(0.)
-    if free[i] != 0 and grounded[labels[i]] == wp.float64(0.):
-        wp.atomic_add(out,3,wp.float64(1.0))
+    if free[i] != 0:
+        flag = grounded[labels[i]]
+        if flag == wp.float64(0.):
+            wp.atomic_add(out,3,wp.float64(1.0))
+        elif flag == wp.float64(1.):
+            wp.atomic_add(out,5,wp.float64(1.0))
     if (free[i] != 0 or fixed[i] != 0) and (not wp.isfinite(head[i]) or wp.abs(head[i]) >= wp.float64(1.0e20)):
         wp.atomic_add(out,4,wp.float64(1.0))
     for axis in range(3):

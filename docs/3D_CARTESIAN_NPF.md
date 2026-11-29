@@ -146,6 +146,10 @@ appropriate one-based `acceptance_step` to maintain the schedule.
 On failure the history reports `accepted_steps` and `accepted_head`.
 It retains the rejected trial as a diagnostic without advancing the
 accepted resident groundwater or stream checkpoint.
+Single-step `solve(return_info=False)` calls raise
+`GroundwaterConvergenceError` on rejection. Use `return_info=True` to
+inspect the rejected candidate and its stop reason. Retry from the
+preceding accepted heads and channel checkpoint.
 
 The uniform confined direct K-cycle path retains its independent endpoint
 safeguard. Newton also uses the reference for ungrounded or dry components

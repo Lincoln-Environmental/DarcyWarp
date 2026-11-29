@@ -33,12 +33,14 @@ def build_history_model(*, solver_device, package, initial):
 
 @pytest.mark.parametrize('transient', [False, True])
 @pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
-def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mode):
+@pytest.mark.parametrize('initial_head', [10.5, 8.0])
+def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mode, initial_head):
     """Balance a groundwater source through the only physical outlet, an SFR reach.
 
     :param solver_device: Warp backend identifier.
     :param transient: Include a zero-storage STO step in the solution.
     :param acceptance_mode: Production-only or additional independent verification.
+    :param initial_head: Start above the stream or below its bed base.
     :return: None.
     """
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -49,7 +51,7 @@ def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mo
     inflow = 1.
     package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]),
                          inflow=[inflow], lateral=[0.], depth_tolerance=1.e-11)
-    initial = np.full((1, 1, 1), 10.5)
+    initial = np.full((1, 1, 1), initial_head)
     conductivity = np.ones_like(initial)
     with WarpDarcySolver3D(nx=1, ny=1, nz=1, dx=10., dy=10., device=solver_device,
                            formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
@@ -68,6 +70,42 @@ def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mo
     assert head.item() == pytest.approx(expected_head, abs=1.e-7)
     assert solved.exchange[0] == pytest.approx(source, abs=1.e-9)
     assert solved.outflow[0] == pytest.approx(inflow + source, abs=1.e-9)
+
+
+@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
+@pytest.mark.parametrize('guess', [8.01, 8.03, 8.05])
+def test_internal_stream_recirculation_does_not_ground_cell(*, solver_device, acceptance_mode, guess):
+    """Preserve the groundwater datum when all stream discharge returns to its source cell.
+
+    :param solver_device: Warp execution backend.
+    :param acceptance_mode: Production-only or independent verification.
+    :param guess: Numerical starting head, distinct from the physical previous head.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    gaining = Reach(length=10., width=3., bed_top=8., bed_thickness=.5, bed_k=.01,
+                    slope=.001, manning_n=.03, cell=(0, 0, 0))
+    losing = replace(gaining, bed_top=9., bed_k=.1)
+    package = SFRPackage(network=SFRNetwork(reaches=[gaining, losing], connections=[(0, 1, 1.)]),
+                         inflow=[0., 0.], lateral=[0., 0.], depth_tolerance=1.e-10)
+    previous = np.full((1, 1, 1), 8.03)
+    initial = np.full_like(previous, guess)
+    with WarpDarcySolver3D(nx=1, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                           formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
+        model.build_from_layers(z_interfaces=np.array([[[15.]], [[0.]]]),
+            kx_field=np.ones_like(initial), ky_field=np.ones_like(initial), kz_field=np.ones_like(initial),
+            active=np.ones_like(initial, dtype=bool), bc_mask=np.zeros_like(initial, dtype=bool),
+            bc_values=initial, initial_head=initial, sfr_packages=[package])
+        heads, info = model.solve(transient=True, head_prev=previous, dt=1., ss=0., sy=0.,
+                                  acceptance_mode=acceptance_mode)
+    assert info['converged']
+    assert info['physical_acceptance']['sfr_floating_components'] == 1
+    assert float(heads.item()) == pytest.approx(previous.item(), abs=1.e-12)
+    stream = info['sfr_results'][0]
+    assert stream.exchange[0] > 0.
+    assert stream.exchange[1] == -stream.exchange[0]
+    np.testing.assert_array_equal(stream.outlet, [0., 0.])
 
 
 @pytest.mark.parametrize('use_graph', [True, False])
@@ -213,6 +251,13 @@ def test_sfr_restart_and_rejected_timestep(*, solver_device):
             active=np.ones(shape, dtype=bool), bc_mask=np.array([[[True, False]]]),
             bc_values=initial, initial_head=initial, sfr_packages=[first])
         controls = dict(transient=True, dt=20., ss=.0001, sy=0.)
+        initial_stream = model.sfr_state()
+        with pytest.raises(RuntimeError, match='Groundwater solve failed'):
+            model.solve(head_prev=initial, max_outer=0, return_info=False, **controls)
+        state_after_first_failure = model.sfr_state()[0]
+        assert state_after_first_failure.network_id == initial_stream[0].network_id
+        np.testing.assert_array_equal(state_after_first_failure.upstream, initial_stream[0].upstream)
+        np.testing.assert_array_equal(state_after_first_failure.downstream, initial_stream[0].downstream)
         head, info = model.solve(head_prev=initial, **controls)
         assert info['converged']
         checkpoint = model.sfr_state()
@@ -220,6 +265,11 @@ def test_sfr_restart_and_rejected_timestep(*, solver_device):
         model.update_initial_head(initial_head=head)
         _, rejected = model.solve(head_prev=head, max_outer=0, **controls)
         assert not rejected['converged']
+        assert 'sfr_budget' not in rejected and 'sfr_results' not in rejected
+        with pytest.raises(RuntimeError, match='Groundwater solve failed'):
+            model.solve(head_prev=head, max_outer=0, return_info=False, **controls)
+        workspace = model._session._npf662_workspace_holder['workspace']
+        np.testing.assert_array_equal(workspace.head.numpy(), head.ravel())
         assert model.sfr_state() == checkpoint
         expected, accepted = model.solve(head_prev=head, **controls)
         assert accepted['converged']
@@ -230,6 +280,25 @@ def test_sfr_restart_and_rejected_timestep(*, solver_device):
         np.testing.assert_allclose(actual, expected, atol=1.e-12, rtol=0.)
         np.testing.assert_allclose(repeated['sfr_results'][0].outflow,
                                    accepted['sfr_results'][0].outflow, atol=1.e-12, rtol=0.)
+
+
+@pytest.mark.parametrize('mode', ['device', 'independent', 'periodic'])
+def test_exact_dry_stream_accepts_zero_absolute_tolerance(*, solver_device, mode):
+    """Accept exactly balanced zero-flow stream and groundwater equations.
+
+    :param solver_device: Warp execution backend.
+    :param mode: Public endpoint verification mode.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]), inflow=[0.], lateral=[0.])
+    head = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device=solver_device, package=package, initial=head) as model:
+        _, info = model.solve(abs_tol_min=0., acceptance_mode=mode,
+                              acceptance_interval=1 if mode == 'periodic' else None)
+    assert info['converged']
+    assert info['physical_acceptance']['sfr_physical_acceptance'][0]['continuity_scaled_rms'] == 0.
 
 
 def test_sfr_failed_resident_step_retains_previous_network_state(*, solver_device):
@@ -292,6 +361,30 @@ def test_sfr_acceptance_modes(*, solver_device):
                     assert all(row['sfr_routing_transfers']['sparse_device_to_host'] > 0 for row in info['periods'])
             else:
                 np.testing.assert_array_equal(heads, expected)
+
+
+def test_confined_storage_skips_setup_physical_reference(*, monkeypatch):
+    """Avoid a duplicate complete CPU residual on a storage-grounded timestep.
+
+    :param monkeypatch: Patches the independent evaluator to detect attempted calls.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
+
+    def unexpected_evaluation(*args, **kwargs):
+        """Fail if production constructs the complete physical oracle during the solve."""
+        pytest.fail('Device mode evaluated the complete independent groundwater equations')
+
+    monkeypatch.setattr(NPF662TransientReference, 'evaluate', unexpected_evaluation)
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]), inflow=[1.],
+                         lateral=[0.], storage_weight=1., initial_stage=[10.])
+    initial = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device='cpu', package=package, initial=initial) as model:
+        _, info = model.solve(transient=True, head_prev=initial, dt=30., ss=.001, sy=0.,
+                              npf_device_native=False, acceptance_mode='device')
+    assert info['converged'] and not info['independent_audit_performed']
 
 
 def test_periodic_sfr_verification_failure_rolls_back(*, solver_device, monkeypatch):

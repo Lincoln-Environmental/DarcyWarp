@@ -33,42 +33,78 @@ def errors(*, actual, reference):
                 reference_peak=float(np.max(np.abs(reference))))
 
 
-def compare_heads(*, calculated, reference, floating_datum=False):
+def compare_heads(*, calculated, reference, floating_datum=False, floating_components=None):
     """Compare saved, common accepted head records with no full-history allocation.
 
     :param calculated: DarcyWarp accepted or partial HEAD file.
     :param reference: Native HEAD file.
-    :param floating_datum: Also compare changes relative to a spatially uniform datum.
-    :return: Count, max and RMS difference, with the number of common timesteps.
+    :param floating_datum: The entire valid model has one proven floating component.
+    :param floating_components: Integer grid of proven floating labels, with -1 for grounded cells.
+    :return: Raw and adjusted errors, datum drift, and matching-record validity.
+    :raises ValueError: If the datum selection is ambiguous or the component grid is invalid.
     """
     from flopy.utils import HeadFile
 
+    if floating_datum and floating_components is not None:
+        raise ValueError('Specify a whole-model floating datum or component labels')
+    adjust = floating_datum or floating_components is not None
+    component_field = None if floating_components is None else np.asarray(floating_components)
+    if component_field is not None and (component_field.dtype.kind not in 'iu' or np.any(component_field < -1)):
+        raise ValueError('Floating component labels must be integers greater than or equal to -1')
     with HeadFile(calculated, precision='double') as actual, HeadFile(reference, precision='double') as native:
-        common = set(actual.get_kstpkper()) & set(native.get_kstpkper())
+        actual_keys = set(actual.get_kstpkper())
+        native_keys = native.get_kstpkper()
+        common = [key for key in native_keys if key in actual_keys]
         count = 0
+        invalid_calculated = 0
+        invalid_native = 0
+        mismatched_shapes = 0
         squared = 0.0
         maximum = 0.0
         gauge_squared = 0.0
         gauge_maximum = 0.0
+        offsets = {}
+        datum_drift = 0.
         for key in common:
             observed = native.get_data(kstpkper=key)
             groundwater = actual.get_data(kstpkper=key)
-            valid = np.isfinite(observed) & (np.abs(observed) < 1.e20)
+            if groundwater.shape != observed.shape:
+                mismatched_shapes += 1
+                continue
+            if component_field is not None and component_field.shape != observed.shape:
+                raise ValueError('Floating component labels must match the native grid')
+            native_finite = np.isfinite(observed)
+            invalid_native += int(np.count_nonzero(~native_finite))
+            # Native inactive and dry sentinels have magnitudes above the
+            # physical head range. Calculated sentinels cannot match a wet cell.
+            present = native_finite & (np.abs(observed) < 1.e20)
+            valid = present & np.isfinite(groundwater) & (np.abs(groundwater) < 1.e20)
+            invalid_calculated += int(np.count_nonzero(present & ~valid))
             if np.any(valid):
                 delta = groundwater[valid] - observed[valid]
                 maximum = max(maximum, float(np.max(np.abs(delta))))
                 squared += float(np.sum(delta ** 2))
                 count += delta.size
-                if floating_datum:
-                    centred = delta - np.mean(delta)
+                if adjust:
+                    labels = np.zeros(delta.size, dtype=int) if component_field is None else component_field[valid]
+                    centred = delta.copy()
+                    for label in np.unique(labels[labels >= 0]):
+                        selected = labels == label
+                        mean = float(np.mean(delta[selected]))
+                        datum = offsets.setdefault(int(label), mean)
+                        datum_drift = max(datum_drift, abs(mean - datum))
+                        centred[selected] -= datum
                     gauge_maximum = max(gauge_maximum, float(np.max(np.abs(centred))))
                     gauge_squared += float(np.sum(centred ** 2))
-        comparison = dict(steps=len(common), reference_steps=len(native.get_kstpkper()), count=count,
+        comparison = dict(steps=len(common), reference_steps=len(native_keys), count=count,
+                          invalid_calculated_cells=invalid_calculated, invalid_native_cells=invalid_native,
+                          mismatched_shapes=mismatched_shapes,
                           maximum=maximum if count else None,
                           rms=float(np.sqrt(squared / count)) if count else None)
-        if floating_datum and count:
+        if adjust and count:
             comparison.update(datum_adjusted_maximum=gauge_maximum,
-                              datum_adjusted_rms=float(np.sqrt(gauge_squared / count)))
+                              datum_adjusted_rms=float(np.sqrt(gauge_squared / count)),
+                              datum_drift_maximum=datum_drift, initial_datum_offsets=offsets)
         return comparison
 
 
@@ -217,17 +253,23 @@ def comparison_gates(*, run, expected_steps, length_units, head_atol, stream_ato
     head_limit = head_atol / scale if scale is not None else head_atol
     head = run['head']
     head_gate = None
-    if head is not None and head['count']:
+    if head is not None:
         head_error = head.get('datum_adjusted_maximum', head['maximum'])
-        head_gate = dict(passed=head_error <= head_limit and head['steps'] == head['reference_steps'],
+        metrics = (head['maximum'], head['rms'], head_error, head.get('datum_adjusted_rms', head['rms']),
+                   head.get('datum_drift_maximum', 0.))
+        valid = bool(head['count'] and not any(head.get(key, 0) for key in
+            ('invalid_calculated_cells', 'invalid_native_cells', 'mismatched_shapes'))
+            and all(value is not None and np.isfinite(value) for value in metrics))
+        head_gate = dict(passed=valid and head_error <= head_limit and head['steps'] == head['reference_steps'],
                          limit=head_limit, error=head_error, units=str(length_units or 'model units'),
-                         datum_adjusted='datum_adjusted_maximum' in head)
+                         datum_adjusted='datum_adjusted_maximum' in head, valid=valid)
     stream_gates = {}
     for package, outputs in run['sfr'].items():
         for label, data in outputs.items():
             limit = (head_limit if data['quantity'] in ('stage', 'depth') else
                      stream_atol + stream_rtol * data['reference_peak'])
-            stream_gates[f'{package}/{label}'] = dict(passed=data['maximum'] <= limit,
+            valid = np.isfinite([data['maximum'], data['rms'], data['reference_peak'], limit]).all()
+            stream_gates[f'{package}/{label}'] = dict(passed=bool(valid and data['maximum'] <= limit),
                                                        limit=limit, error=data['maximum'])
     complete = run['accepted_steps'] == expected_steps and run['failure'] is None
     stream_passed = bool(stream_gates) and all(gate['passed'] for gate in stream_gates.values())

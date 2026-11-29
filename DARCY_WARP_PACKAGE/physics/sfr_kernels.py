@@ -907,7 +907,11 @@ def _audit_reaches(geometry: wp.array2d(dtype=wp.float64), links: ReachConnectio
     wp.atomic_max(audit.metrics, 6, storage_error)
     wp.atomic_max(audit.metrics, 7, surface_error)
     wp.atomic_max(audit.metrics, 8, depth_error)
-    scale = magnitude / tolerance
+    scale = zero
+    if tolerance > zero:
+        scale = magnitude / tolerance
+    elif magnitude != zero:
+        scale = wp.float64(wp.inf)
     wp.atomic_add(audit.metrics, 9, scale * scale)
 
 

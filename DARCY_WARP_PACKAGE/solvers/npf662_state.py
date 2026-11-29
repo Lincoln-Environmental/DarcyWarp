@@ -209,6 +209,8 @@ class NPF662TransientState:
         case = self.case
         drn_list, riv_list = self._boundary_entry_lists()
         convertible_storage = (np.asarray(case.cell_types) != 0) & ((self.ss > 0.) | (self.sy > 0.))
+        if case.sfr_packages and self.activation_watch_needed():
+            return self.independent().seed_unanchored_boundary_components(head=candidate)
         if drn_list is None and riv_list is None and not np.any(convertible_storage):
             return candidate, []
         dry_convertible = ((np.asarray(case.cell_types) != 0)
@@ -338,11 +340,20 @@ class NPF662TransientState:
         ghb = (np.zeros(self.shape) if case.ghb_conductance is None
                else np.broadcast_to(case.ghb_conductance, self.shape))
         drn_list, riv_list = self._boundary_entry_lists()
-        if drn_list is None and riv_list is None:
+        if drn_list is None and riv_list is None and not case.sfr_packages:
+            return False
+        if np.all(self.ss[self.free] > 0.) and not np.any(case.cell_types[self.free]):
             return False
         labels = self._activation_component_labels().reshape(self.shape)
         free = self.free.reshape(self.shape)
         fixed = np.asarray(case.fixed) != 0
+        occupied = np.zeros(self.case.active.size, dtype=bool)
+        for entries in (drn_list, riv_list):
+            if entries is not None:
+                occupied[entries.flat_cells[entries.conductance > 0.]] = True
+        for package in case.sfr_packages:
+            cells = package.network.groundwater_mapping(active=case.active, fixed=case.fixed)
+            occupied[cells[cells >= 0]] = True
         for label in np.unique(labels[np.asarray(case.active) != 0]):
             component = labels == label
             if np.any(fixed[component]) or np.any(ghb[component] > 0.):
@@ -353,10 +364,6 @@ class NPF662TransientState:
             if np.any(storage_restraint[component]) and not np.any(
                     (np.asarray(case.cell_types)[component] != 0)):
                 continue
-            occupied = np.zeros(self.case.active.size, dtype=bool)
-            for entries in (drn_list, riv_list):
-                if entries is not None:
-                    occupied[entries.flat_cells[entries.conductance > 0.]] = True
             if np.any(occupied.reshape(self.shape) & free & component):
                 return True
         return False

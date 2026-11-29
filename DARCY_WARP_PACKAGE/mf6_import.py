@@ -904,6 +904,39 @@ def _entry_multiplier(*, record, name, series_values):
                                            series_values=series_values)
 
 
+def _evt_segment_fractions(*, record, segments, series_values):
+    """Read corresponding EVT interior knots from supported FloPy record layouts.
+
+    :param record: Structured FloPy EVT period record.
+    :param segments: Number of segments from the EVT dimensions block.
+    :param series_values: Current package-scoped TS6 values.
+    :return: Ordered interior extinction-depth and rate fractions.
+    :raises UnsupportedMF6Model: If fields are missing, unmatched or invalid.
+    """
+    if segments < 1:
+        raise UnsupportedMF6Model('EVT: NSEG must be positive')
+    count = segments - 1
+    if count == 0:
+        return (), ()
+    names = set(record.dtype.names)
+    indexed = {name for name in names if any(
+        name.startswith(prefix) and name[len(prefix):].removeprefix('_').isdecimal()
+        for prefix in ('pxdp', 'petm'))}
+    indexed.discard('petm0')  # Optional PETM at the land surface is a separate parameter.
+    for separator, first in (('_', 0), ('', 1)):
+        depth_names = tuple(f'pxdp{separator}{index}' for index in range(first, first + count))
+        rate_names = tuple(f'petm{separator}{index}' for index in range(first, first + count))
+        if indexed != set(depth_names + rate_names):
+            continue
+        depths = tuple(_number(record[name], 'EVT PXDP', series_values=series_values) for name in depth_names)
+        rates = tuple(_number(record[name], 'EVT PETM', series_values=series_values) for name in rate_names)
+        if not all(0. < value < 1. for value in depths) or np.any(np.diff(depths) <= 0.):
+            raise UnsupportedMF6Model('EVT: interior PXDP fractions must increase strictly between zero and one')
+        return depths, rates
+    raise UnsupportedMF6Model(
+        f'EVT: NSEG={segments} requires {count} paired PXDP and PETM fields, found {sorted(indexed)}')
+
+
 def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                    diagnostics=None, time_window=None):
     """Translate all packages for one stress period.
@@ -998,10 +1031,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 continue
             if kind == 'evt':
                 rate = _number(record['rate'], 'EVT rate', series_values=series_values) * model.dx * model.dy * multiplier
-                pxdp = tuple(_number(record[f'pxdp_{index}'], 'EVT PXDP', series_values=series_values)
-                             for index in range(segments - 1))
-                petm = tuple(_number(record[f'petm_{index}'], 'EVT PETM', series_values=series_values)
-                             for index in range(segments - 1))
+                pxdp, petm = _evt_segment_fractions(record=record, segments=segments, series_values=series_values)
                 surface_fraction = (_number(record['petm0'], 'EVT PETM0', series_values=series_values)
                                     if surface_rate else 1.)
                 surface = _number(record['surface'], 'EVT surface', series_values=series_values)
@@ -1528,6 +1558,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     recovery = {name: info[name] for name in (
                         "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
                         "sparse_recovery_solves", "sparse_recovery_backends", "sparse_recovery_seconds",
+                        "routed_sfr_recovery",
                         "local_regularised_updates",
                         "corrected_recovery_updates", "restored_recovery_checkpoint",
                         "physical_krylov_retry", "ptc_recovery_attempts", "ptc_recovery_updates",

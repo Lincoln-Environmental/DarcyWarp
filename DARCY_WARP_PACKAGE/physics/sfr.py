@@ -1108,6 +1108,56 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
     return outflow, slope, gross, np.concatenate(reach_rates)
 
 
+def sfr_routed_restraint(*, packages, head, active, fixed, labels, candidate_labels, exchange, gross):
+    """Test a constant-head perturbation against the fully routed groundwater fluxes.
+
+    :param packages: Current SFR settings and accepted channel history.
+    :param head: Candidate groundwater head field.
+    :param active: Active groundwater cells.
+    :param fixed: Prescribed-head groundwater cells.
+    :param labels: Current hydraulic component labels in cell order.
+    :param candidate_labels: Components without independent hydraulic restraint.
+    :param exchange: Baseline cell-aggregated outward groundwater exchange.
+    :param gross: Baseline absolute reach exchange accumulated by cell.
+    :return: Restrained and floating component labels tested by the SFR routes.
+    :raises SFRConvergenceError: If a perturbed reach does not converge.
+    """
+    candidates = set(candidate_labels)
+    restrained, floating = set(), set()
+    if not candidates:
+        return restrained, floating
+    label_field = np.asarray(labels).reshape(head.shape)
+    exchange = np.asarray(exchange).reshape(head.shape)
+    gross = np.asarray(gross).reshape(head.shape)
+    occupied = set()
+    for package in packages:
+        cells = package.network.groundwater_mapping(active=active, fixed=fixed)
+        conductivity = package.hydraulic_geometry()[:, 4]
+        eligible = (cells >= 0) & (package.reach_status != 0) & (conductivity > 0.)
+        occupied.update(label_field.ravel()[cells[eligible]])
+    for label in sorted(candidates & occupied):
+        component = (label_field == label) & np.asarray(active, dtype=bool)
+        step = max(1.e-4, 32. * np.finfo(float).eps * np.max(np.abs(head[component])))
+        for direction in (1., -1.):
+            trial = np.array(head, copy=True)
+            trial[component] += direction * step
+            result = np.zeros_like(trial)
+            trial_gross = np.zeros(trial.size)
+            for package in packages:
+                routed = package.evaluate(head=trial, active=active, fixed=fixed, device='cpu')
+                result -= routed.groundwater_rhs
+                cells = package.network.groundwater_mapping(active=active, fixed=fixed)
+                mapped = cells >= 0
+                np.add.at(trial_gross, cells[mapped], np.abs(routed.exchange[mapped]))
+            roundoff = 32. * np.finfo(float).eps * (gross + trial_gross.reshape(head.shape))
+            if np.any(np.abs(result - exchange) > roundoff):
+                restrained.add(label)
+                break
+        else:
+            floating.add(label)
+    return restrained, floating
+
+
 def _section_endpoint(*, flow, reach, unit_conversion):
     """Independently invert Manning flow and calculate endpoint depth and area.
 
@@ -1161,6 +1211,7 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     exchange = np.zeros(count)
     storage = np.zeros(count)
     branch_failures = 0
+    manning_bracket_failures = 0
     depth_error = np.zeros(count)
     volume_error = np.zeros(count)
     expected_edges = np.zeros_like(result.connection_flows)
@@ -1215,17 +1266,20 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
             continuity[index] = qd - qu - lat - gain
             if package.reach_status[index] < 0:
                 depth_error[index] = depth - (0. if fixed_stage_depleted else expected_depth)
-            elif gain > -available or available == 0. and gain > 0.:
+            elif not (available > 0. and gain <= -available):
                 # MF6 may accept a bracketed depth at a supply-limited endpoint.
                 target = qu + 0.5 * (lat + gain)
                 if not reach.cross_section and (not connected[index] or reach.bed_k == 0.):
                     expected_depth = _section_endpoint(flow=target, reach=reach, unit_conversion=package.unit_conversion)[0]
                     depth_error[index] = depth - expected_depth
-                elif target > 0.:
+                else:
+                    target = max(target, 0.)
                     increment = package.depth_tolerance
                     qmin = manning_flow(depth=max(depth - increment, 0.), reach=reach, unit_conversion=package.unit_conversion)
                     qmax = manning_flow(depth=depth + increment, reach=reach, unit_conversion=package.unit_conversion)
-                    if not qmin <= target <= qmax:
+                    roundoff = 8. * np.finfo(float).eps * target
+                    if not qmin - roundoff <= target <= qmax + roundoff:
+                        manning_bracket_failures += 1
                         depth_error[index] = depth - _section_endpoint(flow=target, reach=reach,
                                                                         unit_conversion=package.unit_conversion)[0]
         else:
@@ -1270,12 +1324,15 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     edge_tolerance = absolute + relative * np.maximum(np.abs(expected_edges), np.abs(result.connection_flows))
     diversion_tolerance = absolute + relative * np.maximum(np.abs(expected_diversions), np.abs(result.diversion))
     network_error = math.fsum(continuity) + math.fsum(incoming_error) - math.fsum(outgoing_error)
-    scaled_continuity = np.abs(continuity) / tolerance
+    magnitude = np.abs(continuity)
+    scaled_continuity = np.divide(magnitude, tolerance, out=np.where(magnitude == 0., 0., np.inf),
+                                 where=tolerance > 0.)
     continuity_rms = float(np.sqrt(np.mean(continuity ** 2)))
     scaled_rms = float(np.sqrt(np.mean(scaled_continuity ** 2)))
     volume_tolerance = absolute + relative * np.abs(result.storage_volume)
     check = (np.all(np.isfinite(result.depth) & (result.depth >= 0.) & (result.outflow >= 0.))
         and np.all(np.isfinite(result.courant) & (result.courant >= 0.)) and branch_failures == 0
+        and manning_bracket_failures == 0
         and np.all(scaled_continuity <= 1.) and scaled_rms <= 1.
         and np.all(np.abs(exchange) <= tolerance)
         and np.all(np.abs(storage) <= tolerance) and np.all(np.abs(depth_error) <= package.depth_tolerance)

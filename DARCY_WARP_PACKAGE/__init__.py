@@ -11,6 +11,7 @@ __version__ = "0.4.0"
 # such as warp or MODFLOW 6 to be installed until a solver is actually created.
 
 __all__ = [
+    "GroundwaterConvergenceError",
     "create_solver",
     "WarpDarcySolver",
     "WarpDarcySolver3D",
@@ -21,6 +22,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "GroundwaterConvergenceError":
+        from DARCY_WARP_PACKAGE.solvers.acceptance import GroundwaterConvergenceError
+
+        return GroundwaterConvergenceError
     if name == "create_solver":
         from DARCY_WARP_PACKAGE.factory import create_solver
 

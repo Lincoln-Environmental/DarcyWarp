@@ -615,9 +615,9 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         state.refresh(model=model, case=replace(step_case, source=sources.host_source(count-1), source_gross=sources.host_gross_source(index=count-1), initial=last_previous),
             previous=last_previous, dt=float(times[count-1]), ss=ss, sy=sy)
         state.preconditioner_storage_device = workspace.previous_storage_tangent
-        if workspace.predictor_checkpoint is not None:
+        if completed and workspace.predictor_checkpoint is not None:
             unused, last_dt, quadratic = workspace.predictor_checkpoint
-            workspace.predictor_checkpoint = (heads[-1].copy(), last_dt, quadratic)
+            workspace.predictor_checkpoint = (accepted_head.copy(), last_dt, quadratic)
     except Exception:
         workspace = model._session._npf662_workspace_holder.get('workspace')
         if workspace is not None:

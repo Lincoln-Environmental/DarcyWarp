@@ -107,7 +107,7 @@ class NPF662Workspace:
         self.metric_block_size=256
         self.metric_partials=wp.zeros(shape=((self.n+self.metric_block_size-1)//self.metric_block_size,kernels.PHYSICAL_METRIC_COUNT),
             dtype=wp.float64,device=self.device)
-        self.certificate=wp.zeros(shape=5,dtype=wp.float64,device=self.device)
+        self.certificate=wp.zeros(shape=6,dtype=wp.float64,device=self.device)
         self.maximum=wp.zeros(shape=1,dtype=wp.float64,device=self.device)
         self.transition_head = self.transition_original = self.transition_count = None
         self.mode=wp.ones(shape=1,dtype=wp.int32,device=self.device)
@@ -1091,7 +1091,8 @@ class NPF662Workspace:
         self.component_sums.zero_()
         wp.launch(kernel=kernels.mark_grounded_components, dim=self.n, device=self.device,
                   inputs=[self.component_labels, self.free, self.fixed, self.storage_tangent,
-                          self.zero if boundary is None else boundary, boundary is not None, self.component_sums])
+                          self.zero if boundary is None else boundary, boundary is not None,
+                          self.sfr_cells, self.has_sfr, self.component_sums])
         self.certificate.zero_()
         wp.launch(kernel=kernels.final_storage_certificate,dim=self.n,
             inputs=[self.head,self.prescribed,self.free,self.fixed,self.storage_tangent,self.dl,self.dr,
@@ -1100,7 +1101,30 @@ class NPF662Workspace:
         return dict(prescribed_head_error_max_m=float(values[0]),
             all_free_cells_storage_anchored=bool(values[1]==0),
             derivatives_and_storage_finite=bool(values[2]==0 and np.all(np.isfinite(values))),
-            ungrounded_free_rows=int(values[3]), invalid_active_heads=int(values[4]))
+            ungrounded_free_rows=int(values[3]), invalid_active_heads=int(values[4]), sfr_only_rows=int(values[5]))
+
+    def check_sfr_restraint(self, *, case, head, certificate):
+        """Check routed net exchange where SFR is the only apparent restraint.
+
+        :param case: Current physical groundwater and channel equations.
+        :param head: Candidate endpoint in structured-grid order.
+        :param certificate: Device grounding and head checks to update.
+        :return: None.
+        :raises SFRConvergenceError: If an exceptional component route fails.
+        """
+        if not certificate['sfr_only_rows']:
+            return
+        from DARCY_WARP_PACKAGE.physics.sfr import sfr_routed_restraint
+
+        labels = self.component_labels.numpy()
+        candidates = np.flatnonzero(self.component_sums.numpy() == 1.)
+        cells = self.sfr_cells.numpy()
+        restrained, floating = sfr_routed_restraint(packages=case.sfr_packages, head=head, active=case.active,
+            fixed=case.fixed, labels=labels, candidate_labels=candidates, exchange=cells[:, 0],
+            gross=cells[:, 2] + cells[:, 3])
+        certificate['sfr_routed_grounded_components'] = len(restrained)
+        certificate['sfr_floating_components'] = len(floating)
+        certificate['ungrounded_free_rows'] += int(np.count_nonzero(np.isin(labels[case.active.ravel() != 0], list(floating))))
 
     def close(self):
         """Break the bound-matvec/Krylov cycle and release owned device buffers."""
@@ -1377,6 +1401,7 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells, host=False):
     except (MatrixRankWarning, MemoryError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
         checks = dict(linear_accepted=False, stopping=f'{type(error).__name__}: {error}')
     checks['linear_backend'] = backend
+    checks['matrix_nonzeros'] = int(matrix.nnz)
     workspace.sparse_recovery_backends[backend] = workspace.sparse_recovery_backends.get(backend, 0) + 1
     if fallback_reason is not None:
         checks['linear_fallback_reason'] = fallback_reason
@@ -1387,11 +1412,12 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells, host=False):
     return checks
 
 
-def routed_sfr_jacobian(*, case, head):
+def routed_sfr_jacobian(*, case, head, metrics=None):
     """Differentiate solved stream exchange through upstream network dependencies.
 
     :param case: Groundwater grid and stream forcing at one physical timestep.
     :param head: Current groundwater heads, including the prescribed values.
+    :param metrics: Optional receiver for the number of attempted network routes.
     :return: Sparse groundwater-outward SFR derivative for a recovery correction.
     :raises SFRConvergenceError: If a perturbed stream network cannot be routed.
     """
@@ -1404,9 +1430,17 @@ def routed_sfr_jacobian(*, case, head):
         owner = package.network.groundwater_mapping(active=case.active, fixed=case.fixed)
         coupled = owner >= 0
         cells = owner[coupled]
+        geometry = package.hydraulic_geometry()
+        perturb_cells = np.unique(owner[coupled & (package.reach_status != 0) & (geometry[:, 4] > 0.)])
+        if not perturb_cells.size:
+            continue
+        if metrics is not None:
+            metrics['network_routing_evaluations'] += 1
         baseline = package.evaluate(head=head, active=case.active, fixed=case.fixed, device='cpu').exchange[coupled]
-        for column in np.unique(cells):
+        for column in perturb_cells:
             perturbed.ravel()[column] += step
+            if metrics is not None:
+                metrics['network_routing_evaluations'] += 1
             shifted = package.evaluate(head=perturbed, active=case.active, fixed=case.fixed, device='cpu')
             derivative = (shifted.exchange[coupled] - baseline) / step
             changed = derivative != 0.
@@ -1430,20 +1464,26 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     :param relative_tolerance: Relative flow tolerance.
     :return: Correction and checked production line-search diagnostics.
     """
+    started = perf_counter()
+    metrics = dict(network_routing_evaluations=0)
     if hasattr(reference, 'independent'):
         reference = reference.independent()
     head = workspace.head.numpy().reshape(workspace.shape)
     free = reference.free.ravel()
     cells = np.flatnonzero(free)
     try:
-        jacobian = reference.jacobian(head=head, include_sfr=False) + routed_sfr_jacobian(case=case, head=head)
+        jacobian = reference.jacobian(head=head, include_sfr=False) + routed_sfr_jacobian(
+            case=case, head=head, metrics=metrics)
     except SFRConvergenceError as error:
-        return dict(linear_accepted=False, stopping=str(error))
+        return dict(linear_accepted=False, stopping=str(error), **metrics,
+                    jacobian_seconds=perf_counter() - started, recovery_seconds=perf_counter() - started)
+    metrics['jacobian_seconds'] = perf_counter() - started
     residual = workspace.residual.numpy()[free]
     restricted = jacobian[free][:, free].tocsr()
     enabled = restricted.diagonal() > 0.
     if not np.any(enabled) or np.any(residual[~enabled] != 0.):
-        return dict(linear_accepted=False, stopping='zero_diagonal')
+        return dict(linear_accepted=False, stopping='zero_diagonal', **metrics,
+                    recovery_seconds=perf_counter() - started)
     record = assign_sparse_correction(workspace=workspace, matrix=restricted[enabled][:, enabled],
                                       residual=residual[enabled], cells=cells[enabled], host=True)
     if record['linear_accepted']:
@@ -1451,6 +1491,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
             physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
         search['accepted'] &= search['metrics']['physical_rms'] < current['physical_rms']
         record['search'] = search
+    record.update(metrics, recovery_seconds=perf_counter() - started)
     return record
 
 
@@ -1731,6 +1772,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     sparse_recovery_attempts = 0
     sparse_recovery_updates = 0
     sparse_recovery_seconds = 0.
+    stream_recovery_records = []
     local_regularised_updates = 0
     corrected_recovery_updates = 0
     ptc_enabled = (controls.ptc_recovery_fraction > 0. and initial_shift > 0. and method == 'fgmres'
@@ -2033,15 +2075,22 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if (workspace.has_sfr and mode == 1 and not polishing and not stream_recovery_tried
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_recovery_tried = True
+                sparse_recovery_attempts += 1
                 deferred_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
                 recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
                     current=current, controls=controls, physical_tolerance=physical_tolerance,
                     relative_tolerance=relative_tolerance)
                 attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
                 corrected = recovery.get('search')
+                stream_recovery_records.append(dict(
+                    accepted=bool(corrected and corrected['accepted']), **{
+                        key: recovery.get(key) for key in ('network_routing_evaluations', 'jacobian_seconds',
+                            'matrix_nonzeros', 'factorization_seconds', 'recovery_seconds', 'linear_backend')}))
+                sparse_recovery_seconds += recovery['recovery_seconds']
                 if corrected is not None:
                     backtracks += max(len(corrected['trials']) - 1, 0)
                 if corrected and corrected['accepted']:
+                    sparse_recovery_updates += 1
                     search.update(accepted=False, replaced_by_stream_recovery=True)
                     search = corrected
                 elif deferred_trial is not None:
@@ -2213,18 +2262,26 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     head=None if device_sequence else workspace.head.numpy().reshape(case.active.shape).copy()
     certificate_started = perf_counter()
     certificate = workspace.final_certificate()
-    certificate_seconds = perf_counter() - certificate_started
     nullspace_datum = []
-    if certificate['ungrounded_free_rows'] and hasattr(reference, 'apply_nullspace_datum'):
-        datum_input = (workspace.head.numpy().reshape(case.active.shape).copy()
-                       if head is None else head)
-        datum_head, nullspace_datum = reference.apply_nullspace_datum(head=datum_input)
-        if nullspace_datum:
-            workspace.head.assign(datum_head.ravel())
-            current = workspace.evaluate(trial=False, linearize=True)
-            sfr_endpoint_ready = True
-            head = workspace.head.numpy().reshape(case.active.shape).copy()
-            certificate = workspace.final_certificate()
+    sfr_restraint_verified = True
+    if (certificate['ungrounded_free_rows'] or certificate['sfr_only_rows']) and device_accepted(
+            metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance):
+        datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
+        try:
+            workspace.check_sfr_restraint(case=case, head=datum_input, certificate=certificate)
+            if certificate['ungrounded_free_rows'] and hasattr(reference, 'apply_nullspace_datum'):
+                datum_head, nullspace_datum = reference.apply_nullspace_datum(head=datum_input)
+                if nullspace_datum:
+                    workspace.head.assign(datum_head.ravel())
+                    current = workspace.evaluate(trial=False, linearize=True)
+                    sfr_endpoint_ready = True
+                    head = workspace.head.numpy().reshape(case.active.shape).copy()
+                    certificate = workspace.final_certificate()
+                    workspace.check_sfr_restraint(case=case, head=head, certificate=certificate)
+        except SFRConvergenceError:
+            sfr_restraint_verified = False
+            reason = 'sfr_grounding_check_failed'
+    certificate_seconds = perf_counter() - certificate_started
     datum_refined = False
     if (not workspace.transient and case.ghb_conductance is not None and not workspace.has_head_dependent_boundary
             and not np.any(case.cell_types) and np.any(workspace._static_component_weights > 0.)):
@@ -2263,7 +2320,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                        ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'] +
                        ghb_budget.get('reducing_wel_outflow', 0.) + ghb_budget.get('evt_outflow', 0.) +
                        ghb_budget.get('sfr_outflow', 0.))
-    production_accepted = bool(device_passed and certificate['derivatives_and_storage_finite']
+    production_accepted = bool(device_passed and sfr_restraint_verified and certificate['derivatives_and_storage_finite']
         and certificate['invalid_active_heads'] == 0 and certificate['prescribed_head_error_max_m'] <= 1e-10)
     streams = ()
     audits = ()
@@ -2312,7 +2369,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if roundoff_acceptance:
         if independent_performed:requested_met=bool(requested_met and checks['requested_thresholds_met'])
         checks.update(requested_thresholds_met=requested_met,precision_limited=bool(converged and not requested_met))
-    workspace.predictor_checkpoint = None
+    if converged:
+        workspace.predictor_checkpoint = None
     if controls.timestep_predictor and workspace.transient and converged:
         wp.copy(dest=workspace.predictor_older_increment,src=workspace.predictor_increment)
         wp.launch(kernel=kernels.store_head_increment,dim=workspace.n,
@@ -2409,6 +2467,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         accepted_state = own_accepted_state(session=model._session,
             workspace=workspace, dt=float(reference.dt) if workspace.transient else None,
             resident_outputs=bool(device_sequence))
+    if not converged and workspace.transient and not device_sequence:
+        wp.copy(dest=workspace.head, src=workspace.storage_previous)
     result['krylov_workspace_reused']=krylov_reused
     result['npf_preconditioner']=npf_preconditioner
     result.update(accepted_updates=sum(row['accepted'] for row in history),
@@ -2421,6 +2481,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     result['sparse_recovery_solves'] = workspace.sparse_recovery_solves
     result['sparse_recovery_backends'] = dict(workspace.sparse_recovery_backends)
     result['sparse_recovery_seconds'] = sparse_recovery_seconds
+    result['routed_sfr_recovery'] = stream_recovery_records
     result['local_regularised_updates'] = local_regularised_updates
     result['corrected_recovery_updates'] = corrected_recovery_updates
     if method=='gmres':

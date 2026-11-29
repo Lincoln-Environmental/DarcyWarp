@@ -7716,7 +7716,7 @@ class WarpDarcySolver:
                 solver=backend_name,
                 default=backend_name,
                 initial_head=initial_head,
-                return_info=return_info,
+                return_info=True,
                 K_field=K_field,
                 zbot_field=zbot_field,
                 ztop_field=ztop_field,
@@ -7727,8 +7727,8 @@ class WarpDarcySolver:
                 refresh_diag_with_transient_storage=refresh_diag_with_transient_storage,
                 **kwargs,
             )
+        head, info = head_info
         if return_info:
-            head, info = head_info
             info_out = dict(info) if isinstance(info, dict) else {}
             info_out["formulation"] = form_mode
             info_out["solver_backend"] = backend_name
@@ -7736,8 +7736,9 @@ class WarpDarcySolver:
             attach_accepted_well_state(model=self, head=head, info=info_out,
                 dt=dt if transient else None)
             return self._own_cpu_head(result=(head, info_out))
-        head = head_info[0] if backend_name == "confined_pcg" else head_info
-        return self._own_cpu_head(result=head)
+        from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
+        result = accepted_head_result(head=head, info=info, return_info=False)
+        return self._own_cpu_head(result=result)
 
     def __enter__(self):
         return self
