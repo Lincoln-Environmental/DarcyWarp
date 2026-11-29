@@ -163,7 +163,8 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
         connectiondata=[(0,)], perioddata={0: [(0, "INFLOW", 1.0)]},
         maximum_depth_change=1.0e-10, maximum_iterations=200,
         stage_filerecord="sfr.stg", budget_filerecord="sfr.cbc", save_flows=True)
-    flopy.mf6.ModflowGwfoc(gwf, head_filerecord="gwf.hds", saverecord=[("HEAD", "ALL")])
+    flopy.mf6.ModflowGwfoc(gwf, head_filerecord="gwf.hds", budget_filerecord="gwf.cbc",
+                           saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")])
     sim.write_simulation(silent=True)
     success, output = sim.run_simulation(silent=True, report=True)
     assert success, "\n".join(output)
