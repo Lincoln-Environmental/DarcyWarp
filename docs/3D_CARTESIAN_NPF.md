@@ -67,6 +67,9 @@ the same path. Diagonal GMRES remains an explicit reference selected with
 `npf_preconditioner="diagonal"`; pair it with `npf_krylov_method="fgmres"`
 only when diagonal FGMRES is specifically intended.
 `NPF662NewtonControls` and `NPF662KCycleControls` are package exports.
+Select V-cycle with `NPF662KCycleControls(cycle_kind="v")`. For an MF6 workspace,
+pass `solver_options={"npf_cycle_kind": "v"}` to retain the selected profile's
+other settings.
 See the [GPU implementation guide](3D_IMPLEMENTATIONS.rst) for the measured
 K-cycle configuration, Cartesian fast-path selection and timing conventions.
 Physical acceptance thresholds are unchanged.

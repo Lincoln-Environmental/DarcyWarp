@@ -988,11 +988,14 @@ def test_import_benchmark_profile_and_overrides(tmp_path):
         assert asdict(options["npf_kcycle_controls"])[name] == value
     _, overridden = _import_solver_options(
         model=model, device="cpu", precision="float64",
-        solver_options={"max_outer": 100, "krylov_restart": 16, "sfr_cudss_first": True})
+        solver_options={"max_outer": 100, "krylov_restart": 16, "sfr_cudss_first": True, "npf_cycle_kind": "v"})
     assert overridden["max_outer"] == 100
     assert overridden["krylov_restart"] == 16
     assert not overridden["npf_device_native"]
     assert overridden["npf_kcycle_controls"].preconditioner_precision == "float64"
+    assert overridden["npf_kcycle_controls"].cycle_kind == "v"
+    assert options["npf_kcycle_controls"].cycle_kind == "k"
+    assert overridden["npf_kcycle_controls"].levels == options["npf_kcycle_controls"].levels
     assert not options["npf_newton_controls"].sfr_cudss_first
     assert overridden["npf_newton_controls"].sfr_cudss_first
     for name, value in expected["newton"].items():

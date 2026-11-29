@@ -1301,6 +1301,8 @@ def _import_solver_options(*, model, device, precision, solver_options):
     overrides = dict(solver_options or {})
     override_cudss_order = "sfr_cudss_first" in overrides
     sfr_cudss_first = overrides.pop("sfr_cudss_first", False)
+    override_cycle = "npf_cycle_kind" in overrides
+    cycle_kind = overrides.pop("npf_cycle_kind", None)
     options = dict(saved["solve"], npf_preconditioner="kcycle", npf_krylov_method="fgmres")
     if steady_convertible:
         # The qualified regional steady profile is a numerical starting
@@ -1324,6 +1326,12 @@ def _import_solver_options(*, model, device, precision, solver_options):
                     and np.any(model.pass_through)):
                 multigrid.setdefault("pass_through_line_factors", True)
             options["npf_kcycle_controls"] = NPF662KCycleControls(**multigrid)
+    if override_cycle:
+        if not isinstance(cycle_kind, str) or cycle_kind not in ("k", "v"):
+            raise ValueError("npf_cycle_kind must be 'k' or 'v'")
+        if options.get("npf_preconditioner") not in (None, "kcycle"):
+            raise ValueError("npf_cycle_kind requires the multigrid preconditioner")
+        options["npf_kcycle_controls"] = replace(options["npf_kcycle_controls"], cycle_kind=cycle_kind)
     if options.get("npf_newton_controls") is None:
         newton = NPF662NewtonControls(**saved["newton"])
         if steady_convertible:
@@ -1489,7 +1497,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         override the corresponding profile controls.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
-        first on CUDA while preserving the other profile settings.
+        first on CUDA, or ``npf_cycle_kind='v'`` to select V-cycle. These settings
+        preserve the other controls from the selected profile.
     :param acceptance_mode: Device, independent or periodic physical acceptance.
     :param acceptance_interval: Positive timestep interval for periodic verification.
     :param sfr_routing_backend: Use the groundwater device or Warp CPU for routing.
