@@ -50,7 +50,8 @@ def test_steady_midpoint_and_water_balance(head, upstream, lateral):
     assert result.exchange >= -(upstream + lateral)
     assert result.outflow == pytest.approx(upstream + lateral + result.exchange, abs=1.0e-11)
     midpoint = upstream + 0.5 * lateral + 0.5 * result.exchange
-    assert manning_flow(result.depth, reach) == pytest.approx(midpoint, abs=1.0e-8)
+    if result.outflow > 0.0 or upstream + lateral == 0.0:
+        assert manning_flow(result.depth, reach) == pytest.approx(midpoint, abs=1.0e-8)
     if head == 12.0 and upstream == 0.0:
         assert result.exchange > 0.0
     if head == 8.0 and upstream == 0.01:
@@ -139,8 +140,10 @@ def test_legacy_sfr2_infiltration_and_wave_capacity():
     assert sfr2_rectangular_infiltration(0.5, 0.1, 0.05, 0.5, 2.0, 10.0, 0.2, 0.0) == 0.0
 
 
-@pytest.mark.parametrize("boundary_head", [9.0, 12.0])
-def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
+@pytest.mark.parametrize("boundary_head,inflow", [(9.0, 1.0), (12.0, 1.0),
+                                                  (12.0, 0.0), (8.0, 0.01),
+                                                  (8.0, 1.0e-10), (10.000001, 0.0)])
+def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, inflow):
     """Matched-head SFR stage/exchange/outflow comparison, not coupled parity."""
     import flopy
 
@@ -160,7 +163,7 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
         gwf, nreaches=1, packagedata=[
             (0, reach.cell, reach.length, reach.width, reach.slope, reach.bed_top,
              reach.bed_thickness, reach.bed_k, reach.manning_n, 0, 1.0, 0)],
-        connectiondata=[(0,)], perioddata={0: [(0, "INFLOW", 1.0)]},
+        connectiondata=[(0,)], perioddata={0: [(0, "INFLOW", inflow)]},
         maximum_depth_change=1.0e-10, maximum_iterations=200,
         stage_filerecord="sfr.stg", budget_filerecord="sfr.cbc", save_flows=True)
     flopy.mf6.ModflowGwfoc(gwf, head_filerecord="gwf.hds", budget_filerecord="gwf.cbc",
@@ -169,12 +172,15 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head):
     success, output = sim.run_simulation(silent=True, report=True)
     assert success, "\n".join(output)
     heads = gwf.output.head().get_data()
-    result = SFRNetwork([reach], []).solve_steady(heads, inflow=[1.0], lateral=[0.0])
+    result = SFRNetwork([reach], []).solve_steady(heads, inflow=[inflow], lateral=[0.0])
     stage = flopy.utils.HeadFile(str(tmp_path / "sfr.stg"), text="STAGE", precision="double").get_data()
     budget = flopy.utils.CellBudgetFile(str(tmp_path / "sfr.cbc"), precision="double")
     gain = float(budget.get_data(text="GWF")[0]["q"].sum())
     outlet = -float(budget.get_data(text="EXT-OUTFLOW")[0]["q"].sum())
-    assert result.stage[0] == pytest.approx(float(stage.ravel()[0]), abs=1.0e-7)
+    expected_stage = float(stage.ravel()[0])
+    if expected_stage == -1.0e30:
+        expected_stage = reach.bed_top
+    assert result.stage[0] == pytest.approx(expected_stage, abs=1.0e-7)
     assert result.exchange[0] == pytest.approx(gain, abs=1.0e-7)
     assert result.outflow[0] == pytest.approx(outlet, abs=1.0e-7)
 

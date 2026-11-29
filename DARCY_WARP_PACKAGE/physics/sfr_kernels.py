@@ -2,9 +2,7 @@
 """FP64 Warp counterpart of physics.sfr.
 
 The scalar equations are translated from USGS MF6 6.6.2 (CC0-1.0)
-and legacy MODFLOW-2005 SFR2; see docs/SFR_PORT.md. The steady reach
-iteration is a safeguarded equation-level port, not an iteration-for-
-iteration reproduction of the Fortran solver.
+and legacy MODFLOW-2005 SFR2. See docs/SFR_PORT.md.
 """
 from __future__ import annotations
 
@@ -37,24 +35,127 @@ def _exchange(depth: wp.float64, head: wp.float64, top: wp.float64,
 
 
 @wp.func
-def _residual(depth: wp.float64, head: wp.float64, top: wp.float64,
-              thickness: wp.float64, conductance: wp.float64,
-              coefficient: wp.float64, total: wp.float64,
-              midpoint: wp.float64) -> wp.float64:
-    leakage = wp.max(_exchange(depth, head, top, thickness, conductance), -total)
-    discharge = _smooth(depth) * coefficient * depth ** (wp.float64(5.0) / wp.float64(3.0))
-    return discharge - midpoint - wp.float64(0.5) * leakage
+def _discharge(depth: wp.float64, coefficient: wp.float64) -> wp.float64:
+    """Evaluate the one-point Manning discharge with channel smoothing.
+
+    :param depth: Midpoint depth.
+    :param coefficient: Manning coefficient including width and unit conversion.
+    :return: Volumetric discharge.
+    """
+    return _smooth(depth) * coefficient * depth ** (wp.float64(5.0) / wp.float64(3.0))
 
 
-@wp.kernel
-def _steady_level(
-    reaches: wp.array(dtype=wp.int32),
+@wp.func
+def solve_rectangular_steady(
+    head: wp.float64, top: wp.float64, thickness: wp.float64,
+    conductance: wp.float64, coefficient: wp.float64, total: wp.float64,
+    midpoint: wp.float64, tolerance: wp.float64, max_iterations: int,
+) -> wp.vec4d:
+    """Translate the MF6 6.6.2 hybrid iteration in ``sfr_calc_steady``.
+
+    :param head: Groundwater head.
+    :param top: Streambed surface.
+    :param thickness: Streambed thickness.
+    :param conductance: Fully wet conductance, or zero when exchange is disabled.
+    :param coefficient: Manning coefficient including width and unit conversion.
+    :param total: Downstream surface-water supply before exchange.
+    :param midpoint: Midpoint streamflow before exchange.
+    :param tolerance: MF6 maximum reach depth change.
+    :param max_iterations: Reach iteration limit.
+    :return: Depth, downstream discharge, aquifer-to-stream exchange and failure flag.
+    """
+    zero = wp.float64(0.0)
+    half = wp.float64(0.5)
+    tiny = wp.float64(1.0e-30)
+    initial = _depth(midpoint, coefficient)
+    if conductance == zero or (head <= top and (initial == zero or total < tiny)):
+        return wp.vec4d(initial, total, zero, zero)
+
+    lower = wp.float64(0.0)
+    upper = wp.float64(1.0)
+    if initial > tiny:
+        if top - head > tiny:
+            upper = wp.float64(0.9) * initial
+        else:
+            upper = wp.float64(1.1) * initial + head - top
+    elif top - head <= tiny:
+        upper = wp.float64(0.99) * (head - top)
+    upper_loss = wp.min(-_exchange(upper, head, top, thickness, conductance), total)
+    lower_residual = -_depth(midpoint, coefficient)
+    upper_depth = _depth(midpoint - half * upper_loss, coefficient)
+    if upper_depth > tiny and upper - upper_depth < tiny:
+        upper = upper_depth
+
+    depth = half * (lower + upper)
+    previous_change = wp.float64(0.0)
+    previous_loss = wp.float64(0.0)
+    oscillations = int(0)
+    exchange_switches = int(0)
+    increment = wp.float64(2.0) * wp.float64(0.999) * tolerance
+    for iteration in range(max_iterations):
+        loss = -_exchange(depth, head, top, thickness, conductance)
+        bisect = loss >= total
+        next_depth = depth
+        change = wp.float64(0.0)
+        if not bisect:
+            perturbed_depth = depth + increment
+            perturbed_loss = -_exchange(perturbed_depth, head, top, thickness, conductance)
+            residual = midpoint - half * loss - _discharge(depth, coefficient)
+            perturbed_residual = midpoint - half * perturbed_loss - _discharge(perturbed_depth, coefficient)
+            if perturbed_depth != depth:
+                derivative = (residual - perturbed_residual) / (depth - perturbed_depth)
+                if wp.abs(derivative) > tiny:
+                    change = -residual / derivative
+            next_depth = depth + change
+            bisect = ((next_depth >= upper or next_depth <= lower)
+                      and (wp.abs(change) > wp.abs(previous_change) or next_depth < tiny))
+            if loss * previous_loss < tiny:
+                exchange_switches += 1
+            else:
+                exchange_switches = 0
+            if change * previous_change < tiny or wp.abs(change) > wp.abs(previous_change):
+                oscillations += 1
+            bisect = bisect or exchange_switches > 7 or oscillations > 12
+        else:
+            upper = depth
+        if bisect:
+            next_depth = half * (lower + upper)
+
+        next_loss = -_exchange(next_depth, head, top, thickness, conductance)
+        if next_loss > total:
+            next_loss = total
+            if loss < total and wp.abs(upper - lower) < tolerance * wp.float64(1.0e-6):
+                next_depth = _depth(midpoint - half * next_loss, coefficient)
+        hydraulic_depth = _depth(midpoint - half * next_loss, coefficient)
+        error = wp.abs(change)
+        if bisect:
+            change = next_depth - hydraulic_depth
+            if lower_residual * change < zero:
+                upper = next_depth
+            else:
+                lower = next_depth
+                lower_residual = change
+            error = wp.min(wp.abs(change), wp.abs(upper - lower))
+        if error < tolerance:
+            return wp.vec4d(next_depth, total - next_loss, -next_loss, zero)
+
+        depth = next_depth
+        previous_change = change
+        previous_loss = loss
+        if bisect:
+            previous_loss = next_loss
+    return wp.vec4d(depth, total, zero, wp.float64(1.0))
+
+
+@wp.func
+def _route_reach(
+    i: int,
     geometry: wp.array2d(dtype=wp.float64),
     offsets: wp.array(dtype=wp.int32),
     parents: wp.array(dtype=wp.int32),
     fractions: wp.array(dtype=wp.float64),
     heads: wp.array(dtype=wp.float64),
-    connected: wp.array(dtype=wp.int32),
+    cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64),
     lateral: wp.array(dtype=wp.float64),
     unit_conversion: wp.float64,
@@ -66,8 +167,27 @@ def _steady_level(
     exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32),
 ):
-    """Solve independent reaches at one dependency level."""
-    i = reaches[wp.tid()]
+    """Gather upstream discharge and write one reach's hydraulic solution.
+
+    :param i: Reach to solve.
+    :param geometry: Per-reach hydraulic coefficients.
+    :param offsets: Incoming-edge CSR offsets.
+    :param parents: Upstream reach indices.
+    :param fractions: Fraction of parent outflow carried by each edge.
+    :param heads: Groundwater heads in solver order.
+    :param cells: Groundwater cell indices, with -1 disabling exchange.
+    :param inflow: External inflow per reach.
+    :param lateral: Distributed inflow per reach.
+    :param unit_conversion: Manning unit conversion.
+    :param depth_tolerance: Maximum reach depth change.
+    :param max_iterations: Native iteration cap.
+    :param depths: Output midpoint depth.
+    :param upstream: Output upstream flow including external inflow.
+    :param outflow: Output downstream flow.
+    :param exchange: Output aquifer-to-stream flow.
+    :param errors: Output convergence flags.
+    :return: None.
+    """
     zero = wp.float64(0.0)
     half = wp.float64(0.5)
     qu = inflow[i]
@@ -84,119 +204,251 @@ def _steady_level(
     bed_k = geometry[i, 4]
     slope = geometry[i, 5]
     roughness = geometry[i, 6]
-    head = heads[i]
+    head = top
     coefficient = unit_conversion * width * wp.sqrt(slope) / roughness
-    initial = _depth(midpoint, coefficient)
-    depths[i] = initial
-    outflow[i] = total
-    exchange[i] = zero
-    errors[i] = 0
+    conductance = zero
+    cell = cells[i]
+    if cell >= 0:
+        head = heads[cell]
+        conductance = bed_k * length * width / thickness
+    result = solve_rectangular_steady(head, top, thickness, conductance, coefficient,
+                                      total, midpoint, depth_tolerance, max_iterations)
+    depths[i] = result[0]
+    outflow[i] = result[1]
+    exchange[i] = result[2]
+    errors[i] = int(result[3])
 
-    if connected[i] == 0 or bed_k == zero:
-        return
-    if total == zero and head <= top:
-        return
 
-    conductance = bed_k * length * width / thickness
-    low = wp.float64(0.0)
-    if midpoint == zero:
-        low = wp.min(wp.float64(1.0e-12), half * (head - top))
-        if _residual(low, head, top, thickness, conductance, coefficient, total, midpoint) >= zero:
+@wp.kernel
+def _steady_group(
+    reaches: wp.array(dtype=wp.int32), serial: int,
+    geometry: wp.array2d(dtype=wp.float64), offsets: wp.array(dtype=wp.int32),
+    parents: wp.array(dtype=wp.int32), fractions: wp.array(dtype=wp.float64),
+    heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
+    inflow: wp.array(dtype=wp.float64), lateral: wp.array(dtype=wp.float64),
+    unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int,
+    depths: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
+    outflow: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
+    errors: wp.array(dtype=wp.int32),
+):
+    """Launch an independent level or consecutive single-reach levels.
+
+    :param reaches: Ordered reach indices in the group.
+    :param serial: Number of successive reaches per lane.
+    :param geometry: Per-reach hydraulic coefficients.
+    :param offsets: Incoming-edge CSR offsets.
+    :param parents: Upstream reach indices.
+    :param fractions: Fraction of parent outflow carried by each edge.
+    :param heads: Groundwater heads in solver order.
+    :param cells: Groundwater cell indices, with -1 disabling exchange.
+    :param inflow: External inflow per reach.
+    :param lateral: Distributed inflow per reach.
+    :param unit_conversion: Manning unit conversion.
+    :param depth_tolerance: Maximum reach depth change.
+    :param max_iterations: Native iteration cap.
+    :param depths: Output midpoint depth.
+    :param upstream: Output upstream flow including external inflow.
+    :param outflow: Output downstream flow.
+    :param exchange: Output aquifer-to-stream flow.
+    :param errors: Output convergence flags.
+    :return: None.
+    """
+    start = wp.tid() * serial
+    for index in range(start, start + serial):
+        _route_reach(reaches[index], geometry, offsets, parents, fractions, heads, cells, inflow,
+                     lateral, unit_conversion, depth_tolerance, max_iterations, depths, upstream,
+                     outflow, exchange, errors)
+
+
+@wp.kernel
+def _gather_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.int32),
+                  reach_head: wp.array(dtype=wp.float64)):
+    """Gather only the groundwater heads needed by stream routing.
+
+    :param head: Groundwater head field in flat grid order.
+    :param mapping: Groundwater cell index per reach, with -1 disabling exchange.
+    :param reach_head: Output per-reach groundwater heads.
+    :return: None.
+    """
+    reach = wp.tid()
+    cell = mapping[reach]
+    if cell >= 0:
+        reach_head[reach] = head[cell]
+
+
+@wp.kernel
+def _scatter_exchange(
+    mapping: wp.array(dtype=wp.int32), geometry: wp.array2d(dtype=wp.float64),
+    heads: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
+    lateral: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
+    errors: wp.array(dtype=wp.int32), unit_conversion: wp.float64,
+    tolerance: wp.float64, max_iterations: int, cells: wp.array(dtype=wp.vec4d),
+    failed: wp.array(dtype=wp.int32),
+):
+    """Accumulate routed fluxes and native local perturbations by GWF cell.
+
+    :param mapping: Flat owning groundwater cell per reach, or -1.
+    :param geometry: Reach hydraulic geometry.
+    :param heads: Current groundwater head per reach.
+    :param upstream: Routed total end inflows.
+    :param lateral: Distributed reach inflows.
+    :param exchange: Unperturbed aquifer-to-stream exchange.
+    :param errors: Reach convergence flags.
+    :param unit_conversion: Manning unit conversion.
+    :param tolerance: Native maximum reach depth change.
+    :param max_iterations: Native reach iteration limit.
+    :param cells: Cell flux, tangent, inflow and outflow accumulator.
+    :param failed: Global reach failure flag.
+    :return: None.
+    """
+    i = wp.tid()
+    if errors[i] != 0:
+        wp.atomic_max(failed, 0, 1)
+        return
+    cell = mapping[i]
+    if cell < 0:
+        return
+    conductance = geometry[i, 4] * geometry[i, 0] * geometry[i, 1] / geometry[i, 3]
+    if conductance == wp.float64(0.0):
+        return
+    coefficient = unit_conversion * geometry[i, 1] * wp.sqrt(geometry[i, 5]) / geometry[i, 6]
+    perturbation = wp.float64(1.0e-4)
+    shifted = solve_rectangular_steady(heads[i] + perturbation, geometry[i, 2], geometry[i, 3],
+        conductance, coefficient, upstream[i] + lateral[i], upstream[i] + wp.float64(0.5) * lateral[i],
+        tolerance, max_iterations)
+    if shifted[3] != wp.float64(0.0):
+        wp.atomic_max(failed, 0, 1)
+        return
+    rate = exchange[i]
+    slope = (shifted[2] - rate) / perturbation
+    wp.atomic_add(cells, cell, wp.vec4d(rate, slope, wp.max(-rate, wp.float64(0.0)),
+                                     wp.max(rate, wp.float64(0.0))))
+
+
+class SteadyRouter:
+    """Persistent rectangular reach routing on a Warp CPU or CUDA device."""
+
+    def __init__(self, *, geometry, levels, predecessors, mapping, inflow, lateral,
+                 unit_conversion, depth_tolerance, max_iterations, device, use_graph=True):
+        """Upload network geometry, CSR and forcing and allocate routing outputs.
+
+        :param geometry: Reach geometry in ``Reach`` field order.
+        :param levels: Independent reach indices in dependency order.
+        :param predecessors: Incoming edge lists per reach.
+        :param mapping: Owning flat groundwater cells or -1 for disabled exchange.
+        :param inflow: External end inflows per reach.
+        :param lateral: Distributed inflows per reach.
+        :param unit_conversion: Manning conversion factor.
+        :param depth_tolerance: Native reach depth tolerance.
+        :param max_iterations: Native reach iteration cap.
+        :param device: Warp CPU or CUDA device.
+        :param use_graph: Capture repeat routing launches when using CUDA.
+        :return: None.
+        """
+        self.device = wp.get_device(ident=device)
+        self.graph_enabled = bool(use_graph and self.device.is_cuda)
+        self.graph = None
+        self.count = len(mapping)
+        offsets = np.zeros(self.count + 1, dtype=np.int32)
+        np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
+        edges = [edge for incoming in predecessors for edge in incoming]
+        parents, fractions = zip(*edges) if edges else ((), ())
+        self.mapping = wp.array(data=mapping, dtype=wp.int32, device=self.device)
+        self.head = wp.zeros(shape=self.count, dtype=wp.float64, device=self.device)
+        cells = np.where(np.asarray(mapping) >= 0, np.arange(self.count), -1).astype(np.int32)
+        self.inflow = wp.array(data=inflow, dtype=wp.float64, device=self.device)
+        self.lateral = wp.array(data=lateral, dtype=wp.float64, device=self.device)
+        self.depth = wp.empty(shape=self.count, dtype=wp.float64, device=self.device)
+        self.upstream = wp.empty_like(self.depth)
+        self.outflow = wp.empty_like(self.depth)
+        self.exchange = wp.empty_like(self.depth)
+        self.errors = wp.empty(shape=self.count, dtype=wp.int32, device=self.device)
+        self.inputs = [wp.array(data=geometry, dtype=wp.float64, device=self.device),
+                       wp.array(data=offsets, dtype=wp.int32, device=self.device),
+                       wp.array(data=np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=self.device),
+                       wp.array(data=np.asarray(fractions, dtype=np.float64), dtype=wp.float64, device=self.device),
+                       self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
+                       self.lateral, unit_conversion, depth_tolerance, max_iterations]
+        self.groups = []
+        first = 0
+        while first < len(levels):
+            last = first + 1
+            if len(levels[first]) == 1:
+                while last < len(levels) and len(levels[last]) == 1:
+                    last += 1
+            indices = np.concatenate(levels[first:last])
+            self.groups.append((wp.array(data=indices, dtype=wp.int32, device=self.device), last - first))
+            first = last
+
+    def _launch(self):
+        """Enqueue the routing groups in dependency order.
+
+        :return: None.
+        """
+        for indices, serial in self.groups:
+            wp.launch(kernel=_steady_group, dim=len(indices) // serial,
+                      inputs=[indices, serial, *self.inputs], device=self.device,
+                      outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors])
+
+    def evaluate(self, *, head):
+        """Gather and route at the supplied device-resident groundwater heads.
+
+        :param head: Flat groundwater heads on the router device.
+        :return: None. Reach arrays remain on the device.
+        """
+        wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
+                  outputs=[self.head], device=self.device)
+        if not self.graph_enabled:
+            self._launch()
             return
+        if self.graph is None:
+            wp.load_module(device=self.device)
+            with wp.ScopedCapture(device=self.device) as capture:
+                self._launch()
+            self.graph = capture.graph
+        wp.capture_launch(graph=self.graph)
 
-    high = wp.max(wp.float64(1.0), wp.max(initial, head - top))
-    bracketed = int(0)
-    for j in range(max_iterations):
-        if _residual(high, head, top, thickness, conductance, coefficient, total, midpoint) >= zero:
-            bracketed = 1
-            break
-        high = high * wp.float64(2.0)
-    if bracketed == 0:
-        errors[i] = 1
-        return
+    def assemble(self, *, head, cells, failed):
+        """Route the network and add exchange to its coupled groundwater rows.
 
-    converged = int(0)
-    for j in range(max_iterations):
-        depth = half * (low + high)
-        residual = _residual(depth, head, top, thickness, conductance, coefficient, total, midpoint)
-        if residual > zero:
-            high = depth
-        else:
-            low = depth
-        if high - low <= depth_tolerance:
-            converged = 1
-            break
-    if converged == 0:
-        errors[i] = 2
-        return
-
-    depth = half * (low + high)
-    gain = wp.max(_exchange(depth, head, top, thickness, conductance), -total)
-    depths[i] = depth
-    outflow[i] = wp.max(total + gain, zero)
-    exchange[i] = gain
+        :param head: Current or trial groundwater heads on the device.
+        :param cells: Shared per-cell boundary flux and derivative accumulator.
+        :param failed: Shared convergence failure flag.
+        :return: None.
+        """
+        self.evaluate(head=head)
+        wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
+            inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.lateral,
+                    self.exchange, self.errors, *self.inputs[-3:], cells, failed])
 
 
 def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
-                 lateral, unit_conversion, depth_tolerance, max_iterations,
-                 device):
-    """Launch one FP64 kernel per topological level.
+                 lateral, unit_conversion, depth_tolerance, max_iterations, device):
+    """Evaluate one standalone reach network on a Warp device.
 
-    :param geometry: Validated (n, 7) geometry, in Reach field order.
-    :param levels: Topologically sorted arrays of independent reach indices.
-    :param predecessors: Incoming (reach index, fraction) lists.
-    :param heads: Connected head per reach.
-    :param connected: Integer active/non-CHD exchange mask.
-    :param inflow: External volumetric inflow.
-    :param lateral: Distributed volumetric inflow.
+    :param geometry: Reach geometry in ``Reach`` field order.
+    :param levels: Independent reach indices in dependency order.
+    :param predecessors: Incoming edge lists per reach.
+    :param heads: Head per reach.
+    :param connected: Integer mask enabling groundwater exchange.
+    :param inflow: External inflow per reach.
+    :param lateral: Distributed inflow per reach.
     :param unit_conversion: Manning unit conversion.
-    :param depth_tolerance: Absolute depth bracket tolerance.
-    :param max_iterations: Bracket/bisection iteration cap.
+    :param depth_tolerance: Native maximum depth change.
+    :param max_iterations: Native reach iteration limit.
     :param device: Warp CPU or CUDA device.
-    :return: Depth, upstream, outflow and aquifer-to-stream exchange.
+    :return: Depth, upstream flow, outflow and outward groundwater exchange.
+    :raises RuntimeError: If any reach fails to converge.
     """
-    n = len(heads)
-    offsets = [0]
-    parents = []
-    fractions = []
-    for incoming in predecessors:
-        for parent, fraction in incoming:
-            parents.append(parent)
-            fractions.append(fraction)
-        offsets.append(len(parents))
-    if not parents:
-        # Zero-edge networks still receive valid buffers; no entries accessed.
-        parents.append(0)
-        fractions.append(0.0)
-
-    geom_dev = wp.array(geometry, dtype=wp.float64, device=device)
-    offsets_dev = wp.array(np.asarray(offsets, dtype=np.int32), dtype=wp.int32, device=device)
-    parents_dev = wp.array(np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=device)
-    fractions_dev = wp.array(np.asarray(fractions, dtype=np.float64), dtype=wp.float64, device=device)
-    heads_dev = wp.array(heads, dtype=wp.float64, device=device)
-    connected_dev = wp.array(connected, dtype=wp.int32, device=device)
-    inflow_dev = wp.array(inflow, dtype=wp.float64, device=device)
-    lateral_dev = wp.array(lateral, dtype=wp.float64, device=device)
-    depths_dev = wp.zeros(n, dtype=wp.float64, device=device)
-    upstream_dev = wp.zeros(n, dtype=wp.float64, device=device)
-    outflow_dev = wp.zeros(n, dtype=wp.float64, device=device)
-    exchange_dev = wp.zeros(n, dtype=wp.float64, device=device)
-    errors_dev = wp.zeros(n, dtype=wp.int32, device=device)
-    level_buffers = []
-    for level in levels:
-        level_dev = wp.array(level, dtype=wp.int32, device=device)
-        level_buffers.append(level_dev)
-        wp.launch(
-            _steady_level, dim=len(level),
-            inputs=[level_dev, geom_dev, offsets_dev, parents_dev, fractions_dev,
-                    heads_dev, connected_dev, inflow_dev, lateral_dev,
-                    unit_conversion, depth_tolerance, max_iterations],
-            outputs=[depths_dev, upstream_dev, outflow_dev, exchange_dev, errors_dev],
-            device=device)
-    errors = errors_dev.numpy()
+    router = SteadyRouter(geometry=geometry, levels=levels, predecessors=predecessors,
+        mapping=np.where(connected, np.arange(len(heads)), -1).astype(np.int32),
+        inflow=inflow, lateral=lateral, unit_conversion=unit_conversion,
+        depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False)
+    router.evaluate(head=wp.array(data=heads, dtype=wp.float64, device=router.device))
+    errors = router.errors.numpy()
     if np.any(errors):
         raise RuntimeError(f"SFR Warp steady solve failed at reaches {np.flatnonzero(errors).tolist()}")
-    return depths_dev.numpy(), upstream_dev.numpy(), outflow_dev.numpy(), exchange_dev.numpy()
+    return router.depth.numpy(), router.upstream.numpy(), router.outflow.numpy(), router.exchange.numpy()
 
 
 @wp.func

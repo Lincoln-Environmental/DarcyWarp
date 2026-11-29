@@ -123,11 +123,6 @@ class ReachResult:
     exchange: float
 
 
-def _steady_residual(depth, head, reach, total, midpoint, unit_conversion, connected):
-    exchange = max(groundwater_exchange(depth, head, reach, connected=connected), -total)
-    return manning_flow(depth, reach, unit_conversion) - midpoint - 0.5 * exchange
-
-
 def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
                        head: float, connected: bool = True,
                        unit_conversion: float = 1.0,
@@ -141,15 +136,11 @@ def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
     :param head: Fixed groundwater head for this routing evaluation.
     :param connected: Whether groundwater exchange is enabled.
     :param unit_conversion: MF6 Manning conversion factor.
-    :param depth_tolerance: Absolute depth-bracket tolerance [L].
-    :param max_iterations: Maximum bracket expansions and bisections each.
+    :param depth_tolerance: Maximum reach depth change [L].
+    :param max_iterations: Reach iteration limit.
     :return: Depth, outflow and exchange.
-    :raises RuntimeError: If a positive solution cannot be bracketed or converged.
-
-    This is an equation-level port using a safeguarded bracket rather than
-    the original MF6 hybrid Newton/bisection iteration. The default wide
-    section, dry smoothing, midpoint balance and leakage cap are retained.
-    No equivalence is claimed for the original iteration's dry edge cases.
+    :raises ValueError: If forcing or numerical controls are invalid.
+    :raises RuntimeError: If the native reach iteration fails to converge.
     """
     if not all(math.isfinite(value) for value in
                (upstream, lateral, head, unit_conversion, depth_tolerance)):
@@ -160,39 +151,18 @@ def solve_steady_reach(reach: Reach, *, upstream: float, lateral: float,
         raise ValueError("max_iterations must be a positive integer")
     total = upstream + lateral
     midpoint = upstream + 0.5 * lateral
-    initial = manning_depth(midpoint, reach, unit_conversion)
-    if not connected or reach.bed_k == 0.0:
-        return ReachResult(initial, total, 0.0)
-    if total == 0.0 and head <= reach.bed_top:
-        return ReachResult(0.0, 0.0, 0.0)
+    conductance = reach.bed_k * reach.length * reach.width / reach.bed_thickness if connected else 0.0
+    coefficient = unit_conversion * reach.width * math.sqrt(reach.slope) / reach.manning_n
+    from DARCY_WARP_PACKAGE.physics.sfr_kernels import solve_rectangular_steady
+    from warp import float64
 
-    low = 0.0
-    if midpoint == 0.0:
-        # A gaining dry reach has a zero root due to sChSmooth. Search for
-        # the wet root, not the trivial root, if its local residual allows it.
-        low = min(1.0e-12, 0.5 * (head - reach.bed_top))
-        if _steady_residual(low, head, reach, total, midpoint, unit_conversion, connected) >= 0.0:
-            return ReachResult(0.0, 0.0, 0.0)
-    high = max(1.0, initial, head - reach.bed_top)
-    for unused in range(max_iterations):
-        if _steady_residual(high, head, reach, total, midpoint, unit_conversion, connected) >= 0.0:
-            break
-        high *= 2.0
-    else:
-        raise RuntimeError("SFR steady depth bracket failed")
-
-    for unused in range(max_iterations):
-        depth = 0.5 * (low + high)
-        residual = _steady_residual(depth, head, reach, total, midpoint, unit_conversion, connected)
-        if residual > 0.0:
-            high = depth
-        else:
-            low = depth
-        if high - low <= depth_tolerance:
-            depth = 0.5 * (low + high)
-            exchange = max(groundwater_exchange(depth, head, reach, connected=connected), -total)
-            return ReachResult(depth, max(total + exchange, 0.0), exchange)
-    raise RuntimeError("SFR steady depth iteration failed")
+    depth, outflow, exchange, failed = solve_rectangular_steady(
+        head=float64(head), top=float64(reach.bed_top), thickness=float64(reach.bed_thickness),
+        conductance=float64(conductance), coefficient=float64(coefficient), total=float64(total),
+        midpoint=float64(midpoint), tolerance=float64(depth_tolerance), max_iterations=max_iterations)
+    if float(failed):
+        raise RuntimeError("SFR steady depth iteration failed")
+    return ReachResult(depth=float(depth), outflow=float(outflow), exchange=float(exchange))
 
 
 def kinematic_residual(qa, qb, qc, qd, aa, ab, ac, ad, qsrc, length, weight, dt, courant):
@@ -358,6 +328,29 @@ class SFRNetwork:
             [(r.length, r.width, r.bed_top, r.bed_thickness, r.bed_k,
               r.slope, r.manning_n) for r in self.reaches], dtype=np.float64)
 
+    def groundwater_mapping(self, *, active, fixed):
+        """Find the flat, free groundwater cell associated with each reach.
+
+        :param active: Active groundwater mask.
+        :param fixed: Prescribed-head groundwater mask.
+        :return: Flat cell indices or -1 where exchange is disabled.
+        :raises ValueError: If a reach cell lies outside the groundwater grid.
+        """
+        active = np.asarray(active, dtype=bool)
+        fixed = np.asarray(fixed, dtype=bool)
+        if active.shape != fixed.shape:
+            raise ValueError("Groundwater masks must have a common shape")
+        cells = np.full(len(self.reaches), -1, dtype=np.int32)
+        for index, reach in enumerate(self.reaches):
+            cell = reach.cell
+            if cell is None:
+                continue
+            if len(cell) != active.ndim or any(i >= n for i, n in zip(cell, active.shape, strict=True)):
+                raise ValueError("SFR cell outside head grid")
+            if active[cell] and not fixed[cell]:
+                cells[index] = np.ravel_multi_index(cell, active.shape)
+        return cells
+
     def solve_steady(self, heads, *, inflow, lateral, active=None, fixed=None,
                      unit_conversion=1.0, depth_tolerance=1.0e-10,
                      max_iterations=128, device=None):
@@ -393,19 +386,12 @@ class SFRNetwork:
         fixed = np.zeros(heads.shape, dtype=bool) if fixed is None else np.asarray(fixed, dtype=bool)
         if active.shape != heads.shape or fixed.shape != heads.shape:
             raise ValueError("Groundwater masks must match head grid")
+        cells = self.groundwater_mapping(active=active, fixed=fixed)
+        connected = cells >= 0
         reach_heads = np.zeros(n, dtype=np.float64)
-        connected = np.zeros(n, dtype=np.int32)
-        for i, reach in enumerate(self.reaches):
-            cell = reach.cell
-            if cell is None:
-                continue
-            if len(cell) != heads.ndim or any(index >= size for index, size in zip(cell, heads.shape)):
-                raise ValueError("SFR cell outside head grid")
-            if active[cell] and not fixed[cell]:
-                if not math.isfinite(heads[cell]):
-                    raise ValueError("Non-finite connected groundwater head")
-                connected[i] = 1
-                reach_heads[i] = heads[cell]
+        reach_heads[connected] = heads.ravel()[cells[connected]]
+        if not np.isfinite(reach_heads).all():
+            raise ValueError("Non-finite connected groundwater head")
         if device is None:
             depth = np.zeros(n, dtype=np.float64)
             outflow = np.zeros(n, dtype=np.float64)
@@ -433,10 +419,93 @@ class SFRNetwork:
                 max_iterations=max_iterations, device=device)
         if not all(np.all(np.isfinite(array)) for array in (depth, upstream, outflow, exchange)):
             raise RuntimeError("Non-finite SFR solution")
-        rhs = np.zeros_like(heads)
-        for i, reach in enumerate(self.reaches):
-            if connected[i]:
-                rhs[reach.cell] -= exchange[i]
+        rhs = np.bincount(cells[connected], weights=-exchange[connected], minlength=heads.size).reshape(heads.shape)
         outlet = np.where(self.terminal, outflow, 0.0)
         return NetworkResult(depth, self.geometry[:, 2] + depth, upstream,
                              outflow, exchange, outlet, rhs)
+
+
+@dataclass(frozen=True, eq=False)
+class SteadySFR:
+    """Steady rectangular channel routing coupled to an NPF groundwater model.
+
+    :param network: Reach geometry and connectivity.
+    :param inflow: External inflow per reach [L3/T].
+    :param lateral: Positive distributed inflow per reach [L3/T].
+    :param unit_conversion: Combined Manning length and time conversion factor.
+    :param depth_tolerance: Maximum reach depth change [L].
+    :param max_iterations: Maximum native iterations per reach.
+    :param use_graph: Capture and replay CUDA routing kernel launches.
+    """
+
+    network: SFRNetwork
+    inflow: np.ndarray
+    lateral: np.ndarray
+    unit_conversion: float = 1.0
+    depth_tolerance: float = 1.0e-5
+    max_iterations: int = 100
+    use_graph: bool = True
+
+    def __post_init__(self):
+        """Own forcing arrays and validate controls.
+
+        :return: None.
+        :raises ValueError: If forcing or numerical controls are invalid.
+        """
+        n = len(self.network.reaches)
+        for name in ("inflow", "lateral"):
+            rates = np.array(getattr(self, name), dtype=np.float64, copy=True)
+            if rates.shape != (n,) or not np.all(np.isfinite(rates) & (rates >= 0.0)):
+                raise ValueError(f"SFR {name} requires {n} finite, nonnegative rates")
+            rates.setflags(write=False)
+            object.__setattr__(self, name, rates)
+        if (not math.isfinite(self.unit_conversion) or self.unit_conversion <= 0.0
+                or not math.isfinite(self.depth_tolerance) or self.depth_tolerance <= 0.0
+                or isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int)
+                or self.max_iterations < 1):
+            raise ValueError("Invalid routing controls")
+
+    def evaluate(self, *, head, active, fixed):
+        """Route the complete package at a groundwater trial or endpoint.
+
+        :param head: Groundwater head field.
+        :param active: Active-cell mask.
+        :param fixed: Prescribed-head mask.
+        :return: Individual reach and aggregated groundwater budgets.
+        :raises RuntimeError: If a reach fails to converge.
+        """
+        return self.network.solve_steady(heads=head, inflow=self.inflow, lateral=self.lateral,
+            active=active, fixed=fixed, unit_conversion=self.unit_conversion,
+            depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations)
+
+
+def sfr_groundwater_terms(*, packages, head, active, fixed):
+    """Assemble host verification terms for independently routed packages.
+
+    :param packages: Steady SFR packages for the current timestep.
+    :param head: Groundwater head field.
+    :param active: Active-cell mask.
+    :param fixed: Prescribed-head mask.
+    :return: Cell outflow, local slope, gross exchange and individual reach rates.
+    :raises RuntimeError: If a reach fails to converge.
+    """
+    outflow = np.zeros_like(head)
+    slope = np.zeros_like(head)
+    gross = np.zeros_like(head)
+    reach_rates = []
+    for package in packages:
+        result = package.evaluate(head=head, active=active, fixed=fixed)
+        reach_rates.append(result.exchange)
+        outflow -= result.groundwater_rhs
+        cells = package.network.groundwater_mapping(active=active, fixed=fixed)
+        selected = np.flatnonzero(cells >= 0)
+        np.add.at(gross.ravel(), cells[selected], np.abs(result.exchange[selected]))
+        # sfr_fn holds routed upstream flows fixed for its local perturbation.
+        perturbation = 1.0e-4
+        for i in selected:
+            shifted = solve_steady_reach(reach=package.network.reaches[i],
+                upstream=result.upstream[i], lateral=package.lateral[i],
+                head=head.ravel()[cells[i]] + perturbation, unit_conversion=package.unit_conversion,
+                depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations)
+            slope.ravel()[cells[i]] += (shifted.exchange - result.exchange[i]) / perturbation
+    return outflow, slope, gross, np.concatenate(reach_rates)
