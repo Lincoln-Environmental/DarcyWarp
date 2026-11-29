@@ -247,3 +247,28 @@ def test_native_sfr2_trailing_wave_initialization(*, solver_device):
                                / (saturated - residual), atol=1.e-14, rtol=0.)
     np.testing.assert_array_equal(waves[0, 1:, 2:], 0.)
     np.testing.assert_array_equal(flags[0], [[0, 1], [3, 0], [0, 0], [0, 0]])
+
+
+def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
+    """Check runoff priority, fully limited evaporation and a dry endpoint.
+
+    :param solver_device: Warp CPU or CUDA backend fixture.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.physics.sfr import audit_stream_endpoint
+
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=0.,
+                  slope=.001, manning_n=.03)
+    network = SFRNetwork(reaches=[reach] * 3, connections=[])
+    package = SFRPackage(network=network, inflow=[1., 1., 0.], lateral=[-2., -.4, 0.],
+                         rainfall=[.2, .2, 0.], evaporation=[1., 1., 1.])
+    head = np.ones((1, 1))
+    active = head == 1.
+    fixed = head == 0.
+    result = package.evaluate(head=head, active=active, fixed=fixed, device=solver_device)
+    np.testing.assert_allclose(result.runoff, [-1.2, -.4, 0.], atol=1.e-13, rtol=0.)
+    np.testing.assert_allclose(result.evaporation, [0., .8, 0.], atol=1.e-13, rtol=0.)
+    np.testing.assert_allclose(result.outlet, 0., atol=1.e-13, rtol=0.)
+    audit = audit_stream_endpoint(package=package, result=result, head=head, active=active, fixed=fixed,
+                                  absolute=1.e-11, relative=1.e-11)
+    assert audit['accepted']

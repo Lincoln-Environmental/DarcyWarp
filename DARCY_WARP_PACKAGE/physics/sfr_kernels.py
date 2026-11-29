@@ -236,6 +236,45 @@ class ReachModes:
     stage: wp.array(dtype=wp.float64)
 
 
+@wp.struct
+class SurfaceWater:
+    """Rainfall volume, runoff volume and potential evaporation depth rate."""
+
+    forcing: wp.array(dtype=wp.vec3d)
+    budget: wp.array(dtype=wp.vec3d)
+
+
+@wp.struct
+class SurfaceSolution:
+    """Hydraulic solution and realized rainfall, runoff and evaporation rates."""
+
+    hydraulic: KinematicResult
+    budget: wp.vec3d
+
+
+@wp.func
+def _surface_wetting(depth: wp.float64) -> wp.float64:
+    """Apply the native SFR cubic wetted-width scaling.
+
+    :param depth: Depth above the channel bed.
+    :return: Fraction of the wetted top width.
+    """
+    zero = wp.float64(0.0)
+    one = wp.float64(1.0)
+    threshold = wp.float64(1.0e-5)
+    interval = threshold * wp.float64(1.0e-5)
+    if depth <= zero:
+        return zero
+    if depth < interval:
+        return depth * depth * (wp.float64(2.0) - depth / interval) / interval
+    if depth < threshold - interval:
+        return depth / threshold
+    if depth < threshold:
+        distance = threshold - depth
+        return one - distance * distance * (wp.float64(2.0) - distance / interval) / interval
+    return one
+
+
 @wp.func
 def diversion_flow(supply: wp.float64, target: wp.float64, priority: int) -> wp.float64:
     """Evaluate the native SFR diversion priority using remaining reach flow.
@@ -307,6 +346,88 @@ def _reach_solution(i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.floa
 
 
 @wp.func
+def _surface_reach_solution(
+    i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64), connected: bool,
+    upstream: wp.float64, forcing: wp.vec3d, unit_conversion: wp.float64,
+    tolerance: wp.float64, max_iterations: int, channel: ChannelData,
+    sections: PackedSections, modes: ReachModes,
+) -> SurfaceSolution:
+    """Close the native wetted-area evaporation and reach-flow equations.
+
+    :param i: Reach index.
+    :param head: Groundwater head in the owning cell.
+    :param geometry: Reach geometry table.
+    :param connected: Whether aquifer exchange is enabled.
+    :param upstream: Routed upstream inflow including external inflow.
+    :param forcing: Rainfall, runoff and potential evaporation in reach order.
+    :param unit_conversion: Manning unit conversion.
+    :param tolerance: Native reach depth change tolerance.
+    :param max_iterations: Native discharge iteration cap.
+    :param channel: Previous accepted endpoint discharges and timestep.
+    :param sections: Packed cross sections.
+    :param modes: Active, inactive and fixed-stage reach settings.
+    :return: Routed hydraulics and realized surface-water rates.
+    """
+    zero = wp.float64(0.0)
+    result = SurfaceSolution()
+    rainfall = forcing[0]
+    runoff = wp.max(forcing[1], -(upstream + rainfall))
+    lateral = rainfall + runoff
+    supply = wp.max(upstream + lateral, zero)
+    result.budget = wp.vec3d(rainfall, runoff, zero)
+    if forcing[2] == zero or supply == zero:
+        result.hydraulic = _reach_solution(i, head, geometry, connected, upstream, lateral,
+            unit_conversion, tolerance, max_iterations, channel, sections, modes)
+        return result
+
+    reach = ReachHydraulics()
+    reach.width = geometry[i, 1]
+    reach.manning = zero
+    reach.points = sections.points
+    reach.first = sections.offsets[i]
+    reach.last = sections.offsets[i + 1]
+    evaporation_factor = geometry[i, 0] * forcing[2]
+    if modes.status[i] < 0:
+        depth = wp.max(modes.stage[i] - geometry[i, 2], zero)
+        evaporation = wp.min(supply, evaporation_factor * section_terms(depth, reach)[2] * _surface_wetting(depth))
+        solution = _reach_solution(i, head, geometry, connected, upstream, lateral - evaporation,
+            unit_conversion, tolerance, max_iterations, channel, sections, modes)
+        if solution[0] == zero and depth > zero:
+            # sfr_calc_constant recomputes supply at zero depth on depletion.
+            solution[2] = -supply
+            evaporation = zero
+        result.hydraulic = solution
+        result.budget = wp.vec3d(rainfall, runoff, evaporation)
+        return result
+
+    lower = zero
+    upper = supply
+    evaporation = zero
+    flow_tolerance = wp.float64(1.0e-12) * wp.max(wp.float64(1.0), supply)
+    solution = KinematicResult()
+    for iteration in range(channel.max_picard):
+        solution = _reach_solution(i, head, geometry, connected, upstream, lateral - evaporation,
+            unit_conversion, tolerance, max_iterations, channel, sections, modes)
+        depth = solution[0]
+        demand = wp.min(supply, evaporation_factor * section_terms(depth, reach)[2] * _surface_wetting(depth))
+        if wp.abs(demand - evaporation) <= flow_tolerance:
+            result.hydraulic = solution
+            result.budget = wp.vec3d(rainfall, runoff, evaporation)
+            return result
+        if demand > evaporation:
+            lower = evaporation
+        else:
+            upper = evaporation
+        if iteration == 0:
+            evaporation = demand
+        else:
+            evaporation = wp.float64(0.5) * (lower + upper)
+    solution[5] = wp.float64(1.0)
+    result.hydraulic = solution
+    return result
+
+
+@wp.func
 def _route_reach(
     i: int,
     geometry: wp.array2d(dtype=wp.float64),
@@ -314,7 +435,7 @@ def _route_reach(
     heads: wp.array(dtype=wp.float64),
     cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64),
-    lateral: wp.array(dtype=wp.float64),
+    surface: SurfaceWater,
     unit_conversion: wp.float64,
     depth_tolerance: wp.float64,
     max_iterations: int,
@@ -336,7 +457,7 @@ def _route_reach(
     :param heads: Groundwater heads in solver order.
     :param cells: Groundwater cell indices, with -1 disabling exchange.
     :param inflow: External inflow per reach.
-    :param lateral: Distributed inflow per reach.
+    :param surface: Surface-water inputs and realized budgets per reach.
     :param unit_conversion: Manning unit conversion.
     :param depth_tolerance: Maximum reach depth change.
     :param max_iterations: Native iteration cap.
@@ -358,6 +479,7 @@ def _route_reach(
         exchange[i] = wp.float64(0.0)
         errors[i] = 0
         diagnostics[i] = wp.vec3d(wp.float64(0.0))
+        surface.budget[i] = wp.vec3d(wp.float64(0.0))
         connections.remaining[i] = wp.float64(0.0)
         for j in range(connections.offsets[i], connections.offsets[i + 1]):
             connections.edge_rates[j] = wp.float64(0.0)
@@ -380,9 +502,10 @@ def _route_reach(
     head = geometry[i, 2]
     if cell >= 0:
         head = heads[cell]
-    actual_lateral = wp.max(lateral[i], -qu)
-    result = _reach_solution(i, head, geometry, cell >= 0, qu, actual_lateral, unit_conversion,
-                             depth_tolerance, max_iterations, channel, sections, modes)
+    solved = _surface_reach_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
+                                     unit_conversion, depth_tolerance, max_iterations, channel, sections, modes)
+    surface.budget[i] = solved.budget
+    result = solved.hydraulic
     depths[i] = result[0]
     outflow[i] = result[1]
     exchange[i] = result[2]
@@ -403,7 +526,7 @@ def _steady_group(
     reaches: wp.array(dtype=wp.int32), serial: int,
     geometry: wp.array2d(dtype=wp.float64), connections: ReachConnections,
     heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
-    inflow: wp.array(dtype=wp.float64), lateral: wp.array(dtype=wp.float64),
+    inflow: wp.array(dtype=wp.float64), surface: SurfaceWater,
     unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int, channel: ChannelData,
     sections: PackedSections, modes: ReachModes,
     depths: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
@@ -420,7 +543,7 @@ def _steady_group(
     :param heads: Groundwater heads in solver order.
     :param cells: Groundwater cell indices, with -1 disabling exchange.
     :param inflow: External inflow per reach.
-    :param lateral: Distributed inflow per reach.
+    :param surface: Surface-water inputs and realized budgets per reach.
     :param unit_conversion: Manning unit conversion.
     :param depth_tolerance: Maximum reach depth change.
     :param max_iterations: Native iteration cap.
@@ -438,7 +561,7 @@ def _steady_group(
     start = wp.tid() * serial
     for index in range(start, start + serial):
         _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
-                     lateral, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes, depths, upstream,
+                     surface, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes, depths, upstream,
                      outflow, exchange, errors, diagnostics)
 
 
@@ -462,7 +585,7 @@ def _gather_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.i
 def _scatter_exchange(
     mapping: wp.array(dtype=wp.int32), geometry: wp.array2d(dtype=wp.float64),
     heads: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
-    lateral: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
+    surface: SurfaceWater, exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32), unit_conversion: wp.float64,
     tolerance: wp.float64, max_iterations: int, channel: ChannelData, sections: PackedSections, modes: ReachModes,
     cells: wp.array(dtype=wp.vec4d),
@@ -474,7 +597,7 @@ def _scatter_exchange(
     :param geometry: Reach hydraulic geometry.
     :param heads: Current groundwater head per reach.
     :param upstream: Routed total end inflows.
-    :param lateral: Distributed reach inflows.
+    :param surface: Surface-water inputs and realized budgets per reach.
     :param exchange: Unperturbed aquifer-to-stream exchange.
     :param errors: Reach convergence flags.
     :param unit_conversion: Manning unit conversion.
@@ -497,8 +620,8 @@ def _scatter_exchange(
     if geometry[i, 4] == wp.float64(0.0):
         return
     perturbation = wp.float64(1.0e-4)
-    shifted = _reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], wp.max(lateral[i], -upstream[i]),
-                              unit_conversion, tolerance, max_iterations, channel, sections, modes)
+    shifted = _surface_reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], surface.forcing[i],
+                                       unit_conversion, tolerance, max_iterations, channel, sections, modes).hydraulic
     if shifted[5] != wp.float64(0.0):
         wp.atomic_max(failed, 0, 1)
         return
@@ -511,7 +634,7 @@ def _scatter_exchange(
 class SFRRouter:
     """Persistent rectangular reach routing on a Warp CPU or CUDA device."""
 
-    def __init__(self, *, geometry, levels, predecessors, mapping, inflow, lateral,
+    def __init__(self, *, geometry, levels, predecessors, mapping, inflow, surface_forcing,
                  unit_conversion, depth_tolerance, max_iterations, device, use_graph=True,
                  storage_weight=1., max_picard=100, diversion_values, diversion_offsets, diversion_priorities,
                  section_points, section_offsets, reach_status, constant_stage, edge_weights, diversion_targets):
@@ -522,7 +645,7 @@ class SFRRouter:
         :param predecessors: Incoming edge lists per reach.
         :param mapping: Owning flat groundwater cells or -1 for disabled exchange.
         :param inflow: External end inflows per reach.
-        :param lateral: Distributed inflows per reach.
+        :param surface_forcing: Rainfall, runoff and potential evaporation per reach.
         :param unit_conversion: Manning conversion factor.
         :param depth_tolerance: Native reach depth tolerance.
         :param max_iterations: Native reach iteration cap.
@@ -553,7 +676,9 @@ class SFRRouter:
         self.head = wp.zeros(shape=self.count, dtype=wp.float64, device=self.device)
         cells = np.where(np.asarray(mapping) >= 0, np.arange(self.count), -1).astype(np.int32)
         self.inflow = wp.array(data=inflow, dtype=wp.float64, device=self.device)
-        self.lateral = wp.array(data=lateral, dtype=wp.float64, device=self.device)
+        self.surface = SurfaceWater()
+        self.surface.forcing = wp.array(data=surface_forcing, dtype=wp.vec3d, device=self.device)
+        self.surface.budget = wp.empty_like(self.surface.forcing)
         self.depth = wp.empty(shape=self.count, dtype=wp.float64, device=self.device)
         self.upstream = wp.empty_like(self.depth)
         self.outflow = wp.empty_like(self.depth)
@@ -587,7 +712,7 @@ class SFRRouter:
         self.inputs = [wp.array(data=geometry, dtype=wp.float64, device=self.device),
                        self.connections,
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
-                       self.lateral, unit_conversion, depth_tolerance, max_iterations, self.channel, sections, self.modes]
+                       self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, sections, self.modes]
         self.groups = []
         first = 0
         while first < len(levels):
@@ -649,7 +774,7 @@ class SFRRouter:
         """
         self.evaluate(head=head)
         wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
-            inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.lateral,
+            inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.surface,
                     self.exchange, self.errors, *self.inputs[-6:], cells, failed])
 
 
@@ -668,10 +793,11 @@ def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp
         wp.atomic_add(totals, 1, rate)
 
 
-def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
-                 lateral, unit_conversion, depth_tolerance, max_iterations, device,
+def route_network(*, geometry, levels, predecessors, heads, connected, inflow,
+                 surface_forcing, unit_conversion, depth_tolerance, max_iterations, device,
                  diversion_values, diversion_offsets, diversion_priorities, section_points, section_offsets,
-                 reach_status, constant_stage, edge_weights, diversion_targets):
+                 reach_status, constant_stage, edge_weights, diversion_targets, previous, timestep,
+                 storage_weight, max_picard):
     """Evaluate one standalone reach network on a Warp device.
 
     :param geometry: Reach geometry in ``Reach`` field order.
@@ -680,7 +806,7 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
     :param heads: Head per reach.
     :param connected: Integer mask enabling groundwater exchange.
     :param inflow: External inflow per reach.
-    :param lateral: Distributed inflow per reach.
+    :param surface_forcing: Rainfall, runoff and potential evaporation per reach.
     :param unit_conversion: Manning unit conversion.
     :param depth_tolerance: Native maximum depth change.
     :param max_iterations: Native reach iteration limit.
@@ -694,22 +820,30 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
     :param constant_stage: Fixed-stage values per reach.
     :param edge_weights: Normal per-edge flow weights in incoming CSR order.
     :param diversion_targets: Receiving reach number for every diversion.
-    :return: Depth, upstream flow, outflow, groundwater exchange, diversion and other connection flows.
+    :param previous: Accepted channel state for transient routing.
+    :param timestep: Transient routing interval or None for steady routing.
+    :param storage_weight: Temporal kinematic wave weight.
+    :param max_picard: Kinematic and surface water iteration limits.
+    :return: Reach hydraulics, diagnostics, connection flows and surface budgets.
     :raises RuntimeError: If any reach fails to converge.
     """
     router = SFRRouter(geometry=geometry, levels=levels, predecessors=predecessors,
         mapping=np.where(connected, np.arange(len(heads)), -1).astype(np.int32),
-        inflow=inflow, lateral=lateral, unit_conversion=unit_conversion,
+        inflow=inflow, surface_forcing=surface_forcing, unit_conversion=unit_conversion,
         depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False,
         diversion_values=diversion_values, diversion_offsets=diversion_offsets, diversion_priorities=diversion_priorities,
         section_points=section_points, section_offsets=section_offsets, reach_status=reach_status,
-        constant_stage=constant_stage, edge_weights=edge_weights, diversion_targets=diversion_targets)
+        constant_stage=constant_stage, edge_weights=edge_weights, diversion_targets=diversion_targets,
+        storage_weight=1. if storage_weight is None else storage_weight, max_picard=max_picard)
+    router.update_channel(previous=previous, timestep=timestep)
     router.evaluate(head=wp.array(data=heads, dtype=wp.float64, device=router.device))
     errors = router.errors.numpy()
     if np.any(errors):
-        raise RuntimeError(f"SFR Warp steady solve failed at reaches {np.flatnonzero(errors).tolist()}")
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
+        raise SFRConvergenceError(f"SFR Warp solve failed at reaches {np.flatnonzero(errors).tolist()}")
     return (router.depth.numpy(), router.upstream.numpy(), router.outflow.numpy(), router.exchange.numpy(),
-            router.connections.diversion_rates.numpy(), router.connections.edge_rates.numpy())
+            router.connections.diversion_rates.numpy(), router.connections.edge_rates.numpy(),
+            router.diagnostics.numpy(), router.surface.budget.numpy())
 
 
 @wp.func

@@ -559,7 +559,7 @@ class NPF662Workspace:
                 router = SFRRouter(geometry=package.hydraulic_geometry(), levels=network.levels,
                     predecessors=network.predecessors,
                     mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
-                    inflow=package.inflow, lateral=package.lateral, unit_conversion=package.unit_conversion,
+                    inflow=package.inflow, surface_forcing=package.surface_forcing(), unit_conversion=package.unit_conversion,
                     depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations,
                     device=self.device, use_graph=package.use_graph,
                     storage_weight=package.storage_weight if package.storage_weight is not None else 1.,
@@ -570,7 +570,7 @@ class NPF662Workspace:
                     diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
             elif previous is not package:
                 router.inflow.assign(package.inflow)
-                router.lateral.assign(package.lateral)
+                router.surface.forcing.assign(package.surface_forcing())
                 router.modes.status.assign(package.reach_status)
                 router.modes.stage.assign(package.constant_stage)
                 if weights.size:
@@ -694,10 +694,11 @@ class NPF662Workspace:
         for router, package in zip(self.sfr_routers, case.sfr_packages, strict=True):
             upstream = router.upstream.numpy().copy()
             storage, residual, courant = router.diagnostics.numpy().T.copy()
+            rainfall, runoff, evaporation = router.surface.budget.numpy().T.copy()
             result = package.network.assemble_result(head_shape=self.shape, cells=router.mapping.numpy(),
                 status=package.reach_status, depth=router.depth.numpy().copy(), upstream=upstream,
                 outflow=router.outflow.numpy().copy(), exchange=router.exchange.numpy().copy(),
-                lateral=np.where(package.reach_status != 0, np.maximum(package.lateral, -upstream), 0.0),
+                rainfall=rainfall, runoff=runoff, evaporation=evaporation,
                 diversion=router.connections.diversion_rates.numpy().copy(),
                 edge_flows=router.connections.edge_rates.numpy().copy(), storage=storage, residual=residual, courant=courant)
             results.append(result)

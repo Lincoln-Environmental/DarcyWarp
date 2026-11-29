@@ -546,12 +546,12 @@ def _sfr_schedule(*, package, shape, nper):
         storage = bool(_data(package, 'storage', False))
         initial_stages = package.initialstages.get_data()
         stage = None
-        if initial_stages is not None:
+        if initial_stages is not None or package.blocks['initialstages'].loaded:
             if not storage:
                 raise ValueError('INITIALSTAGES requires STORAGE')
             stage = network.geometry[:, 2].copy()
             specified = set()
-            for record in initial_stages:
+            for record in () if initial_stages is None else initial_stages:
                 idx = int(record['ifno'])
                 if not 0 <= idx < count or idx in specified:
                     raise ValueError('duplicate or invalid reach in INITIALSTAGES')
@@ -585,7 +585,7 @@ def _sfr_schedule(*, package, shape, nper):
                             raise ValueError(f'unknown DIVERSION {key}')
                         index = diversion_index[diversion_ids[key]]
                         value = entry['sfrsetting_data_1']
-                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF', 'STATUS', 'STAGE',
+                    elif keyword not in {'INFLOW', 'RAINFALL', 'EVAPORATION', 'RUNOFF', 'STATUS', 'STAGE',
                                          'UPSTREAM_FRACTION', 'MANNING', 'BEDK'}:
                         raise ValueError(f'unsupported period setting {keyword} {value}')
                     inherited[reach, keyword, index] = (reach, keyword, value, index)
@@ -611,6 +611,8 @@ def _sfr_forcing(*, records, controls, series_values):
     network = controls['network']
     inflow = np.zeros(len(network.reaches))
     lateral = np.zeros_like(inflow)
+    rainfall = np.zeros_like(inflow)
+    evaporation = np.zeros_like(inflow)
     diversion_values = np.zeros(len(network.diversions))
     status = np.ones(len(inflow), dtype=np.int32)
     stage = network.geometry[:, 2].copy()
@@ -635,7 +637,9 @@ def _sfr_forcing(*, records, controls, series_values):
         elif keyword == 'DIVERSION':
             diversion_values[record['diversion_index']] = value
         elif keyword == 'RUNOFF':
-            lateral[index] += value
+            lateral[index] = value
+        elif keyword == 'EVAPORATION':
+            evaporation[index] = value
         elif keyword == 'STAGE':
             stage[index] = value
         elif keyword == 'UPSTREAM_FRACTION':
@@ -653,9 +657,10 @@ def _sfr_forcing(*, records, controls, series_values):
             width = reach.width
             if reach.cross_section:
                 width = reach.cross_section[-1][0] - reach.cross_section[0][0]
-            lateral[index] += value * reach.length * width
+            rainfall[index] = value * reach.length * width
     try:
         return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values,
+            rainfall=rainfall, evaporation=evaporation,
             reach_status=status, constant_stage=stage, manning_values=manning, bed_k_values=bed_k,
             **dict(controls, upstream_fraction=fractions))
     except ValueError as error:
@@ -1101,7 +1106,8 @@ def _sfr_step_output(*, schedules, results):
                 if package.package_type == 'sfr']
     return {package.package_name: {name: getattr(result, name).tolist()
                                   for name in ('stage', 'depth', 'upstream', 'outflow', 'exchange', 'outlet', 'lateral', 'diversion',
-                                               'storage', 'storage_volume', 'kinematic_residual', 'connection_flows')}
+                                               'storage', 'storage_volume', 'kinematic_residual', 'connection_flows',
+                                               'rainfall', 'runoff', 'evaporation')}
             for package, result in zip(packages, results, strict=True)}
 
 

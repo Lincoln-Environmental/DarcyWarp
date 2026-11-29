@@ -224,7 +224,8 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
              ncon, fraction, 0)
             for i, (cell, ncon, fraction) in enumerate(zip(cells, [2, 2, 2, 2], [1., 0.3, 0.7, 1.], strict=True))]
     cross_sections = None
-    first_period = [(0, 'INFLOW', 1.5), (2, 'RAINFALL', 0.0005)]
+    first_period = [(0, 'INFLOW', 1.5), (2, 'RAINFALL', 0.0005),
+                    (2, 'EVAPORATION', 0.0001), (1, 'RUNOFF', -0.01)]
     if tabular:
         table = [(0., 0.8, 1.), (0.2, 0.5, 1.2), (0.4, 0., 0.9),
                  (0.6, 0., 0.7), (0.8, 0.3, 1.5), (1., 0.7, 2.)]
@@ -259,7 +260,11 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
         np.testing.assert_allclose(result['exchange'], exchange['q'], atol=1.e-7, rtol=0.)
         np.testing.assert_allclose(result['outlet'], -outlet['q'], atol=1.e-7, rtol=0.)
         np.testing.assert_allclose(result['storage_volume'], channel_storage['VOLUME'], atol=2.e-5, rtol=0.)
-        lateral = np.array([0., 0., 0.1, 0.])
+        key = (step['kstp'] - 1, step['kper'] - 1)
+        for name, sign in (('rainfall', 1.), ('runoff', 1.), ('evaporation', -1.)):
+            native_surface = budgets.get_data(text=name.upper(), kstpkper=key)[0]['q']
+            np.testing.assert_allclose(result[name], sign * native_surface, atol=1.e-7, rtol=0.)
+        lateral = np.asarray(result['rainfall']) + result['runoff'] - result['evaporation']
         predicted = (np.asarray(result['upstream']) + lateral + result['exchange']
                      + np.asarray(result['storage']))
         np.testing.assert_allclose(result['outflow'], predicted, atol=1.e-8, rtol=0.)
