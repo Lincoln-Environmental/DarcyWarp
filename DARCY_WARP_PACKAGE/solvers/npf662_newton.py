@@ -775,20 +775,8 @@ class NPF662Workspace:
         :param case: Groundwater geometry and current SFR packages.
         :return: Stream budgets in package and reach order.
         """
-        results = []
-        for router, package in zip(self.sfr_routers, case.sfr_packages, strict=True):
-            upstream = router.upstream.numpy().copy()
-            storage, residual, courant = router.diagnostics.numpy().T.copy()
-            rainfall, runoff, evaporation = router.surface.budget.numpy().T.copy()
-            result = package.network.assemble_result(head_shape=self.shape, cells=router.mapping.numpy(),
-                status=package.reach_status, depth=router.depth.numpy().copy(), upstream=upstream,
-                outflow=router.outflow.numpy().copy(), exchange=router.exchange.numpy().copy(),
-                rainfall=rainfall, runoff=runoff, evaporation=evaporation,
-                diversion=router.connections.diversion_rates.numpy().copy(),
-                edge_flows=router.connections.edge_rates.numpy().copy(), storage=storage, residual=residual, courant=courant,
-                outlet=router.audit.outlet.numpy().copy(), storage_volume=router.audit.volume.numpy().copy())
-            results.append(result)
-        return tuple(results)
+        return tuple(router.read_result(package=package, head_shape=self.shape)
+                     for router, package in zip(self.sfr_routers, case.sfr_packages, strict=True))
 
     def chd_budget(self):
         totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)

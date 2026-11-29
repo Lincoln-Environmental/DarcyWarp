@@ -1225,6 +1225,23 @@ class SFRRouter:
                     surface_max=float(metrics[7]), depth_max=float(metrics[8]),
                     manning_bracket_failures=int(metrics[10]))
 
+    def read_result(self, *, package, head_shape):
+        """Read reach arrays from a checked endpoint in original package order.
+
+        :param package: Settings of the routed package.
+        :param head_shape: Groundwater shape including the leading layer axis.
+        :return: Network results with volumetric groundwater exchange.
+        """
+        storage, residual, courant = self.diagnostics.numpy().T.copy()
+        rainfall, runoff, evaporation = self.surface.budget.numpy().T.copy()
+        return package.network.assemble_result(head_shape=head_shape, cells=self.mapping.numpy(),
+            status=package.reach_status, depth=self.depth.numpy().copy(), upstream=self.upstream.numpy().copy(),
+            outflow=self.outflow.numpy().copy(), exchange=self.exchange.numpy().copy(),
+            rainfall=rainfall, runoff=runoff, evaporation=evaporation,
+            diversion=self.connections.diversion_rates.numpy().copy(),
+            edge_flows=self.connections.edge_rates.numpy().copy(), storage=storage, residual=residual,
+            courant=courant, outlet=self.audit.outlet.numpy().copy(), storage_volume=self.audit.volume.numpy().copy())
+
 
 @wp.kernel
 def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp.float64)):

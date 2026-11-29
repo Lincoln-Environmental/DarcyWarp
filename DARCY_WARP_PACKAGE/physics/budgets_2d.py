@@ -63,6 +63,7 @@ def compute_mass_balance_budget(
     local_flow_scale: bool = False,
     wel_entries=None,
     recharge_field=None,
+    sfr_rates=None,
 ) -> pd.DataFrame | tuple[dict, np.ndarray, np.ndarray, float]:
     """Compute the MF6-like discrete recharge, CHD, and GHB budget.
 
@@ -73,6 +74,8 @@ def compute_mass_balance_budget(
 
     :param wel_entries: Optional validated volumetric WEL entries.
     :param recharge_field: Pure areal recharge when WEL is present.
+    :param sfr_rates: Optional 2D fields of outward exchange, tangent, gross inflow
+        and gross outflow in volumetric units.
     :return: Package budget and optional physical cell diagnostics.
 
     With return_cells, component_budgets also groups external
@@ -246,8 +249,12 @@ def compute_mass_balance_budget(
         riv_in = float(np.sum(np.maximum(-q_riv, 0.0)))
         riv_net_out_positive = riv_out - riv_in
 
-    boundary_in = ghb_in + drn_in + riv_in
-    boundary_out = ghb_out + drn_out + riv_out
+    sfr_in = sfr_out = 0.
+    if sfr_rates is not None:
+        sfr_in = float(np.sum(sfr_rates[2], where=cell_is_interior))
+        sfr_out = float(np.sum(sfr_rates[3], where=cell_is_interior))
+    boundary_in = ghb_in + drn_in + riv_in + sfr_in
+    boundary_out = ghb_out + drn_out + riv_out + sfr_out
     other_in = rcha_in + boundary_in + wel_in
     other_out = rcha_out + boundary_out + wel_out
     free_other_in = rcha_in + boundary_in + free_wel_in
@@ -258,7 +265,7 @@ def compute_mass_balance_budget(
     total_out = other_out + chd_out
     in_minus_out = total_in - total_out
     free_balance = acceptance_in - acceptance_out
-    if wel_entries is not None:
+    if wel_entries is not None or sfr_rates is not None:
         from math import fsum
         # Gross package sums may cancel beyond representable head increments.
         # Keep signed conservation independent of that reporting scale.
@@ -266,7 +273,8 @@ def compute_mass_balance_budget(
             -float(np.sum(q_drn)) if q_drn is not None else 0.,
             -float(np.sum(q_riv)) if q_riv is not None else 0.,
             -float(np.sum(q_int_to_bc_l)), -float(np.sum(q_int_to_bc_r)),
-            -float(np.sum(q_int_to_bc_t)), -float(np.sum(q_int_to_bc_b))))
+            -float(np.sum(q_int_to_bc_t)), -float(np.sum(q_int_to_bc_b)),
+            -float(np.sum(sfr_rates[0])) if sfr_rates is not None else 0.))
         in_minus_out = free_balance
     throughflow = 0.5 * (total_in + total_out)
     imbalance_fraction = 0.0 if throughflow == 0.0 else in_minus_out / throughflow
@@ -289,6 +297,8 @@ def compute_mass_balance_budget(
         "ghb_net_out_positive": ghb_net_out_positive,
         "drn_net_out_positive": drn_net_out_positive, "riv_net_out_positive": riv_net_out_positive,
     }
+    if sfr_rates is not None:
+        row.update(sfr_in=sfr_in, sfr_out=sfr_out)
     if not return_cells:
         return pd.DataFrame([row])
 
@@ -307,6 +317,9 @@ def compute_mass_balance_budget(
         boundary_operand[mask_riv] += rc[mask_riv] * (
             np.abs(np.maximum(h_use[mask_riv], rb[mask_riv])) + np.abs(rs[mask_riv])
         )
+    if sfr_rates is not None:
+        residual -= sfr_rates[0]
+        diagonal += sfr_rates[1]
 
     if component_budgets:
         labels, count = _free_components(cell_is_interior, cond_e, cond_s)
@@ -325,6 +338,11 @@ def compute_mass_balance_budget(
                 external_gross += np.abs(q_riv)
                 if source_gross is not None:
                     acceptance_gross += np.abs(q_riv)
+            if sfr_rates is not None:
+                stream_gross = sfr_rates[2] + sfr_rates[3]
+                external_gross += stream_gross
+                if source_gross is not None:
+                    acceptance_gross += stream_gross
             component_operand = boundary_operand.copy()
             for first, second, conductance, out_first, out_second in (
                 (np.s_[:, :-1], np.s_[:, 1:], cond_e, q_int_to_bc_l, q_int_to_bc_r),
@@ -374,6 +392,11 @@ def compute_mass_balance_budget(
             gross += np.abs(q_riv)
             if source_gross is not None:
                 acceptance_flow += np.abs(q_riv)
+        if sfr_rates is not None:
+            stream_gross = sfr_rates[2] + sfr_rates[3]
+            gross += stream_gross
+            if source_gross is not None:
+                acceptance_flow += stream_gross
         operand = boundary_operand.copy()
         for first, second, transfer, conductance in (
             (np.s_[:, :-1], np.s_[:, 1:], q_l_to_r, cond_e),
@@ -429,7 +452,7 @@ def _rounded_cell_balances_close(*, residual, free, head, budget, local_limit, r
 
 def evaluate_picard_transient_balance(
     *, model, head, previous, conductivity, bottom, top, min_sat, dt, sy, ss,
-    storage_coeff, head_tolerance, relative_tolerance=1e-3, local_head_tolerance=None,
+    storage_coeff, head_tolerance, relative_tolerance=1e-3, local_head_tolerance=None, sfr_rates=None,
 ):
     """Evaluate the returned head with the physical recharge, faces and storage."""
     from DARCY_WARP_PACKAGE.physics.storage_2d import exact_unconfined_storage_terms
@@ -461,6 +484,7 @@ def evaluate_picard_transient_balance(
         dx=model.dx, wel_entries=model.wel_entries,
         recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
         ghb_factor=model.ghb_factor_host, return_cells=True, component_budgets=True, local_flow_scale=local_head_tolerance is not None,
+        sfr_rates=sfr_rates,
         **model._head_dependent_boundary_fields(),
     )
     residual -= storage_volume
@@ -521,6 +545,8 @@ def evaluate_picard_transient_balance(
                 source_cells = (budget['local_source_gross'] > 0.) & (storage_diagonal > 0.)
             else:
                 source_cells = (model.R_field_host != 0.0) & (storage_diagonal > 0.0)
+            if sfr_rates is not None:
+                source_cells |= ((sfr_rates[2] + sfr_rates[3]) > 0.) & (storage_diagonal > 0.)
             local_limit[source_cells] = np.minimum(local_limit[source_cells],
                                                     storage_diagonal[source_cells] * local_head_tolerance)
         elif np.isfinite(local_head_tolerance):
@@ -536,6 +562,8 @@ def evaluate_picard_transient_balance(
             degree[:-1, :] += south
             degree[1:, :] += south
             dead_end = (degree == 1) & (model.R_field_host == 0.0)
+            if sfr_rates is not None:
+                dead_end &= (sfr_rates[2] + sfr_rates[3]) == 0.
             for enabled, mask in ((model.use_ghb, model.gh_mask_host), (model.use_drn, model.drn_mask_host),
                                   (model.use_riv, model.riv_mask_host)):
                 if enabled and mask is not None:
@@ -560,12 +588,12 @@ def evaluate_picard_transient_balance(
 
 
 def evaluate_alternate_transient_balance(*, model, head, previous, conductivity, bottom, top,
-                                         min_sat, dt, sy, ss, budget_percent, head_tolerance=np.inf):
+                                         min_sat, dt, sy, ss, budget_percent, head_tolerance=np.inf, sfr_rates=None):
     """Check the nonlinear physical balance using the free-cell exchange rates."""
     return evaluate_picard_transient_balance(
         model=model, head=head, previous=previous, conductivity=conductivity, bottom=bottom, top=top,
         min_sat=min_sat, dt=dt, sy=sy, ss=ss, storage_coeff=None, head_tolerance=np.inf,
-        relative_tolerance=budget_percent / 100.0, local_head_tolerance=head_tolerance,
+        relative_tolerance=budget_percent / 100.0, local_head_tolerance=head_tolerance, sfr_rates=sfr_rates,
     )
 
 
