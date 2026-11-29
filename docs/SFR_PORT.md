@@ -105,6 +105,10 @@ scales quadratically in the worst case of a single serial chain.
 
 ## Verification scope
 
+The [follow-up audit](../benchmark_results/sfr_mf662_audit/e9bc166_followup.md)
+records the original reproducers, native parity gates and repeated timing
+measurements after `e9bc166`.
+
 The regression suite compares CPU and CUDA routing with native MF6 6.6.2
 for rectangular gaining, losing, dry and supply-limited reaches and coupled
 split/confluence models with shared groundwater cells. Additional tests
