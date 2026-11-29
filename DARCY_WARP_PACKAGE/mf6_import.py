@@ -1321,6 +1321,9 @@ def _import_solver_options(*, model, device, precision, solver_options):
             multigrid = dict(saved["multigrid"],
                 preconditioner_precision="float32" if precision == "mixed_fast" else "float64",
                 use_cuda_graph=True)
+            if (multigrid.get("cached_line_factors") and model.pass_through is not None
+                    and np.any(model.pass_through)):
+                multigrid.setdefault("pass_through_line_factors", True)
             options["npf_kcycle_controls"] = NPF662KCycleControls(**multigrid)
     if options.get("npf_newton_controls") is None:
         newton = NPF662NewtonControls(**saved["newton"])

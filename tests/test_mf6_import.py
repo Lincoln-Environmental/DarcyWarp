@@ -353,6 +353,7 @@ def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_
     report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
                            acceptance_mode='independent', verbose=False)
     assert report['accepted_steps'] == 3
+    assert report['resolved_solver_controls']['npf_kcycle_controls']['pass_through_line_factors']
     valid = domain > 0
     with (flopy.utils.HeadFile(archive / 'passage.hds', precision='double') as native,
           flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
@@ -618,7 +619,7 @@ def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_de
         types=wp.ones(shape=1, dtype=wp.int32, device=solver_device))
     controls = NPF662NewtonControls(line_search_steps=3)
     ordinary = search_direction(workspace=workspace, current=current, controls=controls)
-    routed = search_direction(workspace=workspace, current=current, controls=controls, routed_transient=True)
+    routed = search_direction(workspace=workspace, current=current, controls=controls, sfr_transient=True)
     assert ordinary['accepted'] and ordinary['alpha'] == .5
     assert routed['accepted'] and routed['alpha'] == 1.
     assert routed['mode'] == 'transient_physical_descent'

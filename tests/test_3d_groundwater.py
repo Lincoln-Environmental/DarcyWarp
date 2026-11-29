@@ -588,6 +588,46 @@ def test_cuda_transient_activation_seeds_only_when_needed(*, solver_device, monk
         assert calls == [] and info['active_set_seeds'] == []
 
 
+@pytest.mark.parametrize('precision', ['float64', 'float32'])
+def test_npf_line_preconditioner_solves_pass_through_column(*, solver_device, precision):
+    """Match the two free equations in a column with two skipped layers.
+
+    :param solver_device: Warp test device.
+    :param precision: Internal preconditioner precision.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleWorkspace
+
+    shape = (5, 1, 1)
+    active = np.array([1, 0, 1, 0, 1], dtype=np.int32).reshape(shape)
+    fixed = np.array([0, 0, 0, 0, 1], dtype=np.int32).reshape(shape)
+    storage = np.array([4., 0., 8., 0., 5.]).reshape(shape)
+    upper, lower = np.array([0, 2]), np.array([2, 4])
+    links = (upper, lower, np.array([3., 5.]))
+    faces = tuple(np.zeros(shape) for unused in range(6))
+    controls = NPF662KCycleControls(levels=1, pre_sweeps=0, coarse_sweeps=1, omega=1.,
+        cached_line_factors=True, device_hierarchy_build=True, preconditioner_precision=precision,
+        pass_through_line_factors=True)
+    workspace = NPF662KCycleWorkspace(faces=faces, active=active, fixed=fixed, device=solver_device,
+        controls=controls, storage_diag=storage, vertical_links=links)
+    try:
+        rhs = wp.array(data=[2., 0., 4., 0., 0.], dtype=wp.float64, device=solver_device)
+        diagonal = wp.ones(shape=5, dtype=wp.float64, device=solver_device)
+        free = wp.array(data=(active & ~fixed).ravel(), dtype=wp.int32, device=solver_device)
+        output = wp.zeros_like(rhs)
+        workspace.apply(vector=rhs, out=output, diagonal=diagonal, free=free)
+        expected = np.linalg.solve(np.array([[4., -3.], [-3., 8.]]), np.array([2., 4.]))
+        np.testing.assert_allclose(output.numpy(), [expected[0], 0., expected[1], 0., 0.],
+                                   rtol=0., atol=2.e-7)
+        fine = workspace.work_levels[0]
+        workspace._residual(level=fine)
+        np.testing.assert_allclose(fine['residual'].numpy(), 0., rtol=0., atol=1.e-6)
+    finally:
+        workspace.close()
+
+
 def test_fgmres_true_residual_stagnation_stops_before_budget():
     """Restart-2 GMRES on a cyclic permutation has no decreasing residual."""
     import warp as wp

@@ -1262,7 +1262,7 @@ def residual_merit(*,candidate,current):
 
 
 def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relative_tolerance=1e-8,
-                     polishing=False, routed_transient=False):
+                     polishing=False, sfr_transient=False):
     """Check a Newton direction against the coupled nonlinear residual.
 
     :param workspace: Accepted state and trial buffers with a linear correction.
@@ -1271,7 +1271,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     :param physical_tolerance: Absolute physical convergence tolerance.
     :param relative_tolerance: Relative physical convergence tolerance.
     :param polishing: Require an already physically acceptable trial to improve.
-    :param routed_transient: Use the transient routed sparse search safeguards
+    :param sfr_transient: Use the transient coupled SFR search safeguards
         for dry corrections and crossing between storage or saturation branches.
     :return: Proposed step length, acceptance and physical trial diagnostics.
     """
@@ -1280,7 +1280,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
                           workspace.residual, workspace.operator_tangent, workspace.left, workspace.dl,
                           workspace.dr, workspace.delta])
-    if not routed_transient:
+    if not sfr_transient:
         workspace.maximum.zero_()
         wp.launch(kernel=kernels.correction_max, dim=workspace.n,
                   inputs=[workspace.delta, workspace.maximum], device=workspace.device)
@@ -1327,7 +1327,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
             # Prefer a stronger, already tested flow descent over a nearly
             # stationary dual-merit step. Endpoint acceptance is unchanged.
             minimum_progress = 1. - controls.linear_minimum_reduction
-            if (routed_transient and not physically_accepted and best_flow_alpha is not None
+            if (sfr_transient and not physically_accepted and best_flow_alpha is not None
                     and value >= minimum_progress * threshold
                     and best_flow_rms < minimum_progress * trial['physical_rms']):
                 better = workspace.candidate(alpha=best_flow_alpha)
@@ -1590,7 +1590,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
         # The line search still evaluates every row of the coupled equations.
         search = search_direction(workspace=workspace, current=current, controls=controls,
             physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
-            routed_transient=workspace.transient and controls.sfr_cudss_first)
+            sfr_transient=workspace.transient)
         search['accepted'] &= search['metrics']['physical_rms'] < current['physical_rms']
         record['search'] = search
     record.update(metrics, recovery_seconds=perf_counter() - started)
@@ -1808,9 +1808,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if not direct_refresh and (workspace.transient or workspace.ghb_conductance is not None or workspace.has_head_dependent_boundary):
             storage_diagonal=workspace.previous_operator_tangent.numpy().reshape(case.active.shape)
         mg_faces = model._session.faces
+        vertical_links = None
         if workspace.has_vertical_links and not direct_refresh:
             upper, lower = model._session.vertical_links
             zp, zm = mg_faces[4].copy(), mg_faces[5].copy()
+            if mg_controls.pass_through_line_factors:
+                vertical_links = (upper, lower, zp.ravel()[upper])
             storage_diagonal = (np.zeros(case.active.shape) if storage_diagonal is None
                                 else np.array(storage_diagonal, copy=True))
             storage_diagonal.ravel()[upper] += zp.ravel()[upper]
@@ -1841,13 +1844,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 faces=mg_faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls):
             refresh_start=perf_counter()
             workspace.multigrid.refresh(faces=mg_faces,active=case.active,fixed=case.fixed,
-                storage_diag=storage_diagonal)
+                storage_diag=storage_diagonal,
+                vertical_link_values=None if vertical_links is None else vertical_links[2])
             mg_seconds=perf_counter()-refresh_start
             mg_reused=True;mg_values_refreshed=True
         if not mg_reused:
             if workspace.multigrid is not None:workspace.multigrid.close()
             workspace.multigrid=NPF662KCycleWorkspace(faces=mg_faces,active=case.active,
-                fixed=case.fixed,device=model.device,controls=mg_controls,storage_diag=storage_diagonal)
+                fixed=case.fixed,device=model.device,controls=mg_controls,storage_diag=storage_diagonal,
+                vertical_links=vertical_links)
             mg_seconds=workspace.multigrid.construction_seconds
         mg_start=(workspace.multigrid.applications,workspace.multigrid.cycles,workspace.multigrid.graph_replays)
     elif npf_preconditioner!='diagonal':raise ValueError('npf_preconditioner must be diagonal or kcycle')
@@ -1903,6 +1908,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     last_stream_recovery_outer = -1
     prioritize_routed = (controls.sfr_cudss_first and workspace.has_sfr
                          and wp.get_device(ident=workspace.device).is_cuda)
+    sfr_transient = workspace.has_sfr and workspace.transient
     stream_stage_tried = False
     local_regularised_updates = 0
     corrected_recovery_updates = 0
@@ -2182,7 +2188,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 continue
             search=search_direction(workspace=workspace,current=current,controls=controls,
                 physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
-                polishing=polishing)
+                polishing=polishing,sfr_transient=sfr_transient)
             backtracks+=max(len(search['trials'])-1,0)
             attempts.append(dict(direction=direction,preconditioner=pc_label,krylov=int(used),remaining=remaining,
                 achieved_scaled_l2=float(error),requested_scaled_l2=float(target),target_reached=bool(error<=target),
@@ -2225,7 +2231,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 best_rms = (min(current['physical_rms'], search['metrics']['physical_rms'])
                             if search['accepted'] else current['physical_rms'])
                 relaxed_search = search_direction(workspace=workspace, current=current, controls=controls,
-                    physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+                    physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
+                    sfr_transient=sfr_transient)
                 backtracks += max(len(relaxed_search['trials']) - 1, 0)
                 relaxed_search['accepted'] = (relaxed_search['accepted']
                     and relaxed_search['metrics']['physical_rms'] < best_rms)

@@ -98,6 +98,13 @@ already evaluated descent in the flow residual when the combined head and
 flow merit accepts only a nearly stationary step. Final head and flow
 acceptance still uses both established tests.
 
+Imported DIS models with pass-through cells use linked active-column
+factors when the selected profile caches vertical line factors. The fine
+grid includes skipped-layer connections in the line solve, residual, and
+correction energy. Coarse grids represent those links through their endpoint
+diagonals. An explicit `NPF662KCycleControls` can select
+`pass_through_line_factors=True` with `cached_line_factors=True`.
+
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 
 ```sh
