@@ -1,5 +1,5 @@
 """Device-resident endpoint Newton/GMRES for the pinned Cartesian contract."""
-from dataclasses import asdict,dataclass
+from dataclasses import asdict,dataclass,replace
 from functools import partial
 from time import perf_counter
 from warnings import warn
@@ -1451,6 +1451,38 @@ def routed_sfr_jacobian(*, case, head, metrics=None):
     return coo_matrix((data, (rows, columns)), shape=(head.size, head.size)).tocsr()
 
 
+def steady_sfr_stage_guess(*, case, head):
+    """Propose an initial head at the surface-water Manning stage for stiff exchange.
+
+    The proposal follows the steady SFR discharge initialization before
+    groundwater leakage. Its acceptance uses the original coupled equations.
+
+    :param case: Current unmodified groundwater and SFR equation inputs.
+    :param head: Committed groundwater head before the first nonlinear update.
+    :return: Candidate heads with a numerical guess at SFR-connected cells.
+    :raises SFRConvergenceError: If the initial Manning depths fail.
+    """
+    weighted = np.zeros(head.size)
+    weights = np.zeros(head.size)
+    for package in case.sfr_packages:
+        owner = package.network.groundwater_mapping(active=case.active, fixed=case.fixed)
+        geometry = package.hydraulic_geometry()
+        wettable = (owner >= 0) & (package.reach_status != 0) & (geometry[:, 4] > 0.)
+        if not np.any(wettable):
+            continue
+        initialization = replace(package, bed_k_values=np.zeros(len(owner)))
+        stages = initialization.evaluate(head=head, active=case.active, fixed=case.fixed, device='cpu').stage
+        geometry = geometry[wettable]
+        conductance = geometry[:, 0] * geometry[:, 1] * geometry[:, 4] / geometry[:, 3]
+        cells = owner[wettable]
+        np.add.at(weighted, cells, conductance * stages[wettable])
+        np.add.at(weights, cells, conductance)
+    candidate = np.array(head, copy=True, order='C')
+    flat = candidate.ravel()
+    np.divide(weighted, weights, out=flat, where=weights > 0.)
+    return candidate
+
+
 def stream_recovery_step(*, workspace, reference, case, current, controls,
                          physical_tolerance, relative_tolerance):
     """Try the routed SFR derivative after failure of the usual local direction.
@@ -1773,6 +1805,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     sparse_recovery_updates = 0
     sparse_recovery_seconds = 0.
     stream_recovery_records = []
+    stream_stage_tried = False
     local_regularised_updates = 0
     corrected_recovery_updates = 0
     ptc_enabled = (controls.ptc_recovery_fraction > 0. and initial_shift > 0. and method == 'fgmres'
@@ -2072,6 +2105,33 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         search.update(accepted=False, replaced_by_dbd=True)
                     attempts.append(dbd_attempt)
                     search = relaxed_search
+            if (workspace.has_sfr and not workspace.transient and outer == 0 and mode == 1
+                    and not stream_stage_tried and not polishing
+                    and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
+                stream_stage_tried = True
+                deferred_stage_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+                previous_head = workspace.head.numpy().reshape(workspace.shape)
+                try:
+                    guess = steady_sfr_stage_guess(case=case, head=previous_head)
+                    workspace.trial.assign(guess.ravel())
+                    candidate_metrics = workspace.evaluate(trial=True)
+                    best_rms = min(current['physical_rms'], search['metrics']['physical_rms']) if search['accepted'] else current['physical_rms']
+                    use_guess = (candidate_metrics['finite'] and candidate_metrics['physical_rms'] < best_rms
+                                 and residual_merit(candidate=candidate_metrics, current=current) < 1.)
+                    guess_search = dict(accepted=use_guess, alpha=1., mode='sfr_stage_initialization',
+                        metrics=candidate_metrics, trials=[], raw_max=float(np.max(np.abs(guess - previous_head))))
+                    attempts.append(dict(direction='sfr_stage_initialization', krylov=0, remaining=remaining,
+                                         search=guess_search))
+                    if use_guess:
+                        search.update(accepted=False, replaced_by_stream_stage=True)
+                        search = guess_search
+                except SFRConvergenceError as error:
+                    attempts.append(dict(direction='sfr_stage_initialization', krylov=0, remaining=remaining,
+                                         stopping=str(error)))
+                    use_guess = False
+                if not use_guess and deferred_stage_trial is not None:
+                    wp.copy(dest=workspace.trial, src=deferred_stage_trial)
+                    search['metrics'] = workspace.evaluate(trial=True)
             if (workspace.has_sfr and mode == 1 and not polishing and not stream_recovery_tried
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_recovery_tried = True

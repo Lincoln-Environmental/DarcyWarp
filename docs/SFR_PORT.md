@@ -177,13 +177,18 @@ A confined test with WEL injection and SFR as the only outlet closed
 reach continuity and matched the native heads within `1.52e-9 m` on both
 Warp backends. [Stream grounding comparison](../benchmark_results/sfr_mf662_audit/stream_grounding.json)
 
-The USGS `test029_lgrsfr_parent` standalone parent model remains open.
-Native MF6 completed the original steady step. Both Warp backends reached
-the nonlinear iteration limit. CUDA rejected an RMS groundwater residual
-of `0.811` in model flow units. Evaluating the original native head in the
-DarcyWarp reference gave RMS `1.85e-6`, above the DarcyWarp acceptance
-thresholds. Tighter FP64 Krylov solves also stalled from the original initial
-condition. [Parent-grid receipt](../benchmark_results/sfr_mf662_audit/lgr_parent.json)
+The unchanged USGS `test029_lgrsfr_parent` standalone parent now converges
+from its original initial heads on CPU and CUDA in 115 nonlinear iterations.
+When the first Newton update stalled, the solver proposed heads from the
+surface-water Manning stage and accepted the proposal only after checking
+the original coupled residual. The previous CUDA run stopped at groundwater
+RMS residual `0.811`. The new CUDA endpoint has groundwater RMS residual
+`2.35e-9` and maximum reach continuity residual `3.33e-16` in model flow units.
+The stock MF6 head comparison still exceeds the preferred absolute gate
+with a maximum difference of `1.93e-5` and RMS difference of `5.83e-7`.
+A separate native run with tighter IMS convergence controls and the same
+physical inputs gives maximum/RMS head differences of `1.85e-8`/`3.63e-10`
+on CPU and `1.84e-8`/`3.63e-10` on CUDA in model length units.
 
 The upstream example inventory also includes the following exclusions.
 
