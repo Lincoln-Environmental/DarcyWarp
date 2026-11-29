@@ -92,6 +92,11 @@ class NPF662Workspace:
         self.relaxation = None
         self.sparse_recovery_backends = {}
         self.free_count=int(np.sum((case.active!=0)&(case.fixed==0)))
+        active_count = int(np.count_nonzero(case.active))
+        active_rows = (np.flatnonzero(case.active).astype(np.int32)
+                       if wp.get_device(ident=self.device).is_cuda and 0 < active_count < self.n / 2
+                       else np.empty(0, dtype=np.int32))
+        self.active_rows = wp.array(data=active_rows, dtype=wp.int32, device=self.device)
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
             'storage_previous','storage_ss','storage_sy','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
             'principal','previous_storage_tangent','predictor_increment','predictor_older_increment'):
@@ -815,8 +820,9 @@ class NPF662Workspace:
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             wp.launch(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
-        wp.launch(kernel=kernels.physical_faces,dim=(self.n,3),inputs=[head,self.bottom,self.types,self.right,
-            self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial)],device=self.device)
+        face_row_count = self.active_rows.size or self.n
+        wp.launch(kernel=kernels.physical_faces,dim=(face_row_count,3),inputs=[head,self.bottom,self.types,self.right,
+            self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows],device=self.device)
         self.metric_partials.zero_()
         block_size=self.metric_block_size if (getattr(self,'device_native',False) or
             getattr(self,'device_tiled',False)) else self.n
@@ -828,6 +834,7 @@ class NPF662Workspace:
             if trial or not self._matches_sfr_activation(head=head):
                 self._route_sfr(head=head, trial=trial)
             self.sfr_activation_routed = False
+        row_count = self.n
         if self.has_head_dependent_boundary:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
             row_inputs.extend((
@@ -841,17 +848,20 @@ class NPF662Workspace:
                 self.trial_boundary_throughput if trial else self.boundary_throughput,
                 self.trial_boundary_tangent if trial else self.boundary_tangent,
                 self.trial_boundary_operator if trial else self.boundary_operator))
+            if tiled:
+                row_inputs.append(self.active_rows)
+                row_count = face_row_count
         else:
             row_kernel=kernels.physical_rows_tiled if tiled else kernels.physical_rows
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             row_kernel=kernels.physical_rows_ghb_tiled if tiled else kernels.physical_rows_ghb
             row_inputs.extend((self.ghb_conductance,self.ghb_head))
-        wp.launch(kernel=row_kernel,dim=self.n,inputs=row_inputs,
+        wp.launch(kernel=row_kernel,dim=row_count,inputs=row_inputs,
             device=self.device,block_dim=self.metric_block_size)
         metric_count = kernels.PHYSICAL_METRIC_COUNT
         wp.launch(kernel=kernels.combine_metrics_tiled if tiled else kernels.combine_physical_metrics,
             dim=256*metric_count if tiled else metric_count,
-            inputs=[self.metric_partials,self.metrics,(self.n+block_size-1)//block_size],device=self.device,block_dim=256)
+            inputs=[self.metric_partials,self.metrics,(row_count+block_size-1)//block_size],device=self.device,block_dim=256)
         if self.has_sfr:
             wp.launch(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
         self.residual_evaluations+=1

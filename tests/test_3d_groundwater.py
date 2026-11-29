@@ -628,6 +628,39 @@ def test_npf_line_preconditioner_solves_pass_through_column(*, solver_device, pr
         workspace.close()
 
 
+def test_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_device):
+    """Match the analytic budget when most grid locations are inactive.
+
+    :param solver_device: Warp test device.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    shape = (1, 3, 5)
+    free_cell, fixed_cell = (0, 1, 2), (0, 1, 3)
+    active = np.zeros(shape, dtype=np.int32)
+    active[free_cell] = active[fixed_cell] = 1
+    fixed = np.zeros(shape, dtype=np.int32)
+    fixed[fixed_cell] = 1
+    source = np.zeros(shape)
+    source[free_cell] = .3
+    interfaces = np.stack((np.ones(shape[1:]), np.zeros(shape[1:])))
+    with groundwater_model(device=solver_device, shape=shape, interfaces=interfaces,
+            active=active, bc_mask=fixed, bc_values=np.ones(shape), initial_head=np.full(shape, .4),
+            rhs=source, drn_entries=[(free_cell, 2., .2)]) as model:
+        head, info = model.solve(npf_newton_controls=NPF662NewtonControls(tiled_reductions=True))
+        workspace = model._session._npf662_workspace_holder['workspace']
+        if wp.get_device(ident=solver_device).is_cuda:
+            assert workspace.active_rows.size == 2
+    expected_head = (1. + 2. * .2 + .3) / 3.
+    assert info['converged']
+    assert head[free_cell] == pytest.approx(expected_head, abs=1.e-10)
+    assert info['device_final_metrics']['drn_outflow'] == pytest.approx(2. * (expected_head - .2), abs=1.e-10)
+    assert info['device_final_metrics']['chd_inflow'] == pytest.approx(1. - expected_head, abs=1.e-10)
+
+
 def test_fgmres_true_residual_stagnation_stops_before_budget():
     """Restart-2 GMRES on a cyclic permutation has no decreasing residual."""
     import warp as wp

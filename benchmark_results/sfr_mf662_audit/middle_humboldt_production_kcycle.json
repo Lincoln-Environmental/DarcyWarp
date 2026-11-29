@@ -995,5 +995,45 @@
       "passed": 138,
       "skipped": 5
     }
+  },
+  "active_row_assembly": {
+    "periods": [
+      98,
+      110
+    ],
+    "accepted_steps": 13,
+    "total_solve_seconds": 2.2388944240519777,
+    "accepted_step_wall_after_first_seconds": 4.174658182950225,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.019804995805207715,
+      "comparisons": 3249948
+    },
+    "regressions": {
+      "cuda": {
+        "passed": 182
+      },
+      "cpu": {
+        "passed": 169,
+        "skipped": 13
+      }
+    }
+  },
+  "local_sfr_jacobian_direct_diagnostic": {
+    "period": 98,
+    "converged": true,
+    "seconds": 5.742883425031323,
+    "outer_iterations": 9,
+    "krylov_iterations": 0
+  },
+  "checkpoint_write_experiment": {
+    "retained": false,
+    "checkpoint_total_seconds": 0.49650207615923136,
+    "accepted_steps": 13
+  },
+  "regional_target": {
+    "elapsed_seconds": 60,
+    "timesteps": 661,
+    "verified": false
   }
 }

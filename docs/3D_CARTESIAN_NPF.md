@@ -104,6 +104,8 @@ grid includes skipped-layer connections in the line solve, residual, and
 correction energy. Coarse grids represent those links through their endpoint
 diagonals. An explicit `NPF662KCycleControls` can select
 `pass_through_line_factors=True` with `cached_line_factors=True`.
+On sparse CUDA grids, the physical face and tiled boundary kernels use
+an active-cell worklist while preserving the original grid indexing.
 
 Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
 

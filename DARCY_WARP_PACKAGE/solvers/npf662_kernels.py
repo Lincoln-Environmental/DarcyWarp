@@ -30,8 +30,12 @@ def saturation_pair(head:wp.float64,bottom:wp.float64,dz:wp.float64,cell_type:in
 def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.float64),
     types:wp.array(dtype=wp.int32),right:wp.array2d(dtype=wp.int32),c0:wp.array2d(dtype=wp.float64),
     flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
-    dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),linearize:int):
-    i,axis=wp.tid()
+    dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),linearize:int,
+    active_rows: wp.array(dtype=wp.int32)):
+    slot, axis = wp.tid()
+    i = slot
+    if active_rows.shape[0] > 0:
+        i = active_rows[slot]
     j=right[i,axis]
     C=c0[i,axis]
     left_derivative=wp.float64(0.);right_derivative=wp.float64(0.);q=wp.float64(0.)
@@ -872,7 +876,8 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
     evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
     boundary_throughput:wp.array(dtype=wp.float64),
-    boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64)):
+    boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Tiled equivalent of :func:`physical_rows_drn_riv`.
 
     :param head: Current or trial groundwater heads.
@@ -908,9 +913,13 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
     :param operator_tangent: Storage plus boundary diagonal output.
+    :param active_rows: Optional flattened active-row worklist for a sparse grid.
     :return: None; outputs are written in place.
     """
-    i = wp.tid()
+    slot = wp.tid()
+    i = slot
+    if active_rows.shape[0] > 0:
+        i = active_rows[slot]
     drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
         drn_elevation, 0, i, drn_entry_rate)
     river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
@@ -935,7 +944,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
         values[4] += extra_in
         values[5] += extra_out
     for metric in range(PHYSICAL_METRIC_COUNT):
-        wp.tile_store(metrics, wp.tile_sum(wp.tile(values[metric])), offset=(i / block_size) * PHYSICAL_METRIC_COUNT + metric)
+        wp.tile_store(metrics, wp.tile_sum(wp.tile(values[metric])), offset=(slot / block_size) * PHYSICAL_METRIC_COUNT + metric)
 
 
 @wp.kernel
