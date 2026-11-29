@@ -368,7 +368,7 @@ def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_
             np.testing.assert_allclose(recharge, [0.6, 1.8], atol=1.e-12, rtol=0.)
 
 
-@pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry'])
+@pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry', 'extra_wet'])
 def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, invalid):
     """Use native-format records to detect drifting datum and invalid calculated heads.
 
@@ -395,6 +395,8 @@ def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, inva
                         heads[0, 0, 0] = np.nan
                     if invalid == 'dry':
                         heads[0, 0, 0] = -1.e30
+                    if invalid == 'extra_wet':
+                        heads[0, 0, 2] = 10.
                 _write_heads(stream=output, head=heads, active=np.ones(shape, dtype=bool),
                              kstp=index, kper=1, pertim=float(index), totim=float(index))
     head = compare_heads(calculated=actual, reference=native, floating_datum=True)
@@ -405,8 +407,16 @@ def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, inva
         assert head['maximum'] == pytest.approx(1.1)
         assert head['datum_adjusted_maximum'] == pytest.approx(1.)
         assert head['datum_drift_maximum'] == pytest.approx(1.)
-    elif invalid != 'missing':
+    elif invalid == 'nan':
         assert head['invalid_calculated_cells'] == 2
+    elif invalid == 'dry':
+        assert head['wetting_drying']['native_wet_darcywarp_dry'] == 2
+        assert head['invalid_calculated_cells'] == 0
+        assert not gate['head']['wetting_agrees']
+    elif invalid == 'extra_wet':
+        assert head['wetting_drying']['native_dry_darcywarp_wet'] == 2
+        assert head['invalid_calculated_cells'] == 0
+        assert not gate['head']['wetting_agrees']
 
 
 def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):

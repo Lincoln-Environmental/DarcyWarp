@@ -2,6 +2,7 @@
 """Time coupled DarcyWarp and MF6 runs and compare their saved SFR outputs."""
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ from time import perf_counter
 
 import numpy as np
 
-from DARCY_WARP_PACKAGE.mf6_import import load_mf6_workspace, run_mf6_model
+from DARCY_WARP_PACKAGE.mf6_import import UnsupportedMF6Model, import_simulation, load_mf6_workspace, run_mf6_model
 from DARCY_WARP_PACKAGE.validation.npf662_mf6 import pinned_native_executable
 
 
@@ -33,17 +34,54 @@ def errors(*, actual, reference):
                 reference_peak=float(np.max(np.abs(reference))))
 
 
-def compare_heads(*, calculated, reference, floating_datum=False, floating_components=None):
+def _head_state(*, head, active, saturation):
+    """Classify active outputs using physical saturation and MF6 dry sentinels."""
+    finite = np.isfinite(head) & (np.abs(head) < 1.e20)
+    marker = active & (head == -1.e30)
+    invalid = active & ~(finite | marker)
+    dry = marker.copy()
+    if saturation is not None:
+        dry |= active & finite & (saturation == 0.)
+        invalid |= active & (~np.isfinite(saturation) | (saturation < 0.) | (saturation > 1.))
+        invalid |= marker & (saturation > 0.)
+    wet = active & ~invalid & ~dry
+    return finite, wet, dry & ~invalid, invalid, marker
+
+
+def _saturation(*, head, model, records=None):
+    """Use provisional NPF saturation from heads, superseded by saved DATA-SAT."""
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
+
+    bottom = model.interfaces[1:]
+    thickness = np.where(model.active, model.interfaces[:-1] - bottom, 1.)
+    physical_head = np.where(np.isfinite(head) & (np.abs(head) < 1.e20), head, bottom)
+    sat, _ = quadratic_saturation_derivative(head=physical_head, bottom=bottom, thickness=thickness,
+                                             cell_type=model.cell_type)
+    sat[head == -1.e30] = 0.
+    if records:
+        values = records[0]
+        nodes = values['node'] - 1
+        if (np.any(nodes < 0) or np.any(nodes >= head.size)
+                or np.unique(nodes).size != nodes.size):
+            raise ValueError('Invalid native DATA-SAT nodes')
+        sat.flat[nodes] = values['sat']
+    return sat
+
+
+def compare_heads(*, calculated, reference, model=None, native_budget=None,
+                  floating_datum=False, floating_components=None):
     """Compare saved, common accepted head records with no full-history allocation.
 
     :param calculated: DarcyWarp accepted or partial HEAD file.
     :param reference: Native HEAD file.
+    :param model: Optional imported DIS and NPF geometry to distinguish physical dryness.
+    :param native_budget: Optional MF6 CBC containing saved DATA-SAT records.
     :param floating_datum: The entire valid model has one proven floating component.
     :param floating_components: Integer grid of proven floating labels, with -1 for grounded cells.
     :return: Raw and adjusted errors, datum drift, and matching-record validity.
     :raises ValueError: If the datum selection is ambiguous or the component grid is invalid.
     """
-    from flopy.utils import HeadFile
+    from flopy.utils import CellBudgetFile, HeadFile
 
     if floating_datum and floating_components is not None:
         raise ValueError('Specify a whole-model floating datum or component labels')
@@ -51,35 +89,88 @@ def compare_heads(*, calculated, reference, floating_datum=False, floating_compo
     component_field = None if floating_components is None else np.asarray(floating_components)
     if component_field is not None and (component_field.dtype.kind not in 'iu' or np.any(component_field < -1)):
         raise ValueError('Floating component labels must be integers greater than or equal to -1')
-    with HeadFile(calculated, precision='double') as actual, HeadFile(reference, precision='double') as native:
+    if native_budget is not None and model is None:
+        raise ValueError('DIS and NPF geometry are required for native DATA-SAT')
+    thickness = None if model is None else model.interfaces[:-1] - model.interfaces[1:]
+    budget_reader = nullcontext() if native_budget is None else CellBudgetFile(native_budget, precision='double')
+    with (HeadFile(calculated, precision='double') as actual,
+          HeadFile(reference, precision='double') as native, budget_reader as budget):
         actual_keys = set(actual.get_kstpkper())
         native_keys = native.get_kstpkper()
         common = [key for key in native_keys if key in actual_keys]
+        sat_keys = (set(budget.get_kstpkper()) if budget is not None
+                    and 'DATA-SAT' in {name.strip() for name in budget.get_unique_record_names(decode=True)}
+                    else set())
         count = 0
         invalid_calculated = 0
         invalid_native = 0
         mismatched_shapes = 0
+        mismatched_times = 0
+        actual_times = dict(zip(actual.get_kstpkper(), actual.get_times()))
+        native_times = dict(zip(native_keys, native.get_times()))
         squared = 0.0
         maximum = 0.0
         gauge_squared = 0.0
         gauge_maximum = 0.0
         offsets = {}
         datum_drift = 0.
+        wet_counts = dict(both_wet=0, both_dry=0, native_wet_darcywarp_dry=0, native_dry_darcywarp_wet=0,
+                          inactive=0, vertical_pass_through=0, invalid=0,
+                          native_dry_sentinel=0, darcywarp_dry_sentinel=0,
+                          native_finite_dry=0, darcywarp_finite_dry=0)
+        saturation_steps = 0
+        thickness_square = thickness_max = 0.
+        thickness_count = 0
+        wet_square = wet_max = 0.
         for key in common:
+            if not np.isclose(actual_times[key], native_times[key], rtol=1e-7, atol=1e-12):
+                mismatched_times += 1
+                continue
             observed = native.get_data(kstpkper=key)
             groundwater = actual.get_data(kstpkper=key)
-            if groundwater.shape != observed.shape:
+            if groundwater.shape != observed.shape or (model is not None and model.shape != observed.shape):
                 mismatched_shapes += 1
                 continue
             if component_field is not None and component_field.shape != observed.shape:
                 raise ValueError('Floating component labels must match the native grid')
-            native_finite = np.isfinite(observed)
-            invalid_native += int(np.count_nonzero(~native_finite))
-            # Native inactive and dry sentinels have magnitudes above the
-            # physical head range. Calculated sentinels cannot match a wet cell.
-            present = native_finite & (np.abs(observed) < 1.e20)
-            valid = present & np.isfinite(groundwater) & (np.abs(groundwater) < 1.e20)
-            invalid_calculated += int(np.count_nonzero(present & ~valid))
+            if model is None:
+                pass_through = np.zeros(observed.shape, dtype=bool)
+                active = (observed != 1.e30) | (groundwater != 1.e30)
+                native_sat = actual_sat = None
+            else:
+                active = model.active
+                pass_through = (np.zeros_like(active) if model.pass_through is None else model.pass_through)
+                records = budget.get_data(kstpkper=key, text='DATA-SAT') if key in sat_keys else None
+                saturation_steps += bool(records)
+                native_sat = _saturation(head=observed, model=model, records=records)
+                actual_sat = _saturation(head=groundwater, model=model)
+            nfinite, nwet, ndry, nbad, nmarker = _head_state(head=observed, active=active, saturation=native_sat)
+            afinite, awet, adry, abad, amarker = _head_state(head=groundwater, active=active, saturation=actual_sat)
+            nbad |= ~np.isfinite(observed)
+            abad |= ~np.isfinite(groundwater)
+            invalid_native += int(np.count_nonzero(nbad))
+            invalid_calculated += int(np.count_nonzero(abad))
+            both_wet = nwet & awet
+            for label, mask in dict(both_wet=both_wet, both_dry=ndry & adry,
+                    native_wet_darcywarp_dry=nwet & adry, native_dry_darcywarp_wet=ndry & awet,
+                    inactive=~active & ~pass_through, vertical_pass_through=pass_through,
+                    invalid=nbad | abad, native_dry_sentinel=nmarker, darcywarp_dry_sentinel=amarker,
+                    native_finite_dry=ndry & nfinite, darcywarp_finite_dry=adry & afinite).items():
+                wet_counts[label] += int(np.count_nonzero(mask))
+            if np.any(both_wet):
+                difference = groundwater[both_wet] - observed[both_wet]
+                wet_square += float(np.sum(difference ** 2))
+                wet_max = max(wet_max, float(np.max(np.abs(difference))))
+            if thickness is not None:
+                saturated = active & ~(nbad | abad)
+                if np.any(saturated):
+                    difference = (actual_sat[saturated] - native_sat[saturated]) * thickness[saturated]
+                    thickness_square += float(np.sum(difference ** 2))
+                    thickness_max = max(thickness_max, float(np.max(np.abs(difference))))
+                    thickness_count += difference.size
+            # Retain the established comparison of all reported finite heads,
+            # including Newton heads below the cell bottom.
+            valid = active & nfinite & afinite & ~(nbad | abad)
             if np.any(valid):
                 delta = groundwater[valid] - observed[valid]
                 maximum = max(maximum, float(np.max(np.abs(delta))))
@@ -98,9 +189,16 @@ def compare_heads(*, calculated, reference, floating_datum=False, floating_compo
                     gauge_squared += float(np.sum(centred ** 2))
         comparison = dict(steps=len(common), reference_steps=len(native_keys), count=count,
                           invalid_calculated_cells=invalid_calculated, invalid_native_cells=invalid_native,
-                          mismatched_shapes=mismatched_shapes,
+                          mismatched_shapes=mismatched_shapes, mismatched_times=mismatched_times,
+                          wetting_drying=wet_counts,
                           maximum=maximum if count else None,
                           rms=float(np.sqrt(squared / count)) if count else None)
+        if wet_counts['both_wet']:
+            comparison['both_wet_heads'] = dict(maximum=wet_max,
+                rms=float(np.sqrt(wet_square / wet_counts['both_wet'])), count=wet_counts['both_wet'])
+        if thickness_count:
+            comparison['saturated_thickness'] = dict(count=thickness_count, maximum=thickness_max,
+                rms=float(np.sqrt(thickness_square / thickness_count)), native_data_sat_steps=saturation_steps)
         if adjust and count:
             comparison.update(datum_adjusted_maximum=gauge_maximum,
                               datum_adjusted_rms=float(np.sqrt(gauge_squared / count)),
@@ -118,7 +216,7 @@ def compare_sfr(*, model, steps, topology):
     """
     from flopy.utils import CellBudgetFile, HeadFile, Mf6Obs
 
-    lookup = {(step['kstp'] - 1, step['kper'] - 1): step for step in steps}
+    lookup = {(step['kstp'] - 1, step['kper'] - 1): step for step in steps if 'sfr_reaches' in step}
     result = {}
     directory = Path(model.model_ws)
     quantities = {'GWF': ('exchange', 1.), 'EXT-OUTFLOW': ('outlet', -1.),
@@ -258,11 +356,15 @@ def comparison_gates(*, run, expected_steps, length_units, head_atol, stream_ato
         metrics = (head['maximum'], head['rms'], head_error, head.get('datum_adjusted_rms', head['rms']),
                    head.get('datum_drift_maximum', 0.))
         valid = bool(head['count'] and not any(head.get(key, 0) for key in
-            ('invalid_calculated_cells', 'invalid_native_cells', 'mismatched_shapes'))
+            ('invalid_calculated_cells', 'invalid_native_cells', 'mismatched_shapes', 'mismatched_times'))
             and all(value is not None and np.isfinite(value) for value in metrics))
-        head_gate = dict(passed=valid and head_error <= head_limit and head['steps'] == head['reference_steps'],
+        wetting = head.get('wetting_drying', {})
+        wetting_agrees = not (wetting.get('native_wet_darcywarp_dry', 0)
+                              or wetting.get('native_dry_darcywarp_wet', 0))
+        head_gate = dict(passed=valid and wetting_agrees and head_error <= head_limit
+                         and head['steps'] == head['reference_steps'],
                          limit=head_limit, error=head_error, units=str(length_units or 'model units'),
-                         datum_adjusted='datum_adjusted_maximum' in head, valid=valid)
+                         datum_adjusted='datum_adjusted_maximum' in head, valid=valid, wetting_agrees=wetting_agrees)
     stream_gates = {}
     for package, outputs in run['sfr'].items():
         for label, data in outputs.items():
@@ -310,10 +412,19 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
         raise RuntimeError(f'MODFLOW failed. See {output / "native.log"}')
     simulation = load_mf6_workspace(directory=model_directory)
     model = simulation.get_model()
+    try:
+        imported_model = import_simulation(simulation)
+    except UnsupportedMF6Model:
+        imported_model = None
     expected_steps = int(np.sum(simulation.tdis.perioddata.get_data()['nstp']))
     length_units = model.get_package('dis').length_units.get_data() if model.get_package('dis') else None
     heads = model.output.head()
     reference = Path(heads.filename) if heads is not None else None
+    oc = model.get_package('oc')
+    budget_record = None if oc is None else oc.budget_filerecord.get_data()
+    native_budget = None if budget_record is None else Path(model.model_ws) / str(budget_record[0][0])
+    if native_budget is not None and (not native_budget.is_file() or not native_budget.stat().st_size):
+        native_budget = None
     result = dict(native=dict(version=version, sha256=checksum, build=build,
                               end_to_end_seconds=native_elapsed), runs={})
     if native_timing_listing is not None:
@@ -331,7 +442,7 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
         started = perf_counter()
         try:
             report = run_mf6_model(model_directory=model_directory, output_directory=run_output,
-                                   device=device, reference_head_file=reference, verbose=False,
+                                   device=device, verbose=False,
                                    acceptance_mode=acceptance_mode, acceptance_interval=acceptance_interval,
                                    sfr_routing_backend=routing_backend)
         except (RuntimeError, ValueError) as error:
@@ -348,7 +459,8 @@ def benchmark(*, model_directory, output, executable, devices, native_timeout=No
         head_file = run_output / 'darcywarp.hds'
         if not head_file.is_file():
             head_file = run_output / 'darcywarp.hds.partial'
-        head = (compare_heads(calculated=head_file, reference=reference, floating_datum=floating_datum)
+        head = (compare_heads(calculated=head_file, reference=reference, model=imported_model,
+                              native_budget=native_budget, floating_datum=floating_datum)
                 if reference is not None and steps and head_file.is_file() else None)
         result['runs'][device] = dict(acceptance_mode=acceptance_mode, routing_backend=routing_backend,
             import_seconds=report.get('import_seconds'), setup_seconds=sum(step.get('numerical_setup_seconds') or 0. for step in steps),

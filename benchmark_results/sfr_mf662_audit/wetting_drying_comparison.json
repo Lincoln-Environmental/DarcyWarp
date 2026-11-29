@@ -1,0 +1,109 @@
+{
+  "middle_humboldt": {
+    "steps": 11,
+    "reference_steps": 661,
+    "count": 2749956,
+    "invalid_calculated_cells": 0,
+    "invalid_native_cells": 0,
+    "mismatched_shapes": 0,
+    "mismatched_times": 0,
+    "wetting_drying": {
+      "both_wet": 1967461,
+      "both_dry": 782495,
+      "native_wet_darcywarp_dry": 0,
+      "native_dry_darcywarp_wet": 0,
+      "inactive": 5772833,
+      "vertical_pass_through": 770803,
+      "invalid": 0,
+      "native_dry_sentinel": 0,
+      "darcywarp_dry_sentinel": 0,
+      "native_finite_dry": 782495,
+      "darcywarp_finite_dry": 782495
+    },
+    "maximum": 0.06154049662563921,
+    "rms": 8.752004627085388e-05,
+    "both_wet_heads": {
+      "maximum": 0.006462154872679093,
+      "rms": 6.765172578124067e-05,
+      "count": 1967461
+    },
+    "saturated_thickness": {
+      "count": 2749956,
+      "maximum": 0.0011192515545442826,
+      "rms": 3.577317206620907e-05,
+      "native_data_sat_steps": 0
+    }
+  },
+  "test028_sfr_rewet_nr": {
+    "cpu": {
+      "steps": 41,
+      "reference_steps": 41,
+      "count": 2583,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 2433,
+        "both_dry": 150,
+        "native_wet_darcywarp_dry": 0,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 0,
+        "vertical_pass_through": 0,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 150,
+        "darcywarp_finite_dry": 150
+      },
+      "maximum": 5.526167214942035e-07,
+      "rms": 5.4873214584622094e-08,
+      "both_wet_heads": {
+        "maximum": 5.526167214942035e-07,
+        "rms": 5.341573055483348e-08,
+        "count": 2433
+      },
+      "saturated_thickness": {
+        "count": 2583,
+        "maximum": 5.526172740244473e-07,
+        "rms": 3.1633842435417405e-08,
+        "native_data_sat_steps": 0
+      }
+    },
+    "cuda_0": {
+      "steps": 41,
+      "reference_steps": 41,
+      "count": 2583,
+      "invalid_calculated_cells": 0,
+      "invalid_native_cells": 0,
+      "mismatched_shapes": 0,
+      "mismatched_times": 0,
+      "wetting_drying": {
+        "both_wet": 2433,
+        "both_dry": 150,
+        "native_wet_darcywarp_dry": 0,
+        "native_dry_darcywarp_wet": 0,
+        "inactive": 0,
+        "vertical_pass_through": 0,
+        "invalid": 0,
+        "native_dry_sentinel": 0,
+        "darcywarp_dry_sentinel": 0,
+        "native_finite_dry": 150,
+        "darcywarp_finite_dry": 150
+      },
+      "maximum": 5.52663577790824e-07,
+      "rms": 5.4874874634588474e-08,
+      "both_wet_heads": {
+        "maximum": 5.52663577790824e-07,
+        "rms": 5.341706561276559e-08,
+        "count": 2433
+      },
+      "saturated_thickness": {
+        "count": 2583,
+        "maximum": 5.526641303210678e-07,
+        "rms": 3.163480128955731e-08,
+        "native_data_sat_steps": 0
+      }
+    }
+  }
+}
