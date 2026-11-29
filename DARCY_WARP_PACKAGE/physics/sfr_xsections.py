@@ -27,20 +27,23 @@ class PackedSections:
 
 
 @wp.func
-def section_terms(depth: wp.float64, reach: ReachHydraulics) -> wp.vec4d:
+def section_terms(depth: wp.float64, reach: ReachHydraulics, include_conveyance: bool = False) -> wp.vec4d:
     """Evaluate the native wetted area, perimeter, width and conveyance.
 
     :param depth: Water depth relative to the bottom of the cross section.
     :param reach: Hydraulic geometry and optional station intervals.
-    :return: Area, perimeter, top width and unsmoothed Manning discharge.
+    :param include_conveyance: Also calculate the unsmoothed Manning discharge.
+    :return: Area, perimeter, top width and discharge, with zero for unrequested discharge.
     """
     zero = wp.float64(0.0)
     two_thirds = wp.float64(2.0) / wp.float64(3.0)
     if reach.last - reach.first < 2:
         wetted = wp.max(depth, zero)
         width = wp.float64(reach.width)
-        return wp.vec4d(width * wetted, width, width,
-                        wp.float64(reach.manning) * width * wetted ** (wp.float64(1.0) + two_thirds))
+        discharge = zero
+        if include_conveyance:
+            discharge = wp.float64(reach.manning) * width * wetted ** (wp.float64(1.0) + two_thirds)
+        return wp.vec4d(width * wetted, width, width, discharge)
 
     area = wp.float64(0.0)
     perimeter = wp.float64(0.0)
@@ -71,9 +74,9 @@ def section_terms(depth: wp.float64, reach: ReachHydraulics) -> wp.vec4d:
         area += slice_area
         perimeter += face
         width += wet_length
-        if face > zero and slice_area > zero:
+        if include_conveyance and face > zero and slice_area > zero:
             conveyance += slice_area * (slice_area / face) ** two_thirds / left[2]
     discharge = wp.float64(0.0)
-    if perimeter > zero:
+    if include_conveyance and perimeter > zero:
         discharge = reach.manning * conveyance
     return wp.vec4d(area, perimeter, width, discharge)

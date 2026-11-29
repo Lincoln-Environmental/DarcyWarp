@@ -98,7 +98,7 @@ def _discharge(depth: wp.float64, reach: ReachHydraulics) -> wp.float64:
     """
     if depth <= wp.float64(0.0):
         return wp.float64(0.0)
-    return _smooth(depth) * section_terms(depth, reach)[3]
+    return _smooth(depth) * section_terms(depth, reach, True)[3]
 
 
 @wp.func
@@ -179,9 +179,9 @@ def solve_reach_steady(
             next_loss = total
             if loss < total and wp.abs(upper - lower) < tolerance * wp.float64(1.0e-6):
                 next_depth = _depth(midpoint - half * next_loss, reach, tolerance, max_iterations)
-        hydraulic_depth = _depth(midpoint - half * next_loss, reach, tolerance, max_iterations)
         error = wp.abs(change)
         if bisect:
+            hydraulic_depth = _depth(midpoint - half * next_loss, reach, tolerance, max_iterations)
             change = next_depth - hydraulic_depth
             if lower_residual * change < zero:
                 upper = next_depth

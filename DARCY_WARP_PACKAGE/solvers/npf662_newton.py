@@ -648,7 +648,12 @@ class NPF662Workspace:
                     self.activation_head, has_ghb, int(self.has_head_dependent_boundary),
                     self.previous_ghb_operator], device=self.device)
 
-    def boundary_budget(self):
+    def boundary_budget(self, *, sfr_endpoint_ready=False):
+        """Reduce the accepted groundwater boundary rates.
+
+        :param sfr_endpoint_ready: Whether the shared routing scratch holds the final heads.
+        :return: Gross and net boundary exchange rates.
+        """
         result = dict(ghb_inflow=0.,ghb_outflow=0.,ghb_net=0.,
                       drn_inflow=0.,drn_outflow=0.,drn_net=0.,
                       riv_inflow=0.,riv_outflow=0.,riv_net=0.)
@@ -687,7 +692,8 @@ class NPF662Workspace:
 
             self.sfr_totals.zero_()
             for router in self.sfr_routers:
-                router.evaluate(head=self.head)
+                if not sfr_endpoint_ready:
+                    router.evaluate(head=self.head)
                 wp.launch(kernel=sum_exchange, dim=router.count, device=self.device,
                           inputs=[router.exchange, self.sfr_totals])
             inflow, outflow = self.sfr_totals.numpy()
@@ -2019,7 +2025,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
     # Rejected trials have separate flux, derivative and storage buffers.
-    if not controls.reuse_trial_state:current=workspace.evaluate(trial=False,linearize=True)
+    sfr_endpoint_ready = not controls.reuse_trial_state
+    if sfr_endpoint_ready:
+        current = workspace.evaluate(trial=False, linearize=True)
     if wp.get_device(ident=model.device).is_cuda:wp.synchronize_device(device=model.device)
     iteration_finished = perf_counter()
     seconds = iteration_finished - start
@@ -2035,6 +2043,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if nullspace_datum:
             workspace.head.assign(datum_head.ravel())
             current = workspace.evaluate(trial=False, linearize=True)
+            sfr_endpoint_ready = True
             head = workspace.head.numpy().reshape(case.active.shape).copy()
     datum_refined = False
     if not workspace.transient and case.ghb_conductance is not None:
@@ -2042,6 +2051,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if corrected is not None:
             workspace.trial.assign(corrected.ravel())
             refined_metrics = workspace.evaluate(trial=True, linearize=True)
+            sfr_endpoint_ready = False
             refined_checks, unused = reference.evaluate(head=corrected,
                 physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
             if (refined_checks['independent_accepted'] and device_accepted(metrics=refined_metrics,
@@ -2049,6 +2059,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 current = workspace.accept_trial(metrics=refined_metrics)
                 head = workspace.head.numpy().reshape(case.active.shape).copy()
                 datum_refined = True
+                sfr_endpoint_ready = True
     device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
     certificate = workspace.final_certificate() if device_native else None
     independent_performed = (workspace.has_sfr or not device_native
@@ -2056,7 +2067,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if independent_performed and head is None:
         head = workspace.head.numpy().reshape(case.active.shape).copy()
     solution_finished = perf_counter()
-    ghb_budget = workspace.boundary_budget()
+    ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready)
     chd_budget = workspace.chd_budget()
     current = dict(current, **chd_budget, **ghb_budget,
                    free_boundary_inflow=current['boundary_inflow'], free_boundary_outflow=current['boundary_outflow'],
