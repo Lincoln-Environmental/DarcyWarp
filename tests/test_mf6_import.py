@@ -594,10 +594,13 @@ def test_transient_line_search_recovers_with_physical_flow_descent(solver_device
     assert search["metrics"]["physical_rms"] == .25
 
 
-def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_device):
+@pytest.mark.parametrize('first_imbalance,trials', [(.1, 2), (.01, 1)])
+def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_device, first_imbalance, trials):
     """Keep the tested flow descent when the joint merit barely improves.
 
     :param solver_device: Warp test device.
+    :param first_imbalance: Relative imbalance of the first trial.
+    :param trials: Evaluations required to accept the flow descent.
     :return: None.
     """
     from types import SimpleNamespace
@@ -607,9 +610,9 @@ def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_de
     def candidate(*, alpha):
         flow, head = (.25, 2.) if alpha == 1. else (.999, .999)
         return dict(finite=True, physical_rms=flow, acceptance_head_residual_rms=head,
-                    relative_cell_imbalance=.1, gross_throughput=1.)
+                    relative_cell_imbalance=first_imbalance if alpha == 1. else .1, gross_throughput=1.)
 
-    current = dict(finite=True, physical_rms=1., acceptance_head_residual_rms=1.)
+    current = dict(finite=True, physical_rms=1., acceptance_head_residual_rms=1., relative_cell_imbalance=.1)
     workspace = SimpleNamespace(device=solver_device, n=1, transient=True, candidate=candidate,
         maximum=wp.zeros(shape=1, dtype=wp.float64, device=solver_device),
         correction_limits=wp.zeros(shape=2, dtype=wp.float64, device=solver_device),
@@ -624,6 +627,7 @@ def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_de
     assert routed['accepted'] and routed['alpha'] == 1.
     assert routed['mode'] == 'transient_physical_descent'
     assert routed['metrics']['physical_rms'] == .25
+    assert len(routed['trials']) == trials
 
 
 def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, monkeypatch):

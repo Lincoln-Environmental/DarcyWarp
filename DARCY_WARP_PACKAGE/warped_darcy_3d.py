@@ -1129,6 +1129,19 @@ class WarpDarcySolver3D:
         self._session.update_rhs(source)
         self._volumetric_source = volumetric
 
+    def _update_rhs_and_wel(self, *, rhs, entries) -> None:
+        """Replace simultaneous volumetric and well forcing in one assembly.
+
+        :param rhs: Signed volumetric field supplied by the importer.
+        :param entries: Replacement explicit well entries or None.
+        :return: None.
+        """
+        volumetric, recharge, wells, source = self._prepare_sources(
+            rhs=rhs, R_field=self._recharge_rate, wel_entries=entries,
+            active=self._active, bc_mask=self._bc_mask)
+        self._session.update_rhs(source)
+        self._store_source_components(volumetric, recharge, wells)
+
     def update_initial_head(self, initial_head: np.ndarray | None) -> None:
         """Update the persistent initial guess without rebuilding faces."""
         if self._session is None:

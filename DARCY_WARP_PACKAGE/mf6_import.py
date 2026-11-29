@@ -1167,8 +1167,7 @@ def _update_forcing(*, solver, forcing, previous_ghb):
     :return: Whether the new forcing enables any GHB entries.
     """
     solver.update_boundary_values(bc_values=forcing['bc_values'])
-    solver.update_rhs(rhs=forcing['rhs'])
-    solver.update_wel(entries=forcing['wel_entries'])
+    solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=forcing['wel_entries'])
     solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
     has_ghb = forcing['ghb_conductance'] is not None
     if has_ghb:

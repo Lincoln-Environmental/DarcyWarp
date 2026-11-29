@@ -333,6 +333,7 @@ def prepare_next_step(*, workspace, sources, index, dt, area, activation_head=No
     """Freeze the accepted previous head and recompute storage/scaling in place."""
     wp.copy(dest=workspace.storage_previous, src=workspace.head)
     sources.apply(workspace, index)
+    workspace.gross_source_adjustment = None
     workspace.storage_factor = area/dt
     wp.launch(kernel=kernels.storage_terms, dim=workspace.n,
         inputs=[workspace.storage_previous, workspace.storage_previous, workspace.bottom, workspace.thickness,

@@ -164,6 +164,7 @@ class NPF662Workspace:
             self.well_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.source_gross = None
         self.source_gross_correction = wp.zeros(1, dtype=wp.float64, device=self.device)
+        self.gross_source_adjustment = None
         self.zero = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
         # Combined previous-state restraint diagonal shared by GHB-only and
         # DRN/RIV workspaces; singular boundary-dominated rows stay nonsingular.
@@ -338,6 +339,7 @@ class NPF662Workspace:
             else:
                 self.source_gross.assign(gross.ravel())
         self.source.assign(case.source.ravel())
+        self.gross_source_adjustment = None
         self.prescribed.assign(case.values.ravel())
         if not static_reused:
             self.free.assign(((case.active!=0)&(case.fixed==0)).astype(np.int32).ravel())
@@ -857,10 +859,12 @@ class NPF662Workspace:
         m=self.metrics.numpy()
         gross_correction = 0.
         if self.source_gross is not None:
-            self.source_gross_correction.zero_()
-            wp.launch(kernel=kernels.gross_source_correction, dim=self.n,
-                inputs=[self.source, self.source_gross, self.free, self.source_gross_correction], device=self.device)
-            gross_correction = float(self.source_gross_correction.numpy()[0])
+            if self.gross_source_adjustment is None:
+                self.source_gross_correction.zero_()
+                wp.launch(kernel=kernels.gross_source_correction, dim=self.n,
+                    inputs=[self.source, self.source_gross, self.free, self.source_gross_correction], device=self.device)
+                self.gross_source_adjustment = float(self.source_gross_correction.numpy()[0])
+            gross_correction = self.gross_source_adjustment
         count=max(self.free_count,1)
         result=dict(physical_rms=float(np.sqrt(m[0]/count)),head_residual_rms=float(np.sqrt(m[2]/count)),
             acceptance_head_residual_rms=float(np.sqrt(m[9]/count)),
@@ -1321,6 +1325,11 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
             accepted = physically_accepted and descends
         else:
             accepted = physically_accepted or descends
+        if (sfr_transient and not accepted and not polishing and trial['finite']
+                and trial['physical_rms'] < .5 * flow_scale
+                and trial['relative_cell_imbalance'] < .5 * current['relative_cell_imbalance']):
+            return dict(accepted=True, alpha=alpha, mode='transient_physical_descent',
+                        metrics=trial, trials=rows, raw_max=maximum)
         if accepted:
             # Across a saturation transition, a change in the hydraulic
             # diagonal can increase the head metric even as flow closes.
