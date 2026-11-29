@@ -231,11 +231,13 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
         flopy.mf6.ModflowUtlsfrtab(gwf, nrow=len(table), ncol=3, filename='channel.tab', table=table)
         cross_sections = [(2, 'channel.tab')]
         first_period.append((2, 'INFLOW', 2.))
+    final_period = [(0, 'INFLOW', 0.8), (1, 'UPSTREAM_FRACTION', .6),
+                    (2, 'UPSTREAM_FRACTION', .4), (1, 'MANNING', .025), (3, 'BEDK', .003)]
     flopy.mf6.ModflowGwfsfr(gwf, pname='stream', nreaches=4, packagedata=data,
         storage=storage or None, crosssections=cross_sections,
         initialstages=[(i, 10.7 - 0.1 * i) for i in range(4)] if storage else None,
         connectiondata=[(0, -1, -2), (1, 0, -3), (2, 0, -3), (3, 1, 2)],
-        perioddata={0: first_period, 2: [(0, 'INFLOW', 0.8)]},
+        perioddata={0: first_period, 2: final_period},
         maximum_depth_change=1.e-7 if tabular else 1.e-10, maximum_iterations=200,
         stage_filerecord='sfr.stg', budget_filerecord='sfr.cbc', save_flows=True)
     flopy.mf6.ModflowGwfoc(gwf, head_filerecord='aquifer.hds', budget_filerecord='aquifer.cbc',

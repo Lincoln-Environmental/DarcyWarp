@@ -225,7 +225,6 @@ class ReachConnections:
     diversion_values: wp.array(dtype=wp.float64)
     diversion_rates: wp.array(dtype=wp.float64)
     remaining: wp.array(dtype=wp.float64)
-    ordinary_scale: wp.array(dtype=wp.float64)
     edge_rates: wp.array(dtype=wp.float64)
 
 
@@ -373,7 +372,7 @@ def _route_reach(
             rate = connections.diversion_rates[diversion]
         else:
             parent = connections.parents[j]
-            rate = connections.remaining[parent] * connections.fractions[j] * connections.ordinary_scale[parent]
+            rate = connections.remaining[parent] * connections.fractions[j]
         connections.edge_rates[j] = rate
         qu += rate
     upstream[i] = qu
@@ -515,7 +514,7 @@ class SFRRouter:
     def __init__(self, *, geometry, levels, predecessors, mapping, inflow, lateral,
                  unit_conversion, depth_tolerance, max_iterations, device, use_graph=True,
                  storage_weight=1., max_picard=100, diversion_values, diversion_offsets, diversion_priorities,
-                 section_points, section_offsets, reach_status, constant_stage, ordinary_scale, diversion_targets):
+                 section_points, section_offsets, reach_status, constant_stage, edge_weights, diversion_targets):
         """Upload network geometry, CSR and forcing and allocate routing outputs.
 
         :param geometry: Reach geometry in ``Reach`` field order.
@@ -538,7 +537,7 @@ class SFRRouter:
         :param section_offsets: CSR section offsets by reach.
         :param reach_status: Active, inactive and fixed-stage reach status codes.
         :param constant_stage: Current fixed-stage values per reach.
-        :param ordinary_scale: Normalization for remaining ordinary outflow.
+        :param edge_weights: Normal per-edge flow weights in incoming CSR order.
         :param diversion_targets: Receiving reach number for every diversion.
         :return: None.
         """
@@ -549,7 +548,7 @@ class SFRRouter:
         offsets = np.zeros(self.count + 1, dtype=np.int32)
         np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
         edges = [edge for incoming in predecessors for edge in incoming]
-        parents, fractions, diversion_indices = zip(*edges) if edges else ((), (), ())
+        parents, unused_fractions, diversion_indices = zip(*edges) if edges else ((), (), ())
         self.mapping = wp.array(data=mapping, dtype=wp.int32, device=self.device)
         self.head = wp.zeros(shape=self.count, dtype=wp.float64, device=self.device)
         cells = np.where(np.asarray(mapping) >= 0, np.arange(self.count), -1).astype(np.int32)
@@ -570,7 +569,7 @@ class SFRRouter:
         self.connections = ReachConnections()
         self.connections.offsets = wp.array(data=offsets, dtype=wp.int32, device=self.device)
         self.connections.parents = wp.array(data=np.asarray(parents, dtype=np.int32), dtype=wp.int32, device=self.device)
-        self.connections.fractions = wp.array(data=np.asarray(fractions), dtype=wp.float64, device=self.device)
+        self.connections.fractions = wp.array(data=edge_weights, dtype=wp.float64, device=self.device)
         self.connections.diversion_indices = wp.array(data=np.asarray(diversion_indices, dtype=np.int32), dtype=wp.int32, device=self.device)
         self.connections.diversion_offsets = wp.array(data=diversion_offsets, dtype=wp.int32, device=self.device)
         self.connections.diversion_priorities = wp.array(data=diversion_priorities, dtype=wp.int32, device=self.device)
@@ -578,7 +577,6 @@ class SFRRouter:
         self.connections.diversion_values = wp.array(data=diversion_values, dtype=wp.float64, device=self.device)
         self.connections.diversion_rates = wp.empty_like(self.connections.diversion_values)
         self.connections.remaining = wp.empty_like(self.depth)
-        self.connections.ordinary_scale = wp.array(data=ordinary_scale, dtype=wp.float64, device=self.device)
         self.connections.edge_rates = wp.empty(shape=len(edges), dtype=wp.float64, device=self.device)
         self.modes = ReachModes()
         self.modes.status = wp.array(data=reach_status, dtype=wp.int32, device=self.device)
@@ -673,7 +671,7 @@ def sum_exchange(exchange: wp.array(dtype=wp.float64), totals: wp.array(dtype=wp
 def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
                  lateral, unit_conversion, depth_tolerance, max_iterations, device,
                  diversion_values, diversion_offsets, diversion_priorities, section_points, section_offsets,
-                 reach_status, constant_stage, ordinary_scale, diversion_targets):
+                 reach_status, constant_stage, edge_weights, diversion_targets):
     """Evaluate one standalone reach network on a Warp device.
 
     :param geometry: Reach geometry in ``Reach`` field order.
@@ -694,7 +692,7 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
     :param section_offsets: CSR offsets by reach.
     :param reach_status: Per-reach status codes.
     :param constant_stage: Fixed-stage values per reach.
-    :param ordinary_scale: Normalization of ordinary downstream fractions.
+    :param edge_weights: Normal per-edge flow weights in incoming CSR order.
     :param diversion_targets: Receiving reach number for every diversion.
     :return: Depth, upstream flow, outflow, groundwater exchange, diversion and other connection flows.
     :raises RuntimeError: If any reach fails to converge.
@@ -705,7 +703,7 @@ def route_steady(*, geometry, levels, predecessors, heads, connected, inflow,
         depth_tolerance=depth_tolerance, max_iterations=max_iterations, device=device, use_graph=False,
         diversion_values=diversion_values, diversion_offsets=diversion_offsets, diversion_priorities=diversion_priorities,
         section_points=section_points, section_offsets=section_offsets, reach_status=reach_status,
-        constant_stage=constant_stage, ordinary_scale=ordinary_scale, diversion_targets=diversion_targets)
+        constant_stage=constant_stage, edge_weights=edge_weights, diversion_targets=diversion_targets)
     router.evaluate(head=wp.array(data=heads, dtype=wp.float64, device=router.device))
     errors = router.errors.numpy()
     if np.any(errors):

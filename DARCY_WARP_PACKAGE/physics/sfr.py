@@ -12,7 +12,7 @@ is its negative. This module does not change the native NPF/STO operator.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import math
 
@@ -543,6 +543,11 @@ class SFRNetwork:
                                              for parent, fraction, diversion in incoming], dtype=np.int32)
         self.connection_offsets = np.zeros(n + 1, dtype=np.int32)
         np.cumsum([len(incoming) for incoming in self.predecessors], out=self.connection_offsets[1:])
+        self.connection_targets = np.repeat(np.arange(n), np.diff(self.connection_offsets))
+        self.connection_fractions = np.asarray([fraction for incoming in self.predecessors
+                                                for parent, fraction, diversion in incoming], dtype=np.float64)
+        self.ordinary_edges = np.asarray([diversion < 0 for incoming in self.predecessors
+                                         for parent, fraction, diversion in incoming], dtype=bool)
         indegree = np.array([len(parents) for parents in self.predecessors], dtype=np.int64)
         level = [int(index) for index in np.flatnonzero(indegree == 0)]
         self.levels = []
@@ -595,21 +600,29 @@ class SFRNetwork:
                 cells[index] = np.ravel_multi_index(cell, active.shape)
         return cells
 
-    def active_connections(self, *, status):
+    def connection_weights(self, *, status, upstream_fraction=None):
         """Determine ordinary split normalizers from the active receivers.
 
         :param status: Integer status per reach, with zero for inactive reaches.
-        :return: Normalization factors for each reach's ordinary downstream flow.
+        :param upstream_fraction: Optional MODFLOW upstream fraction per receiving reach.
+        :return: Normalized, per-edge weights in incoming CSR order.
+        :raises ValueError: If specified MF6 fractions have an invalid sum.
         """
-        totals = np.zeros(len(self.reaches))
-        for destination, incoming in enumerate(self.predecessors):
-            if status[destination] == 0:
-                continue
-            for parent, fraction, diversion in incoming:
-                if diversion < 0:
-                    totals[parent] += fraction
-        scales = np.divide(1., totals, out=np.zeros_like(totals), where=totals > 0.)
-        return scales
+        receiving = status[self.connection_targets] != 0
+        sources = self.connection_sources
+        fractions = self.connection_fractions
+        if upstream_fraction is not None:
+            fractions = upstream_fraction[self.connection_targets]
+            edge_count = np.bincount(sources[receiving], minlength=len(self.reaches))
+            total = np.bincount(sources[receiving], weights=fractions[receiving], minlength=len(self.reaches))
+            if np.any((edge_count > 0) & (np.abs(total - 1.) > 1.e-6)):
+                raise ValueError('SFR USTRF must sum to one over active downstream connections')
+            diverted_receiver = receiving & ~self.ordinary_edges
+            if np.any(diverted_receiver & (fractions != 0.) & (edge_count[sources] > 1)):
+                raise ValueError('SFR diversion destinations require zero USTRF when other downstream connections exist')
+        ordinary = np.where(receiving & self.ordinary_edges, fractions, 0.)
+        totals = np.bincount(sources, weights=ordinary, minlength=len(self.reaches))
+        return np.divide(ordinary, totals[sources], out=np.zeros_like(ordinary), where=totals[sources] > 0.)
 
     def solve_steady(self, heads, *, inflow, lateral, active=None, fixed=None,
                      unit_conversion=1.0, depth_tolerance=1.0e-10,
@@ -633,7 +646,8 @@ class SFRNetwork:
 
     def _route(self, *, heads, inflow, lateral, active, fixed, unit_conversion, depth_tolerance,
                max_iterations, device=None, previous=None, timestep=None, storage_weight=1., max_picard=100,
-               diversion_values=None, reach_status=None, constant_stage=None, ordinary_scale=None):
+               diversion_values=None, reach_status=None, constant_stage=None, edge_weights=None,
+               hydraulic_reaches=None):
         """Route the reach network with optional previous kinematic state.
 
         :param heads: 2D or 3D groundwater head grid.
@@ -652,7 +666,8 @@ class SFRNetwork:
         :param diversion_values: Diversion flow values in network diversion order.
         :param reach_status: Per-reach status, with zero inactive and negative fixed stage.
         :param constant_stage: Specified stages of fixed-stage reaches.
-        :param ordinary_scale: Per-reach scale for ordinary downstream connection fractions.
+        :param edge_weights: Active downstream weights in incoming CSR order.
+        :param hydraulic_reaches: Reach properties including current period BEDK and MANNING.
         :return: Per-reach solution and cell-aggregated groundwater RHS.
         :raises ValueError: If forcing, masks or controls are invalid.
         :raises RuntimeError: If a reach fails to converge.
@@ -690,7 +705,9 @@ class SFRNetwork:
         if reach_status is None:
             reach_status = np.ones(n, dtype=np.int32)
             constant_stage = self.geometry[:, 2]
-            ordinary_scale = self.active_connections(status=reach_status)
+            edge_weights = self.connection_weights(status=reach_status)
+        if hydraulic_reaches is None:
+            hydraulic_reaches = self.reaches
         edge_flows = np.zeros(len(self.connection_sources))
         diversion = np.zeros(len(self.diversions))
         realised_lateral = np.zeros_like(lateral)
@@ -709,16 +726,16 @@ class SFRNetwork:
                         continue
                     for index, (parent, fraction, edge) in enumerate(self.predecessors[i], self.connection_offsets[i]):
                         rate = (diversion[edge] if edge >= 0 else
-                                remaining[parent] * fraction * ordinary_scale[parent])
+                                remaining[parent] * edge_weights[index])
                         edge_flows[index] = rate
                         upstream[i] += rate
                     realised_lateral[i] = max(lateral[i], -upstream[i])
-                    options = dict(reach=self.reaches[i], upstream=upstream[i], lateral=realised_lateral[i],
+                    options = dict(reach=hydraulic_reaches[i], upstream=upstream[i], lateral=realised_lateral[i],
                                    head=reach_heads[i], connected=bool(connected[i]),
                                    unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
                                    max_iterations=max_iterations)
                     if reach_status[i] < 0:
-                        result = solve_fixed_stage(reach=self.reaches[i], stage=constant_stage[i],
+                        result = solve_fixed_stage(reach=hydraulic_reaches[i], stage=constant_stage[i],
                             head=reach_heads[i], connected=bool(connected[i]), supply=upstream[i] + realised_lateral[i])
                     elif timestep is None:
                         result = solve_steady_reach(**options)
@@ -740,17 +757,20 @@ class SFRNetwork:
                     courant[i] = result.courant
         else:
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import route_steady
+            geometry = self.geometry.copy()
+            geometry[:, 4] = [reach.bed_k for reach in hydraulic_reaches]
+            geometry[:, 6] = [reach.manning_n for reach in hydraulic_reaches]
             depth, upstream, outflow, exchange, diversion, edge_flows = route_steady(
-                geometry=self.geometry, levels=self.levels,
+                geometry=geometry, levels=self.levels,
                 predecessors=self.predecessors, heads=reach_heads,
                 connected=connected, inflow=inflow, lateral=lateral,
                 unit_conversion=unit_conversion, depth_tolerance=depth_tolerance,
                 max_iterations=max_iterations, device=device, diversion_values=diversion_values,
                 diversion_offsets=self.diversion_offsets, diversion_priorities=self.diversion_priorities,
                 section_points=self.section_points, section_offsets=self.section_offsets,
-                reach_status=reach_status, constant_stage=constant_stage, ordinary_scale=ordinary_scale,
+                reach_status=reach_status, constant_stage=constant_stage, edge_weights=edge_weights,
                 diversion_targets=np.array([target for source, target, priority in self.diversions], dtype=np.int32))
-            realised_lateral = np.maximum(lateral, -upstream)
+            realised_lateral = np.where(reach_status != 0, np.maximum(lateral, -upstream), 0.)
         return self.assemble_result(head_shape=heads.shape, cells=cells, status=reach_status, depth=depth,
             upstream=upstream, outflow=outflow, exchange=exchange, lateral=realised_lateral, diversion=diversion,
             edge_flows=edge_flows, storage=storage, residual=residual, courant=courant)
@@ -809,6 +829,9 @@ class SFRPackage:
     :param diversion_values: Native diversion settings in network diversion order.
     :param reach_status: Per-reach status codes (active=1, inactive=0, fixed stage=-1).
     :param constant_stage: Specified stages of fixed-stage reaches.
+    :param upstream_fraction: Optional native receiving fractions per reach.
+    :param manning_values: Optional period Manning coefficients in reach order.
+    :param bed_k_values: Optional period streambed conductivity in reach order.
     :param storage_weight: Enable channel storage with the specified temporal weight.
     :param initial_stage: Optional initial stage per reach. The default is the bed surface.
     :param max_picard: Native exchange Picard iteration limit.
@@ -826,6 +849,9 @@ class SFRPackage:
     diversion_values: np.ndarray | None = None
     reach_status: np.ndarray | None = None
     constant_stage: np.ndarray | None = None
+    upstream_fraction: np.ndarray | None = None
+    manning_values: np.ndarray | None = None
+    bed_k_values: np.ndarray | None = None
     storage_weight: float | None = None
     initial_stage: np.ndarray | None = None
     max_picard: int = 100
@@ -863,6 +889,18 @@ class SFRPackage:
         for name, array in zip(('reach_status', 'constant_stage'), (status, stages), strict=True):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+        for name in ('upstream_fraction', 'manning_values', 'bed_k_values'):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            array = np.array(value, dtype=np.float64, copy=True)
+            if (array.shape != (n,) or not np.all(np.isfinite(array) & (array >= 0.))
+                    or (name == 'manning_values' and np.any(array <= 0.))
+                    or (name == 'upstream_fraction' and np.any(array > 1.))):
+                raise ValueError(f'Invalid SFR {name} data')
+            array.setflags(write=False)
+            object.__setattr__(self, name, array)
+        self.connection_weights()
         if (not math.isfinite(self.unit_conversion) or self.unit_conversion <= 0.0
                 or not math.isfinite(self.depth_tolerance) or self.depth_tolerance <= 0.0
                 or isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int)
@@ -896,6 +934,38 @@ class SFRPackage:
                                         unit_conversion=self.unit_conversion)
         return ChannelState(upstream=flows, downstream=flows, network_id=self.network.fingerprint)
 
+    def connection_weights(self):
+        """Return incoming CSR normal weights for the current status and USTRF.
+
+        :return: Per-edge routed fractions, zero for diversions.
+        """
+        return self.network.connection_weights(status=self.reach_status, upstream_fraction=self.upstream_fraction)
+
+    def hydraulic_reach(self, *, index):
+        """Read reach geometry with the current Manning and bed K values.
+
+        :param index: Zero-based reach index.
+        :return: Reach parameters for the current physical equation.
+        """
+        reach = self.network.reaches[index]
+        if self.manning_values is None and self.bed_k_values is None:
+            return reach
+        return replace(reach,
+            manning_n=reach.manning_n if self.manning_values is None else self.manning_values[index],
+            bed_k=reach.bed_k if self.bed_k_values is None else self.bed_k_values[index])
+
+    def hydraulic_geometry(self):
+        """Build an upload table for current reach roughness and conductivity.
+
+        :return: Reach geometry in the router's column order.
+        """
+        geometry = self.network.geometry.copy()
+        if self.manning_values is not None:
+            geometry[:, 6] = self.manning_values
+        if self.bed_k_values is not None:
+            geometry[:, 4] = self.bed_k_values
+        return geometry
+
     def evaluate(self, *, head, active, fixed, device=None):
         """Route the complete package at a groundwater trial or endpoint.
 
@@ -908,13 +978,13 @@ class SFRPackage:
         """
         if device is not None and self.timestep is not None:
             raise ValueError('Use the coupled SFR router for device-resident transient evaluation')
-        scales = self.network.active_connections(status=self.reach_status)
         return self.network._route(heads=head, inflow=self.inflow, lateral=self.lateral,
             active=active, fixed=fixed, unit_conversion=self.unit_conversion,
             depth_tolerance=self.depth_tolerance, max_iterations=self.max_iterations, previous=self.previous,
             timestep=self.timestep, storage_weight=self.storage_weight, max_picard=self.max_picard,
             diversion_values=self.diversion_values, reach_status=self.reach_status, constant_stage=self.constant_stage,
-            ordinary_scale=scales, device=device)
+            edge_weights=self.connection_weights(), device=device,
+            hydraulic_reaches=tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches))))
 
 
 def sfr_groundwater_terms(*, packages, head, active, fixed):
@@ -941,11 +1011,12 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
         # sfr_fn holds routed upstream flows fixed for its local perturbation.
         perturbation = 1.0e-4
         for i in selected:
-            options = dict(reach=package.network.reaches[i], upstream=result.upstream[i], lateral=result.lateral[i],
+            reach = package.hydraulic_reach(index=i)
+            options = dict(reach=reach, upstream=result.upstream[i], lateral=result.lateral[i],
                 head=head.ravel()[cells[i]] + perturbation, unit_conversion=package.unit_conversion,
                 depth_tolerance=package.depth_tolerance, max_iterations=package.max_iterations)
             if package.reach_status[i] < 0:
-                shifted = solve_fixed_stage(reach=package.network.reaches[i], stage=package.constant_stage[i],
+                shifted = solve_fixed_stage(reach=reach, stage=package.constant_stage[i],
                     head=head.ravel()[cells[i]] + perturbation, connected=True,
                     supply=result.upstream[i] + result.lateral[i])
             elif package.timestep is None:
@@ -1029,13 +1100,14 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
             allocated = min(available, requested)
         expected_diversions[index] = allocated
         remaining[origin] -= allocated
-    ordinary_scale = network.active_connections(status=package.reach_status)
-    for index, reach in enumerate(network.reaches):
+    edge_weights = package.connection_weights()
+    for index in range(count):
+        reach = package.hydraulic_reach(index=index)
         if not working[index]:
             continue
         for edge, (origin, fraction, diversion) in enumerate(network.predecessors[index], network.connection_offsets[index]):
             expected_edges[edge] = (expected_diversions[diversion] if diversion >= 0 else
-                                    remaining[origin] * fraction * ordinary_scale[origin])
+                                    remaining[origin] * edge_weights[edge])
         qu, qd, lat = result.upstream[index], result.outflow[index], result.lateral[index]
         gain = result.exchange[index]
         depth = result.depth[index]

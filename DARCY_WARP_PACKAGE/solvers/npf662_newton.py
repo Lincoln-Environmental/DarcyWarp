@@ -554,9 +554,9 @@ class NPF662Workspace:
                         package.use_graph, package.storage_weight, package.max_picard)
             key = (index, network, controls)
             previous, router = cached.get(key, (None, None))
-            scale = network.active_connections(status=package.reach_status)
+            weights = package.connection_weights()
             if router is None:
-                router = SFRRouter(geometry=network.geometry, levels=network.levels,
+                router = SFRRouter(geometry=package.hydraulic_geometry(), levels=network.levels,
                     predecessors=network.predecessors,
                     mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
                     inflow=package.inflow, lateral=package.lateral, unit_conversion=package.unit_conversion,
@@ -566,14 +566,18 @@ class NPF662Workspace:
                     max_picard=package.max_picard, diversion_values=package.diversion_values,
                     diversion_offsets=network.diversion_offsets, diversion_priorities=network.diversion_priorities,
                     section_points=network.section_points, section_offsets=network.section_offsets,
-                    reach_status=package.reach_status, constant_stage=package.constant_stage, ordinary_scale=scale,
+                    reach_status=package.reach_status, constant_stage=package.constant_stage, edge_weights=weights,
                     diversion_targets=np.asarray([target for source, target, priority in network.diversions], dtype=np.int32))
             elif previous is not package:
                 router.inflow.assign(package.inflow)
                 router.lateral.assign(package.lateral)
                 router.modes.status.assign(package.reach_status)
                 router.modes.stage.assign(package.constant_stage)
-                router.connections.ordinary_scale.assign(scale)
+                if weights.size:
+                    router.connections.fractions.assign(weights)
+                if (previous.manning_values is not None or package.manning_values is not None
+                        or previous.bed_k_values is not None or package.bed_k_values is not None):
+                    router.inputs[0].assign(package.hydraulic_geometry())
                 if package.diversion_values.size:
                     router.connections.diversion_values.assign(package.diversion_values)
             router.update_channel(previous=package.previous, timestep=package.timestep)

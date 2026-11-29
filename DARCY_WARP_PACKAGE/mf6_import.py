@@ -383,7 +383,11 @@ def import_simulation(simulation):
     for package in boundaries:
         if package.package_type == 'sfr':
             _reject_options(package, "auxiliary")
-        _reject_options(package, "auxdepthname", "mover",
+            # MOVER only enables registration. An actual MVR package was
+            # already rejected above, so no transfers can be requested here.
+        else:
+            _reject_options(package, "mover")
+        _reject_options(package, "auxdepthname",
                         "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
                         "_tas_filerecord")
@@ -540,9 +544,9 @@ def _sfr_schedule(*, package, shape, nper):
             raise ValueError('LENGTH_CONVERSION and TIME_CONVERSION must be positive')
         conversion *= length ** (1.0 / 3.0) * time
         storage = bool(_data(package, 'storage', False))
-        initial_stages = _data(package, 'initialstages', ())
+        initial_stages = package.initialstages.get_data()
         stage = None
-        if len(initial_stages):
+        if initial_stages is not None:
             if not storage:
                 raise ValueError('INITIALSTAGES requires STORAGE')
             stage = network.geometry[:, 2].copy()
@@ -560,7 +564,7 @@ def _sfr_schedule(*, package, shape, nper):
                         max_iterations=int(_data(package, 'maximum_iterations', 100)),
                         max_picard=int(_data(package, 'maximum_picard_iterations', 100)),
                         storage_weight=float(_data(package, 'dev_storage_weight', 1.0)) if storage else None,
-                        initial_stage=stage)
+                        initial_stage=stage, upstream_fraction=fractions)
         dtype = [('ifno', 'i8'), ('sfrsetting', 'O'), ('sfrsetting_data', 'O'), ('diversion_index', 'i8')]
         records = _data(package, 'perioddata', {})
         inherited = {}
@@ -581,7 +585,8 @@ def _sfr_schedule(*, package, shape, nper):
                             raise ValueError(f'unknown DIVERSION {key}')
                         index = diversion_index[diversion_ids[key]]
                         value = entry['sfrsetting_data_1']
-                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF', 'STATUS', 'STAGE'}:
+                    elif keyword not in {'INFLOW', 'RAINFALL', 'RUNOFF', 'STATUS', 'STAGE',
+                                         'UPSTREAM_FRACTION', 'MANNING', 'BEDK'}:
                         raise ValueError(f'unsupported period setting {keyword} {value}')
                     inherited[reach, keyword, index] = (reach, keyword, value, index)
             schedules.append(np.array(list(inherited.values()), dtype=dtype)
@@ -609,6 +614,9 @@ def _sfr_forcing(*, records, controls, series_values):
     diversion_values = np.zeros(len(network.diversions))
     status = np.ones(len(inflow), dtype=np.int32)
     stage = network.geometry[:, 2].copy()
+    fractions = controls['upstream_fraction'].copy()
+    manning = None
+    bed_k = None
     status_codes = {'INACTIVE': 0, 'ACTIVE': 1, 'SIMPLE': -1}
     for record in records:
         index = int(record['ifno'])
@@ -630,6 +638,16 @@ def _sfr_forcing(*, records, controls, series_values):
             lateral[index] += value
         elif keyword == 'STAGE':
             stage[index] = value
+        elif keyword == 'UPSTREAM_FRACTION':
+            fractions[index] = value
+        elif keyword == 'MANNING':
+            if manning is None:
+                manning = network.geometry[:, 6].copy()
+            manning[index] = value
+        elif keyword == 'BEDK':
+            if bed_k is None:
+                bed_k = network.geometry[:, 4].copy()
+            bed_k[index] = value
         else:
             reach = network.reaches[index]
             width = reach.width
@@ -638,7 +656,8 @@ def _sfr_forcing(*, records, controls, series_values):
             lateral[index] += value * reach.length * width
     try:
         return SFRPackage(inflow=inflow, lateral=lateral, diversion_values=diversion_values,
-                          reach_status=status, constant_stage=stage, **controls)
+            reach_status=status, constant_stage=stage, manning_values=manning, bed_k_values=bed_k,
+            **dict(controls, upstream_fraction=fractions))
     except ValueError as error:
         raise UnsupportedMF6Model(str(error)) from error
 

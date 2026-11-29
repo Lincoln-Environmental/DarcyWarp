@@ -31,17 +31,19 @@ def build_history_model(*, solver_device, package, initial):
     return model
 
 
-def test_sfr_resident_history_and_restart(*, solver_device):
+@pytest.mark.parametrize('use_graph', [True, False])
+def test_sfr_resident_history_and_restart(*, solver_device, use_graph):
     """Compare individual, contiguous, split and restarted resident histories.
 
     :param solver_device: Warp backend identifier.
+    :param use_graph: Whether to capture and replay CUDA routing launches.
     :return: None.
     """
     reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
                   slope=.001, manning_n=.03, cell=(0, 0, 1))
     network = SFRNetwork(reaches=[reach], connections=[])
     original = SFRPackage(network=network, inflow=[1.], lateral=[0.], storage_weight=1.,
-                          depth_tolerance=1.e-10, initial_stage=[10.])
+                          depth_tolerance=1.e-10, initial_stage=[10.], use_graph=use_graph)
     settings = tuple((replace(original, inflow=[flow]),) for flow in (1., 2., 1.5, 3.))
     durations = [30., 60., 20., 80.]
     head0 = np.full((1, 1, 2), 9.)
@@ -167,6 +169,33 @@ def test_zero_outflow_cannot_hide_transient_continuity_residual():
         solve_transient_reach(reach=reach, upstream=1.5, lateral=0., head=10., connected=False,
             old_in=0., old_out=0., dt=1., weight=1., unit_conversion=1.,
             depth_tolerance=1.e-10, max_iterations=100, max_picard=100)
+
+
+@pytest.mark.parametrize('dt', [0.5, 40.])
+def test_storage_release_both_courant_branches(*, dt):
+    """Verify numerical storage release independently under both temporal schemes.
+
+    :param dt: Small or large step for the same hydraulic geometry.
+    :return: None.
+    """
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=0.,
+                  slope=.001, manning_n=.03)
+    original, upstream, weight = 1., 1.02, .7
+    result = solve_transient_reach(reach=reach, upstream=upstream, lateral=0., head=9., connected=False,
+        old_in=original, old_out=original, dt=dt, weight=weight, unit_conversion=1.,
+        depth_tolerance=1.e-10, max_iterations=100, max_picard=100)
+    assert (result.courant > 1.) == (dt > 1.)
+    aa = reach.width * manning_depth(flow=original, reach=reach)
+    ac = reach.width * manning_depth(flow=upstream, reach=reach)
+    ad = reach.width * manning_depth(flow=result.outflow, reach=reach)
+    if result.courant > 1.:
+        release = (aa - ac) * reach.length / dt
+        flow_difference = result.outflow - upstream
+    else:
+        release = (2. * aa - ac - ad) * .5 * reach.length / dt
+        flow_difference = weight * (result.outflow - upstream)
+    assert result.storage == pytest.approx(release, abs=1.e-12)
+    assert flow_difference == pytest.approx(release, abs=1.e-10)
 
 
 @pytest.mark.parametrize('rates', [(0., 0.), (2., 3.), (2., 8.)])
