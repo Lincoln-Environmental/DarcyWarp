@@ -8,7 +8,9 @@ Index 0 and two extra work slots are outside the physical state.
 """
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 import warp as wp
@@ -443,9 +445,17 @@ class SFR2WaveState:
         :param path: Destination for the NumPy checkpoint archive.
         :return: None.
         """
-        with path.open("wb") as output:
-            np.savez(output, version=1, counts=self.counts, waves=self.waves,
-                     flags=self.flags, storage=self.storage)
+        staging = NamedTemporaryFile(dir=path.parent, delete=False)
+        temporary = Path(staging.name)
+        try:
+            with staging:
+                np.savez(staging, version=1, counts=self.counts, waves=self.waves,
+                         flags=self.flags, storage=self.storage)
+                staging.flush()
+                os.fsync(staging.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, *, path: Path):

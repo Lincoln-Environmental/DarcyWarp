@@ -87,15 +87,16 @@ class RunCheckpoint:
             if state is not None:
                 payload[f"upstream_{index}"] = state.upstream
                 payload[f"downstream_{index}"] = state.downstream
-        with NamedTemporaryFile(dir=self.path.parent, delete=False) as staging:
-            temporary = Path(staging.name)
-            try:
+        staging = NamedTemporaryFile(dir=self.path.parent, delete=False)
+        temporary = Path(staging.name)
+        try:
+            with staging:
                 np.savez(staging, **payload)
                 staging.flush()
                 os.fsync(staging.fileno())
-                temporary.replace(self.path)
-            finally:
-                temporary.unlink(missing_ok=True)
+            temporary.replace(self.path)
+        finally:
+            temporary.unlink(missing_ok=True)
         if os.name == "posix":
             directory = os.open(self.path.parent, os.O_RDONLY)
             try:
