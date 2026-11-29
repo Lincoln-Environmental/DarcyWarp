@@ -16,6 +16,17 @@ KinematicResult = wp.types.vector(length=7, dtype=wp.float64)
 
 
 @wp.func
+def _finite_scalar(value: wp.float64) -> bool:
+    """Check finiteness in both the Python scalar entry point and Warp kernels.
+
+    :param value: FP64 scalar to check.
+    :return: Whether the scalar is finite.
+    """
+    maximum = wp.float64(1.7976931348623157e308)
+    return -maximum <= value and value <= maximum
+
+
+@wp.func
 def _smooth(depth: wp.float64) -> wp.float64:
     zero = wp.float64(0.0)
     if depth <= zero:
@@ -34,13 +45,19 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
     :param reach: Reach hydraulic geometry.
     :param tolerance: Native maximum depth change.
     :param limit: Maximum native Newton iterations for tabular sections.
-    :return: Estimated depth corresponding to the target discharge.
+    :return: Manning depth, or a negative failure flag if the target cannot be resolved.
     """
     zero = wp.float64(0.0)
+    failed = wp.float64(-1.0)
+    if not _finite_scalar(flow):
+        return failed
     if flow <= zero:
         return zero
     if reach.last - reach.first < 2:
-        return wide_manning_power(flow / (wp.float64(reach.manning) * wp.float64(reach.width)), wp.float64(0.6))
+        depth = wide_manning_power(flow / (wp.float64(reach.manning) * wp.float64(reach.width)), wp.float64(0.6))
+        if _finite_scalar(depth):
+            return depth
+        return failed
     step = wp.float64(2.0) * wp.float64(0.999) * tolerance
     depth = wp.float64(0.0)
     discharge = wp.float64(0.0)
@@ -51,7 +68,7 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
         change = step / (shifted - discharge) * (discharge - flow)
         depth -= change
         discharge = _discharge(depth, reach)
-        if wp.abs(change) < tolerance:
+        if wp.abs(change) < tolerance and _manning_bracket(flow, depth, reach, tolerance):
             return depth
 
     # The native forward difference can round to zero after the initial
@@ -59,10 +76,14 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
     # finite bracket in that case instead of accepting the dry-start overshoot.
     lower = wp.float64(0.0)
     upper = wp.float64(1.0)
+    q_upper = _discharge(upper, reach)
     for iteration in range(limit):
-        if _discharge(upper, reach) >= flow:
+        if q_upper >= flow:
             break
         upper *= wp.float64(2.0)
+        q_upper = _discharge(upper, reach)
+    if not _finite_scalar(q_upper) or q_upper < flow:
+        return failed
     for iteration in range(limit):
         depth = wp.float64(0.5) * (lower + upper)
         if _discharge(depth, reach) >= flow:
@@ -70,8 +91,11 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
         else:
             lower = depth
         if upper - lower <= tolerance:
-            break
-    return wp.float64(0.5) * (lower + upper)
+            depth = wp.float64(0.5) * (lower + upper)
+            if _manning_bracket(flow, depth, reach, tolerance):
+                return depth
+            return failed
+    return failed
 
 
 @wp.func
@@ -85,12 +109,16 @@ def _wave_courant(flow: wp.float64, reach: ReachHydraulics, length: wp.float64,
     :param timestep: Physical routing interval.
     :param tolerance: Depth tolerance defining the discharge perturbation.
     :param iterations: Depth inversion iteration cap.
-    :return: Courant number selecting the native temporal discretization.
+    :return: Courant number, or a negative failure flag after an unsuccessful inversion.
     """
     if flow > wp.float64(0.0):
         dq = wp.float64(0.999) * tolerance
-        area = section_terms(_depth(flow, reach, tolerance, iterations), reach)[0]
-        perturbed = section_terms(_depth(flow + dq, reach, tolerance, iterations), reach)[0]
+        depth = _depth(flow, reach, tolerance, iterations)
+        shifted = _depth(flow + dq, reach, tolerance, iterations)
+        if depth < wp.float64(0.0) or shifted < wp.float64(0.0):
+            return wp.float64(-1.0)
+        area = section_terms(depth, reach)[0]
+        perturbed = section_terms(shifted, reach)[0]
         if perturbed > area:
             return dq / (perturbed - area) * timestep / length
     return wp.float64(0.0)
@@ -124,6 +152,26 @@ def _discharge(depth: wp.float64, reach: ReachHydraulics) -> wp.float64:
 
 
 @wp.func
+def _manning_bracket(flow: wp.float64, depth: wp.float64, reach: ReachHydraulics,
+                     tolerance: wp.float64) -> bool:
+    """Check the target discharge against the allowed interval around a depth.
+
+    :param flow: Target volumetric discharge.
+    :param depth: Candidate hydraulic depth.
+    :param reach: Manning and cross-section properties.
+    :param tolerance: Maximum permissible depth error.
+    :return: Whether finite Manning discharges bound the target.
+    """
+    zero = wp.float64(0.0)
+    if depth < zero or not _finite_scalar(depth):
+        return False
+    low = _discharge(wp.max(depth - tolerance, zero), reach)
+    high = _discharge(depth + tolerance, reach)
+    roundoff = wp.float64(8.0 * 2.220446049250313e-16) * wp.abs(flow)
+    return _finite_scalar(low) and _finite_scalar(high) and low - roundoff <= flow and flow <= high + roundoff
+
+
+@wp.func
 def solve_reach_steady(
     head: wp.float64, reach: ReachHydraulics, total: wp.float64,
     midpoint: wp.float64, tolerance: wp.float64, max_iterations: int,
@@ -143,6 +191,9 @@ def solve_reach_steady(
     tiny = wp.float64(1.0e-30)
     top = wp.float64(reach.top)
     initial = _depth(midpoint, reach, tolerance, max_iterations)
+    failed = wp.vec4d(zero, total, zero, wp.float64(1.0))
+    if initial < zero:
+        return failed
     if reach.bed_factor == zero or (head <= top and (initial == zero or total < tiny)):
         return wp.vec4d(initial, total, zero, zero)
 
@@ -158,6 +209,8 @@ def solve_reach_steady(
     upper_loss = wp.min(-_exchange(upper, head, reach), total)
     lower_residual = -initial
     upper_depth = _depth(midpoint - half * upper_loss, reach, tolerance, max_iterations)
+    if upper_depth < zero:
+        return failed
     if upper_depth > tiny and upper - upper_depth < tiny:
         upper = upper_depth
 
@@ -201,9 +254,13 @@ def solve_reach_steady(
             next_loss = total
             if loss < total and wp.abs(upper - lower) < tolerance * wp.float64(1.0e-6):
                 next_depth = _depth(midpoint - half * next_loss, reach, tolerance, max_iterations)
+                if next_depth < zero:
+                    return failed
         error = wp.abs(change)
         if bisect:
             hydraulic_depth = _depth(midpoint - half * next_loss, reach, tolerance, max_iterations)
+            if hydraulic_depth < zero:
+                return failed
             change = next_depth - hydraulic_depth
             if lower_residual * change < zero:
                 upper = next_depth
@@ -483,6 +540,9 @@ def _surface_reach_solution(
     for iteration in range(channel.max_picard):
         solution = _reach_solution(i, head, geometry, connected, upstream, lateral - evaporation,
             unit_conversion, tolerance, max_iterations, channel, sections, modes)
+        if solution[5] != zero:
+            result.hydraulic = solution
+            return result
         depth = solution[0]
         demand = wp.min(supply, evaporation_factor * section_terms(depth, reach)[2] * _surface_wetting(depth))
         if wp.abs(demand - evaporation) <= flow_tolerance:
@@ -791,32 +851,39 @@ def _audit_reaches(geometry: wp.array2d(dtype=wp.float64), links: ReachConnectio
             depth_error = wp.abs(depth - expected_depth)
         elif channel.dt[0] == zero:
             target = qu + half * (lat + gain)
-            if gain > -(qu + lat) or (qu + lat == zero and gain > zero):
+            depleted = qu + lat > zero and gain <= -(qu + lat)
+            if not depleted:
                 if reach.last - reach.first < 2 and reach.bed_factor == zero:
-                    depth_error = wp.abs(depth - _depth(target, reach, depth_tolerance, iterations))
-                elif target > zero:
-                    qmin = _discharge(wp.max(depth - depth_tolerance, zero), reach)
-                    qmax = _discharge(depth + depth_tolerance, reach)
-                    if target < qmin or target > qmax:
-                        depth_error = wp.abs(depth - _depth(target, reach, depth_tolerance, iterations))
+                    expected = _depth(target, reach, depth_tolerance, iterations)
+                    failed = expected < zero
+                    depth_error = wp.abs(depth - expected)
+                elif not _manning_bracket(wp.max(target, zero), depth, reach, depth_tolerance):
+                    failed = True
+                    wp.atomic_add(audit.metrics, 10, one)
         else:
             qa, qb = channel.upstream[i], channel.downstream[i]
             dc = _depth(qu, reach, depth_tolerance, iterations)
             dd = _depth(qd, reach, depth_tolerance, iterations)
-            aa = section_terms(_depth(qa, reach, depth_tolerance, iterations), reach)[0]
+            da = _depth(qa, reach, depth_tolerance, iterations)
+            failed = dc < zero or dd < zero or da < zero
+            aa = section_terms(da, reach)[0]
             ac = section_terms(dc, reach)[0]
             initial_discharge = qb
             if initial_discharge == zero:
                 initial_discharge = half * (qu + qb)
-            initial_depth = half * (dc + _depth(initial_discharge, reach, depth_tolerance, iterations))
+            initial_downstream_depth = _depth(initial_discharge, reach, depth_tolerance, iterations)
+            failed = failed or initial_downstream_depth < zero
+            initial_depth = half * (dc + initial_downstream_depth)
             wave_flow = qu + lat + wp.max(_exchange(initial_depth, head[i], reach), -(qu + lat))
             initial_courant = _wave_courant(wave_flow, reach, length, channel.dt[0], depth_tolerance, iterations)
-            if (initial_courant > one) != (courant > one):
+            if initial_courant < zero or (initial_courant > one) != (courant > one):
                 failed = True
             numerical_release = -(ac - aa) * length / channel.dt[0]
             flow_difference = qd - qu
             if courant <= one:
-                ab = section_terms(_depth(qb, reach, depth_tolerance, iterations), reach)[0]
+                db = _depth(qb, reach, depth_tolerance, iterations)
+                failed = failed or db < zero
+                ab = section_terms(db, reach)[0]
                 ad = section_terms(dd, reach)[0]
                 numerical_release = -half * (ad - ab + ac - aa) * length / channel.dt[0]
                 flow_difference = channel.weight * (qd - qu) + (one - channel.weight) * (qb - qa)
@@ -1112,7 +1179,7 @@ class SFRRouter:
             audit.outlet = wp.empty_like(self.outflow)
             audit.volume = wp.empty_like(self.outflow)
             audit.diversions = wp.empty_like(self.connections.diversion_rates)
-            audit.metrics = wp.zeros(10, dtype=wp.float64, device=self.device)
+            audit.metrics = wp.zeros(11, dtype=wp.float64, device=self.device)
             self.audit = audit
         self.publish_host_endpoint()
         self.audit.outgoing.zero_()
@@ -1134,7 +1201,8 @@ class SFRRouter:
                                   and abs(metrics[3]) <= metrics[4] and scaled_rms <= 1.),
                     continuity_max=float(metrics[1]), continuity_rms=rms, continuity_scaled_rms=scaled_rms,
                     network_residual=float(metrics[3]), exchange_max=float(metrics[5]), storage_max=float(metrics[6]),
-                    surface_max=float(metrics[7]), depth_max=float(metrics[8]))
+                    surface_max=float(metrics[7]), depth_max=float(metrics[8]),
+                    manning_bracket_failures=int(metrics[10]))
 
 
 @wp.kernel
@@ -1312,18 +1380,26 @@ def solve_reach_transient(
     largest = wp.float64(1.7976931348623157e308)
     dq = wp.float64(0.999) * tolerance
     qtol = wp.float64(2.0) * dq
+    failed_inversion = KinematicResult(zero, zero, zero, zero, zero, wp.float64(1.0), zero)
     current_depth = _depth(current_in, reach, tolerance, max_iterations)
+    previous_depth_in = _depth(old_in, reach, tolerance, max_iterations)
+    if current_depth < zero or previous_depth_in < zero:
+        return failed_inversion
     ac = section_terms(current_depth, reach)[0]
-    aa = section_terms(_depth(old_in, reach, tolerance, max_iterations), reach)[0]
+    aa = section_terms(previous_depth_in, reach)[0]
     qd = guess_out
     if qd == zero:
         qd = half * (current_in + old_out)
     downstream_depth = _depth(qd, reach, tolerance, max_iterations)
+    if downstream_depth < zero:
+        return failed_inversion
     depth = half * (current_depth + downstream_depth)
     total = current_in + lateral
     gain = wp.max(_exchange(depth, head, reach), -total)
 
     courant = _wave_courant(total + gain, reach, length, timestep, tolerance, max_iterations)
+    if courant < zero:
+        return failed_inversion
 
     downstream_area_required = courant <= wp.float64(1.0)
     ab = zero
@@ -1332,7 +1408,10 @@ def solve_reach_transient(
         ad = section_terms(downstream_depth, reach)[0]
         ab = ad
         if qd != old_out:
-            ab = section_terms(_depth(old_out, reach, tolerance, max_iterations), reach)[0]
+            old_downstream_depth = _depth(old_out, reach, tolerance, max_iterations)
+            if old_downstream_depth < zero:
+                return failed_inversion
+            ab = section_terms(old_downstream_depth, reach)[0]
     residual = wp.float64(0.0)
     converged = bool(False)
     picard_limit = max_picard
@@ -1351,7 +1430,10 @@ def solve_reach_transient(
                 source_density, length, weight, timestep, courant)
             ad_next = ad
             if downstream_area_required:
-                ad_next = section_terms(_depth(qd + dq, reach, tolerance, max_iterations), reach)[0]
+                shifted_depth = _depth(qd + dq, reach, tolerance, max_iterations)
+                if shifted_depth < zero:
+                    return failed_inversion
+                ad_next = section_terms(shifted_depth, reach)[0]
             residual_next = kinematic_residual(old_in, old_out, current_in, qd + dq, aa, ab, ac, ad_next,
                 source_density, length, weight, timestep, courant)
             derivative = (residual_next - residual) / dq
@@ -1363,6 +1445,8 @@ def solve_reach_transient(
             qd += change
             if downstream_area_required:
                 downstream_depth = _depth(qd, reach, tolerance, max_iterations)
+                if downstream_depth < zero:
+                    return failed_inversion
                 ad = section_terms(downstream_depth, reach)[0]
             residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,
                 source_density, length, weight, timestep, courant)
@@ -1373,6 +1457,8 @@ def solve_reach_transient(
             # The high-Courant continuity and storage equations omit the
             # downstream area. Only the final midpoint depth needs inversion.
             downstream_depth = _depth(qd, reach, tolerance, max_iterations)
+            if downstream_depth < zero:
+                return failed_inversion
         depth = half * (current_depth + downstream_depth)
         next_gain = wp.max(_exchange(depth, head, reach), -total)
         residual = kinematic_residual(old_in, old_out, current_in, qd, aa, ab, ac, ad,

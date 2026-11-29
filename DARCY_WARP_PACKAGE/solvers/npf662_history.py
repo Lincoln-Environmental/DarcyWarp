@@ -286,6 +286,8 @@ class DeviceHistoryReference:
         self.dt = None
         self.sources = sources
         self.index = 0
+        self._audit = None
+        self._audit_index = None
 
     def seed_unanchored_boundary_components(self, *, head):
         """Recover an active set against the actual resident period equation.
@@ -300,10 +302,22 @@ class DeviceHistoryReference:
 
         :return: Independent evaluator with this timestep's physical prior state.
         """
-        previous = self.workspace.storage_previous.numpy().reshape(self.case.active.shape).copy()
-        case = replace(self.case, source=self.sources.host_source(self.index), source_gross=self.sources.host_gross_source(index=self.index))
-        return NPF662TransientReference(case=case, previous=previous, dt=self.dt,
-            ss=self.ss, sy=self.sy)
+        if self._audit_index != self.index:
+            previous = self.workspace.storage_previous.numpy().reshape(self.case.active.shape).copy()
+            case = replace(self.case, source=self.sources.host_source(self.index),
+                           source_gross=self.sources.host_gross_source(index=self.index))
+            self._audit = NPF662TransientReference(case=case, previous=previous, dt=self.dt,
+                                                 ss=self.ss, sy=self.sy)
+            self._audit_index = self.index
+        return self._audit
+
+    def apply_nullspace_datum(self, *, head):
+        """Restore genuinely floating components to their previous accepted datum.
+
+        :param head: Candidate groundwater head field.
+        :return: Head field and records of physically invariant datum shifts.
+        """
+        return self.independent().apply_nullspace_datum(head=head)
 
     def evaluate(self, *, head, **tolerances):
         """Evaluate the independent residual at an explicitly requested endpoint.

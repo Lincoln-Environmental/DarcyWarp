@@ -391,6 +391,31 @@ def test_tabular_depth_dry_start_fallback():
     np.testing.assert_allclose(manning_flow(depth=depth, reach=reach), target, atol=1.e-9, rtol=0.)
 
 
+@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
+@pytest.mark.parametrize('iterations', [2, 100])
+def test_public_tabular_inversion_convergence(*, solver_device, acceptance_mode, iterations):
+    """Require Manning continuity through the public coupled solver.
+
+    :param solver_device: Warp execution device.
+    :param acceptance_mode: Production or additional independent verification.
+    :param iterations: Reach inversion iteration cap.
+    :return: None.
+    """
+    reach = Reach(length=100., width=2., bed_top=10., bed_thickness=.5, bed_k=0.,
+        slope=.001, manning_n=.03, cell=(0, 0, 1), cross_section=((0., .8, 1.), (.4, .5, 1.2),
+            (.8, 0., .9), (1.2, 0., .7), (1.6, .3, 1.5), (2., .7, 2.)))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]),
+                         inflow=[2.5], lateral=[0.], depth_tolerance=1.e-10, max_iterations=iterations)
+    initial = np.full((1, 1, 2), 9.)
+    with build_history_model(solver_device=solver_device, package=package, initial=initial) as model:
+        _, info = model.solve(acceptance_mode=acceptance_mode)
+    assert info['converged'] == (iterations == 100)
+    if iterations == 100:
+        depth = info['sfr_results'][0].depth[0]
+        assert depth == pytest.approx(1.45667331622, abs=1.e-9)
+        assert manning_flow(depth=depth, reach=reach) == pytest.approx(2.5, abs=1.e-9)
+
+
 @pytest.mark.parametrize('iteration_options', [(1, 100), (100, 1)])
 def test_sfr_transient_rejects_iteration_exhaustion(*, iteration_options):
     """Reject independent exhaustion of the discharge and exchange iterations.

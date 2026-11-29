@@ -651,3 +651,51 @@ def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypat
         assert retry["trigger"] == "inadequate_linear_progress"
         assert retry["correction_shift"] == pytest.approx(.5)
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
+@pytest.mark.parametrize('mode', ['device', 'independent', 'periodic'])
+def test_resident_history_preserves_floating_datum(*, solver_device, mode):
+    """Preserve the previous physical mean in a sourced closed aquifer.
+
+    :param solver_device: Warp execution backend.
+    :param mode: Public endpoint verification mode.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    initial = np.full((1, 1, 3), 10.)
+    conductivity = np.array([[[.01, 1., 10.]]])
+    rates = np.array([[[.2, -.2, 0.]]])
+    base = dict(ss=0., sy=0., acceptance_mode=mode,
+                acceptance_interval=2 if mode == 'periodic' else None)
+
+    def build(*, head, source):
+        """Construct the same confined three-cell system for each replay."""
+        model = WarpDarcySolver3D(nx=3, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                                   formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle')
+        model.build_from_layers(z_interfaces=np.concatenate((np.full_like(initial, 15.), np.zeros_like(initial))),
+            kx_field=conductivity, ky_field=conductivity, kz_field=conductivity, rhs=source,
+            active=np.ones_like(initial, dtype=bool), bc_mask=np.zeros_like(initial, dtype=bool),
+            bc_values=initial, initial_head=head)
+        return model
+
+    with build(head=initial, source=rates) as model:
+        continuous, info = model.solve_transient_npf(head_prev=initial, dt=[1., 2.],
+            source_factors=[0., 1.], **base)
+        assert info['converged']
+    with build(head=initial, source=rates) as model:
+        initial_step, first = model.solve_transient_npf(head_prev=initial, dt=1., source_factors=[0.], **base)
+        split, second = model.solve_transient_npf(head_prev=first['accepted_head'], dt=2.,
+            acceptance_step=2, **base)
+        assert first['converged'] and second['converged']
+    with build(head=initial_step[-1], source=rates) as model:
+        resumed, restart = model.solve_transient_npf(head_prev=initial_step[-1], dt=2.,
+            acceptance_step=2, **base)
+        assert restart['converged']
+    with build(head=initial, source=np.zeros_like(rates)) as model:
+        previous, first = model.solve(head_prev=initial, dt=1., transient=True, **base)
+        assert first['converged']
+    with build(head=previous, source=rates) as model:
+        individual, second = model.solve(head_prev=previous, dt=2., transient=True, acceptance_step=2, **base)
+        assert second['converged']
+    assert continuous[-1].mean() == pytest.approx(10., abs=1.e-10)
+    for result in (split[-1], resumed[-1], individual):
+        np.testing.assert_allclose(continuous[-1], result, atol=1.e-8, rtol=0.)
