@@ -1,5 +1,6 @@
 """Device-resident endpoint Newton/GMRES for the pinned Cartesian contract."""
 from dataclasses import asdict,dataclass
+from functools import partial
 from time import perf_counter
 import numpy as np
 import warp as wp
@@ -1075,12 +1076,21 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells):
         ReferenceLinearControls, solve_reference_correction,
     )
 
+    device = wp.get_device(ident=workspace.device)
+    backend = 'cudss' if device.is_cuda else 'scipy_superlu'
+    factorize = None
+    if device.is_cuda:
+        from .npf662_sparse_cuda import factor_cuda_correction
+
+        factorize = partial(factor_cuda_correction, device=device)
     workspace.sparse_recovery_solves += 1
     try:
         correction, checks = solve_reference_correction(
-            matrix=matrix, rhs=residual, controls=ReferenceLinearControls(), grid_ordering=True)
-    except (MatrixRankWarning, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
-        return dict(linear_accepted=False, stopping=f'{type(error).__name__}: {error}')
+            matrix=matrix, rhs=residual, controls=ReferenceLinearControls(),
+            grid_ordering=True, factorize=factorize)
+    except (MatrixRankWarning, MemoryError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
+        return dict(linear_accepted=False, linear_backend=backend, stopping=f'{type(error).__name__}: {error}')
+    checks['linear_backend'] = backend
     if checks['linear_accepted']:
         delta = np.zeros(workspace.n)
         delta[cells] = correction
@@ -1581,6 +1591,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 accepted=True;break
         if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
             sparse_recovery_attempts += 1
+            if progress_callback is not None:
+                progress_callback('Starting checked sparse recovery',
+                                  backend='cudss' if wp.get_device(ident=workspace.device).is_cuda else 'scipy_superlu')
             recovery = reference_recovery_step(workspace=workspace, reference=reference,
                 current=current, controls=controls, physical_tolerance=physical_tolerance,
                 relative_tolerance=relative_tolerance)

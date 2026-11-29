@@ -73,6 +73,20 @@ Physical acceptance thresholds are unchanged.
 Uniform confined steady NPF retains the direct Cartesian solver when Krylov
 controls are omitted.
 
+Checked sparse recovery on CUDA uses NVIDIA cuDSS for FP64 factorisation and
+solution. The host assembles the sparse Jacobian and checks the correction in
+the original equations using the existing backward-error and residual gates.
+The GPU allocation is checked against cuDSS's memory estimate before
+factorisation. Missing CUDA dependencies, insufficient device memory or a
+failed factorisation are recorded as rejected sparse directions. CPU solves
+use SciPy SuperLU for the same recovery.
+
+Install the optional CUDA 12 recovery dependencies in the DarcyWarp environment.
+
+```sh
+python -m pip install 'nvmath-python==1.0.1' 'nvidia-cudss-cu12==0.8.0.10'
+```
+
 Pass `unconfined=True` and a binary `npf_cell_type` array for mixed
 confined and convertible cells. For a uniform convertible grid, pass a flat
 `top_elevation` at solve time. Layered DIS uses the supplied interfaces.

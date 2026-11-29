@@ -3,6 +3,7 @@
 No Warp imports or production conductance arrays. Outward flux has positive
 incidence on its first endpoint. The sparse Jacobian is D(div q)=-D(R).
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import warnings
@@ -33,8 +34,8 @@ class ReferenceLinearControls:
             raise ValueError('refinement_steps must be a nonnegative integer')
 
 
-def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False):
-    """Equilibrated SciPy solve, checked in the original physical equations.
+def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False, factorize=None):
+    """Equilibrated solve, checked in the original physical equations.
 
     Extended-precision residual evaluation makes iterative refinement useful
     without sharing any production coefficients or Warp kernels. Both forcing
@@ -42,6 +43,9 @@ def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False):
 
     :param grid_ordering: Use a minimum-degree factor ordering for the
         structured, column-diagonally-dominant recovery Jacobian.
+    :param factorize: Optional context manager factory that prepares the
+        equilibrated CSR matrix and supplies a solver for its scaled RHS.
+        Independent reference solves use SciPy by default.
     """
     controls.validate()
     matrix = matrix.tocsr()
@@ -57,39 +61,47 @@ def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False):
         raise ValueError('Reference linear system contains a zero column')
     scaled_coo = row_scaled.tocoo()
     equilibrated = sparse.coo_matrix((scaled_coo.data/column_scale[scaled_coo.col],
-        (scaled_coo.row, scaled_coo.col)), shape=matrix.shape).tocsc()
+        (scaled_coo.row, scaled_coo.col)), shape=matrix.shape)
     extended = matrix.astype(np.longdouble)
     extended_rhs = np.asarray(rhs, dtype=np.longdouble)
     correction = np.zeros_like(rhs, dtype=float)
     residual = extended_rhs.copy()
     records = []
-    factor = None
-    if grid_ordering:
-        factor = splu(A=equilibrated, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.)
-    for refinement in range(controls.refinement_steps+1):
-        scaled_rhs = np.asarray(residual / row_scale, dtype=float)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            if factor is None:
-                increment = spsolve(A=equilibrated, b=scaled_rhs)
-            else:
-                increment = factor.solve(scaled_rhs)
-        correction += increment / column_scale
-        residual = extended_rhs-extended@np.asarray(correction, dtype=np.longdouble)
-        denominator = abs(extended)@np.abs(np.asarray(correction, dtype=np.longdouble))+np.abs(extended_rhs)
-        ratios = np.divide(np.abs(residual), denominator, out=np.zeros_like(residual), where=denominator > 0.)
-        ratios[(denominator == 0.) & (residual != 0.)] = np.inf
-        backward = float(np.max(ratios)) if ratios.size else 0.
-        residual_rms = stable_rms(values=residual)
-        rhs_rms = stable_rms(values=rhs)
-        relative = residual_rms/max(rhs_rms, np.finfo(float).tiny)
-        accepted = bool(np.all(np.isfinite(correction)) and np.isfinite(relative) and
-                        backward <= controls.backward_error and relative <= controls.relative_residual)
-        records.append(dict(refinement=refinement, linear_residual_rms=residual_rms,
-            linear_residual_max=float(np.max(np.abs(residual))) if residual.size else 0.,
-            linear_relative_residual=relative, linear_backward_error=backward, linear_accepted=accepted))
-        if accepted or not np.all(np.isfinite(correction)):
-            break
+    scaled_rhs = np.asarray(residual / row_scale, dtype=float)
+    cpu_matrix = cpu_factor = None
+    if factorize is None:
+        cpu_matrix = equilibrated.tocsc()
+        if grid_ordering:
+            cpu_factor = splu(A=cpu_matrix, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.)
+    prepared = (nullcontext() if factorize is None else
+                factorize(matrix=equilibrated.tocsr(), rhs=scaled_rhs))
+    rhs_rms = stable_rms(values=rhs)
+    with prepared as solve:
+        for refinement in range(controls.refinement_steps+1):
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                if factorize is not None:
+                    increment = solve(rhs=scaled_rhs)
+                elif cpu_factor is not None:
+                    increment = cpu_factor.solve(scaled_rhs)
+                else:
+                    increment = spsolve(A=cpu_matrix, b=scaled_rhs)
+            correction += increment / column_scale
+            residual = extended_rhs-extended@np.asarray(correction, dtype=np.longdouble)
+            denominator = abs(extended)@np.abs(np.asarray(correction, dtype=np.longdouble))+np.abs(extended_rhs)
+            ratios = np.divide(np.abs(residual), denominator, out=np.zeros_like(residual), where=denominator > 0.)
+            ratios[(denominator == 0.) & (residual != 0.)] = np.inf
+            backward = float(np.max(ratios)) if ratios.size else 0.
+            residual_rms = stable_rms(values=residual)
+            relative = residual_rms/max(rhs_rms, np.finfo(float).tiny)
+            accepted = bool(np.all(np.isfinite(correction)) and np.isfinite(relative) and
+                            backward <= controls.backward_error and relative <= controls.relative_residual)
+            records.append(dict(refinement=refinement, linear_residual_rms=residual_rms,
+                linear_residual_max=float(np.max(np.abs(residual))) if residual.size else 0.,
+                linear_relative_residual=relative, linear_backward_error=backward, linear_accepted=accepted))
+            if accepted or not np.all(np.isfinite(correction)):
+                break
+            scaled_rhs = np.asarray(residual / row_scale, dtype=float)
     return correction, dict(**records[-1], refinement_history=records,
         scaling='row and column maximum equilibration; original-equation extended residual')
 

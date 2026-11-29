@@ -36,6 +36,47 @@ def groundwater_model(device, shape=(1, 1, 1), *, spacing=(1., 1., 1.),
     return model
 
 
+def test_npf_sparse_recovery_uses_solve_device(solver_device, monkeypatch):
+    """Force checked recovery and verify its backend and physical endpoint."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers import npf662_newton
+    from DARCY_WARP_PACKAGE.validation import npf662_reference
+
+    search = npf662_newton.search_direction
+
+    def reject_krylov(*, workspace, current, **options):
+        if workspace.sparse_recovery_solves == 0:
+            return dict(accepted=False, alpha=0., raw_max=0., mode='rejected',
+                        metrics=current, trials=[])
+        return search(workspace=workspace, current=current, **options)
+
+    def forbid_cpu_factor(*args, **kwargs):
+        pytest.fail('CUDA sparse recovery invoked a CPU sparse solver')
+
+    on_cuda = wp.get_device(ident=solver_device).is_cuda
+    if on_cuda:
+        pytest.importorskip('nvmath.sparse.advanced')
+        monkeypatch.setattr(npf662_reference, 'splu', forbid_cpu_factor)
+        monkeypatch.setattr(npf662_reference, 'spsolve', forbid_cpu_factor)
+    monkeypatch.setattr(npf662_newton, 'search_direction', reject_krylov)
+    shape = (1, 1, 4)
+    with groundwater_model(device=solver_device, shape=shape,
+            interfaces=np.array([np.full((1, 4), 10.), np.zeros((1, 4))]),
+            initial_head=np.full(shape, 11.5), bc_mask=np.array([[[1, 0, 0, 1]]]),
+            bc_values=np.array([[[13., 0., 0., 10.]]])) as model:
+        model._mf6_backtracking = (4, 1.05, 0.1, 1e-8)
+        head, info = model.solve(unconfined=True, npf_krylov_method='fgmres', max_outer=4, max_cycles=16,
+            npf_newton_controls=npf662_newton.NPF662NewtonControls(steady_initial_shift=0.1))
+    attempts = [attempt for outer in info['outer_history'] for attempt in outer['attempts']
+                if attempt['direction'] == 'checked_sparse_newton']
+    assert info['converged'], (info['stop_reason'], attempts)
+    np.testing.assert_allclose(head, [[[13., 12., 11., 10.]]], atol=1e-12, rtol=0.)
+    assert len(attempts) == 1
+    assert attempts[0]['linear_accepted']
+    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda else 'scipy_superlu')
+
+
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["vertical", "north-south", "east-west"])
 def test_directional_series_faces_and_flux(solver_device, axis):
     shape = [1, 1, 1]
