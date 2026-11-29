@@ -2187,22 +2187,32 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             weak_saturated_update = (mode == 2 and search['accepted']
                 and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
                 * current['physical_rms'])
+            stalled_picard_balance = (mode == 0 and search['accepted']
+                and search['mode'] == 'bounded_recovery' and not current['local_balance_valid']
+                and current['relative_cell_imbalance'] <= relative_tolerance
+                and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
+                * current['physical_rms'])
+            weak_safeguard_update = weak_saturated_update or stalled_picard_balance
             early_stream_recovery = (mode == 1 and not stream_recovery_tried
                 and (not search['accepted'] or search['mode'] == 'bounded_recovery'))
             if (workspace.has_sfr and not polishing and last_stream_recovery_outer != outer
-                    and (early_stream_recovery or weak_saturated_update)):
+                    and (early_stream_recovery or weak_safeguard_update)):
                 stream_recovery_tried = True
                 last_stream_recovery_outer = outer
                 sparse_recovery_attempts += 1
                 deferred_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
                 recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
                     current=current, controls=controls, physical_tolerance=physical_tolerance,
-                    relative_tolerance=relative_tolerance, use_cuda=weak_saturated_update)
+                    relative_tolerance=relative_tolerance,
+                    use_cuda=weak_safeguard_update or workspace._native_state is not None)
                 attempts.append(dict(direction='routed_sfr_recovery', krylov=0, remaining=remaining, **recovery))
                 corrected = recovery.get('search')
-                if (weak_saturated_update and corrected and corrected['accepted']
+                if (weak_safeguard_update and corrected and corrected['accepted']
                         and corrected['metrics']['physical_rms'] >= search['metrics']['physical_rms']):
-                    corrected.update(accepted=False, replaced_by_saturated_direction=True)
+                    corrected['accepted'] = False
+                    replacement = ('replaced_by_saturated_direction' if weak_saturated_update
+                                   else 'replaced_by_picard_direction')
+                    corrected[replacement] = True
                 stream_recovery_records.append(stream_recovery_record(recovery=recovery))
                 sparse_recovery_seconds += recovery['recovery_seconds']
                 if corrected is not None:

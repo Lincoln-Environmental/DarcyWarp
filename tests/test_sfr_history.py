@@ -112,6 +112,8 @@ def test_internal_stream_recirculation_does_not_ground_cell(*, solver_device, ac
 def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptance_mode):
     """Two opposing stream routes exchange groundwater without fixing its mean head."""
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
+    from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 
     gain = Reach(length=10., width=3., bed_top=7.9, bed_thickness=.5, bed_k=.01,
                  slope=.001, manning_n=.03, cell=(0, 0, 0))
@@ -132,6 +134,11 @@ def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptan
             initial_head=initial, sfr_packages=[package])
         head, info = model.solve(transient=True, head_prev=previous, dt=1., ss=0., sy=0.,
                                  acceptance_mode=acceptance_mode)
+        # An injection into the closed pair has no outlet along its shared mode.
+        model.update_rhs(rhs=np.where(active, 1e-9, 0.))
+        case = case_from_model(model=model, top=0.)
+        reference = NPF662TransientReference(case=case, previous=previous, dt=1., ss=0., sy=0.)
+        incompatible, _ = reference.evaluate(head=head)
     assert info["converged"]
     np.testing.assert_allclose(head[active], previous[active], rtol=0., atol=1e-12)
     assert info["physical_acceptance"]["sfr_floating_components"] == 2
@@ -139,6 +146,8 @@ def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptan
     assert stream.exchange[0] > 0.
     np.testing.assert_array_equal(stream.outlet, [0.] * 4)
     np.testing.assert_array_equal(stream.groundwater_rhs, np.zeros_like(initial))
+    assert incompatible["ungrounded_current_components"] == 2
+    assert not incompatible["independent_accepted"]
 
 
 def test_routed_restraint_resolves_weak_external_exchange(*, solver_device):
