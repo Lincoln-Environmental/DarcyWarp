@@ -1364,21 +1364,31 @@ class _ImportProgress:
               f"{event}{': ' + suffix if suffix else ''}", flush=True)
 
 
-def _prepare_run_outputs(output, *, overwrite, reference_head_file=None):
+def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None):
     """Prepare the files owned by the import driver.
 
     :param output: Resolved output directory.
     :param overwrite: Replace existing run files when explicitly enabled.
+    :param resume: Reopen the checkpoint and partial outputs in this directory.
+    :param existing_heads: Optional accepted prefix to copy into a fresh run.
     :param reference_head_file: Optional external MF6 reference, never replaced.
-    :return: Final head, partial head, report and rejected-state paths.
+    :return: Final and partial heads, report, rejected state, checkpoint and journal paths.
     """
     paths = tuple(output / name for name in
                   ("darcywarp.hds", "darcywarp.hds.partial", "darcywarp_report.json",
-                   "darcywarp_rejected.npz"))
-    if reference_head_file is not None:
-        reference = Path(reference_head_file).expanduser().resolve()
-        if any(path.resolve() == reference for path in paths):
-            raise ValueError("Reference head file must not be a DarcyWarp output being replaced")
+                   "darcywarp_rejected.npz", "darcywarp_checkpoint.npz", "darcywarp_steps.jsonl"))
+    for source in (existing_heads, reference_head_file):
+        if source is not None and any(path.resolve() == Path(source).expanduser().resolve() for path in paths):
+            raise ValueError("Reference head file and existing head prefix must be separate from DarcyWarp outputs")
+    if resume:
+        if overwrite or existing_heads is not None:
+            raise ValueError("Resume cannot be combined with overwrite or existing_heads")
+        if paths[0].exists():
+            raise FileExistsError(f"Completed DarcyWarp head file already exists: {paths[0]}")
+        for path in (paths[1], paths[4], paths[5]):
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        return paths
     output.mkdir(parents=True, exist_ok=True)
     existing = [path for path in paths if path.exists() or path.is_symlink()]
     if existing and not overwrite:
@@ -1393,10 +1403,76 @@ def _prepare_run_outputs(output, *, overwrite, reference_head_file=None):
     return paths
 
 
+def _recover_head_prefix(*, path, model, channel_count, stream, journal, checkpoint):
+    """Import complete records produced before accepted checkpoints were available.
+
+    :param path: Earlier DarcyWarp head history with channel storage disabled.
+    :param model: Current unmodified imported simulation.
+    :param channel_count: Number of SFR packages without channel storage.
+    :param stream: New binary head output.
+    :param journal: New accepted-step diagnostics stream.
+    :param checkpoint: Output checkpoint writer.
+    :return: Reconstructed prefix diagnostics and groundwater/channel states.
+    """
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import read_accepted_head
+
+    elapsed = 0.
+    steps = []
+    states = (None,) * channel_count
+    with Path(path).expanduser().open("rb") as source:
+        for kper, (transient, lengths) in enumerate(model.periods, start=1):
+            pertim = 0.
+            for kstp, dt in enumerate(lengths, start=1):
+                dt = float(dt)
+                pertim += dt
+                elapsed += dt
+                head = read_accepted_head(stream=source, model=model, kstp=kstp, kper=kper,
+                                          pertim=pertim, totim=elapsed)
+                if head is None:
+                    if not steps:
+                        raise ValueError("Existing head file contains no complete timestep")
+                    return checkpoint.load(stream=stream, journal=journal)
+                record = dict(kper=kper, kstp=kstp, dt=dt, totim=elapsed, transient=transient,
+                              converged=True, recovered_from_heads=True)
+                _write_heads(stream, head, model.active, kstp, kper, pertim, elapsed)
+                checkpoint.save(stream=stream, journal=journal, record=record, head=head,
+                                channel_states=states)
+                steps.append(record)
+        if source.read(1):
+            raise ValueError("Existing head file extends past the imported model timeline")
+    return steps, head, states
+
+
+def _checkpoint_position(*, model, steps):
+    """Validate the accepted prefix against the imported timestep sequence.
+
+    :param model: Imported simulation with the original time discretization.
+    :param steps: Accepted journal records in chronological order.
+    :return: Zero-based period and step at which to continue.
+    """
+    index = 0
+    elapsed = 0.
+    for kper, (transient, lengths) in enumerate(model.periods):
+        for kstp, dt in enumerate(lengths):
+            if index == len(steps):
+                return kper, kstp
+            elapsed += float(dt)
+            expected = (kper + 1, kstp + 1, float(dt), elapsed, transient)
+            record = steps[index]
+            actual = tuple(record[key] for key in ("kper", "kstp", "dt", "totim", "transient"))
+            if actual != expected:
+                raise ValueError("Checkpoint timeline does not match the original MF6 simulation")
+            index += 1
+    if index != len(steps):
+        raise ValueError("Checkpoint extends past the imported model timeline")
+    return len(model.periods), 0
+
+
 def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   precision="mixed_fast", solver_options=None, reference_head_file=None,
                   overwrite=False, ignore_inactive_boundaries=False, verbose=True,
-                  acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device'):
+                  acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
+                  resume=False, existing_heads=None):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam.
@@ -1412,7 +1488,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param reference_head_file: Optional existing MF6 binary head file for
         comparison at common (kstp, kper) records.
     :param overwrite: Replace the previous run's head, partial head, report and
-        rejected-state files.
+        rejected-state files, including the checkpoint and journal.
+    :param resume: Continue from the output checkpoint using the original workspace.
+    :param existing_heads: Import complete accepted DarcyWarp head records from an
+        older run of the same inputs. Supported when SFR channel storage is disabled.
     :param ignore_inactive_boundaries: Explicitly omit non-CHD list stress
         entries on excluded IDOMAIN cells; default is strict MF6 validation.
         Counts are reported by period and package.
@@ -1424,6 +1503,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     progress = _ImportProgress(enabled=verbose)
     progress("Initialising FloPy and Warp", device=device)
     import flopy
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     source = Path(model_directory).expanduser().resolve()
     output = Path(output_directory).expanduser().resolve()
@@ -1494,9 +1574,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         if package.package_type == 'sfr':
             controls['routing_backend'] = sfr_routing_backend
     progress("Stress-period schedules ready")
-    head_path, partial_path, report_path, rejected_path = _prepare_run_outputs(
-        output, overwrite=overwrite, reference_head_file=reference_head_file
-    )
+    stream_settings = [controls for package, unused_records, controls in schedules
+                       if package.package_type == "sfr"]
+    if existing_heads is not None and any(controls["storage_weight"] is not None
+                                         for controls in stream_settings):
+        raise ValueError("An accepted SFR channel state is required when storage is enabled")
+    head_path, partial_path, report_path, rejected_path, _, _ = _prepare_run_outputs(
+        output, overwrite=overwrite, resume=resume, existing_heads=existing_heads,
+        reference_head_file=reference_head_file)
+    checkpoint = RunCheckpoint(output=output, model=model, source=source)
 
     nz, ny, nx = model.shape
     previous = model.initial.copy()
@@ -1508,7 +1594,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     output_seconds = 0.
     steps = []
     excluded_boundaries = []
-    with partial_path.open("xb") as stream:
+    recovered_step_count = 0
+    mode = "r+b" if resume else "x+b"
+    with partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
+        restored_states = None
+        start_period = start_step = 0
+        if resume:
+            steps, previous, restored_states = checkpoint.load(stream=stream, journal=journal)
+        elif existing_heads is not None:
+            steps, previous, restored_states = _recover_head_prefix(
+                path=existing_heads, model=model, channel_count=len(stream_settings),
+                stream=stream, journal=journal, checkpoint=checkpoint)
+        if steps:
+            recovered_step_count = len(steps)
+            start_period, start_step = _checkpoint_position(model=model, steps=steps)
+            elapsed = steps[-1]["totim"]
+            progress("Recovered accepted state", accepted_steps=len(steps), totim=elapsed,
+                     next_period=start_period + 1, next_step=start_step + 1)
         model_started = perf_counter()
         with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy,
                                device=device, formulation="mf6_6_6_2_npf",
@@ -1527,6 +1629,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 )
             model_assignment_seconds += perf_counter() - model_started
             for kper, (transient, lengths) in enumerate(model.periods):
+                if kper < start_period:
+                    continue
+                first_step = start_step if kper == start_period else 0
                 progress("Translating stress period", period=f"{kper + 1}/{len(model.periods)}",
                          mode="transient" if transient else "steady", steps=len(lengths))
                 translation_started = perf_counter()
@@ -1535,7 +1640,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     model, schedules, kper,
                     ignore_inactive_boundaries=ignore_inactive_boundaries,
                     diagnostics=diagnostics,
-                    time_window=(elapsed, elapsed + float(lengths[0])),
+                    time_window=(elapsed, elapsed + float(lengths[first_step])),
                 )
                 timestep_forcing = bool(model.time_series and any(
                     _referenced_series(records=rows[kper], series=model.time_series[package.package_name])
@@ -1559,6 +1664,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
                         active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
+                    if restored_states is not None:
+                        solver.restore_sfr_state(states=restored_states)
+                        restored_states = None
                     current_mask = forcing["bc_mask"].copy()
                 else:
                     _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
@@ -1570,10 +1678,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     boundary_update_seconds = operator_seconds - assembly_seconds
                 model_assignment_seconds += operator_seconds - assembly_seconds - boundary_update_seconds
                 progress("Operator ready", seconds=operator_seconds)
-                pertim = 0.0
-                for kstp, dt in enumerate(lengths):
+                pertim = sum(float(dt) for dt in lengths[:first_step])
+                for kstp in range(first_step, len(lengths)):
+                    dt = lengths[kstp]
                     assignment_started = perf_counter()
-                    if kstp and timestep_forcing:
+                    if kstp > first_step and timestep_forcing:
                         forcing = _stress_period(model=model, schedules=schedules, kper=kper,
                             ignore_inactive_boundaries=ignore_inactive_boundaries,
                             time_window=(elapsed, elapsed + float(dt)))
@@ -1739,9 +1848,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                             steps[-1]["solution_retrieval_seconds"] += retention_seconds
                     else:
                         previous = head.copy()
-    output_started = perf_counter()
-    partial_path.rename(head_path)
-    output_seconds += perf_counter() - output_started
+                    checkpoint.save(stream=stream, journal=journal,
+                                    record=_serialisable_controls(steps[-1]), head=previous,
+                                    channel_states=solver.sfr_state())
     report = dict(model=model.name, shape=list(model.shape), device=device,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
@@ -1754,12 +1863,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   excluded_boundary_entries=excluded_boundaries,
                   length_units=model.length_units, time_units=model.time_units,
                   head_file=str(head_path), accepted_steps=len(steps), steps=steps,
+                  recovered_step_count=recovered_step_count, checkpoint_file=str(checkpoint.path),
                   run_seconds=perf_counter() - started,
                   output_scope="all accepted heads; scalar budget diagnostics, not MF6 CBC")
     if reference_head_file is not None:
         progress("Comparing native MF6 heads", path=reference_head_file)
         reference = flopy.utils.HeadFile(str(reference_head_file))
-        actual = flopy.utils.HeadFile(str(head_path), precision="double")
+        actual = flopy.utils.HeadFile(str(partial_path), precision="double")
         try:
             reference_times = dict(zip(reference.get_kstpkper(), reference.get_times()))
             actual_times = dict(zip(actual.get_kstpkper(), actual.get_times()))
@@ -1789,6 +1899,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             actual.close()
     report["run_seconds"] = perf_counter() - started
     report_path.write_text(json.dumps(_serialisable_controls(report), indent=2, allow_nan=False) + "\n")
+    partial_path.rename(head_path)
     progress("Run complete", accepted_steps=len(steps), seconds=report["run_seconds"],
              head_file=head_path, report=report_path)
     return report

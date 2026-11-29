@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Recover accepted states of a workspace run from its output journal."""
+
+import json
+import math
+import os
+import struct
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import numpy as np
+
+from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+
+
+HEAD_HEADER = struct.Struct("<iidd16siii")
+
+
+def read_accepted_head(*, stream, model, kstp, kper, pertim, totim):
+    """Read and validate the next complete DarcyWarp binary head record.
+
+    :param stream: Stream positioned at the start of a timestep.
+    :param model: Imported model used to verify the geometry and active mask.
+    :param kstp: One-based timestep.
+    :param kper: One-based period.
+    :param pertim: Elapsed period time.
+    :param totim: Elapsed simulation time.
+    :return: Active heads and original inactive values, or None at end of file.
+    """
+    nz, ny, nx = model.shape
+    head = np.zeros(model.shape, dtype=np.float64)
+    size = nx * ny * head.dtype.itemsize
+    for layer in range(nz):
+        header = stream.read(HEAD_HEADER.size)
+        if len(header) != HEAD_HEADER.size:
+            return None
+        step, period, period_time, total_time, label, columns, rows, index = HEAD_HEADER.unpack(header)
+        if ((step, period, columns, rows, index) != (kstp, kper, nx, ny, layer + 1)
+                or label.strip() != b"HEAD"
+                or not math.isclose(period_time, pertim, rel_tol=1e-12)
+                or not math.isclose(total_time, totim, rel_tol=1e-12)):
+            raise ValueError(f"Head history does not match model at period {kper}, step {kstp}")
+        data = stream.read(size)
+        if len(data) != size:
+            return None
+        head[layer] = np.frombuffer(data, dtype="<f8").reshape(ny, nx)
+    if (not np.all(np.isfinite(head[model.active]) & (np.abs(head[model.active]) < 1e20))
+            or not np.all(head[~model.active] == 1e30)):
+        raise ValueError(f"Invalid DarcyWarp head history at period {kper}, step {kstp}")
+    # The serialized inactive sentinel is not a physical solver head.
+    head[~model.active] = model.initial[~model.active]
+    return head
+
+
+class RunCheckpoint:
+    """Store the latest accepted state and offsets into the two output files.
+
+    An interruption between writes leaves the previous checkpoint valid.
+    Resuming truncates uncommitted tails before appending new timesteps.
+    """
+
+    def __init__(self, *, output, model, source):
+        self.path = output / "darcywarp_checkpoint.npz"
+        self.journal = output / "darcywarp_steps.jsonl"
+        self.identity = dict(workspace=str(source), model=model.name, shape=list(model.shape))
+
+    def save(self, *, stream, journal, record, head, channel_states):
+        """Commit one accepted timestep after both output streams are durable.
+
+        :param stream: Binary head-history stream.
+        :param journal: Open JSON-lines step-report stream.
+        :param record: JSON-compatible accepted timestep diagnostics.
+        :param head: Complete accepted groundwater head and storage input.
+        :param channel_states: Accepted channel states in package order.
+        :return: None.
+        """
+        journal.write((json.dumps(record, allow_nan=False) + "\n").encode("utf-8"))
+        for handle in (stream, journal):
+            handle.flush()
+            os.fsync(handle.fileno())
+        metadata = dict(version=1, identity=self.identity, head_end=stream.tell(),
+                        journal_end=journal.tell(),
+                        channels=[state.network_id if state is not None else None
+                                  for state in channel_states])
+        payload = dict(metadata=json.dumps(metadata), head=head)
+        for index, state in enumerate(channel_states):
+            if state is not None:
+                payload[f"upstream_{index}"] = state.upstream
+                payload[f"downstream_{index}"] = state.downstream
+        with NamedTemporaryFile(dir=self.path.parent, delete=False) as staging:
+            temporary = Path(staging.name)
+            try:
+                np.savez(staging, **payload)
+                staging.flush()
+                os.fsync(staging.fileno())
+                temporary.replace(self.path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        if os.name == "posix":
+            directory = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+    def load(self, *, stream, journal):
+        """Load accepted states and position the output streams for continuation.
+
+        :param stream: Existing binary head history opened for update.
+        :param journal: Existing JSON-lines step report opened for update.
+        :return: Accepted reports, groundwater head, and ordered channel states.
+        """
+        with np.load(self.path, allow_pickle=False) as data:
+            metadata = json.loads(data["metadata"].item())
+            if metadata["version"] != 1 or metadata["identity"] != self.identity:
+                raise ValueError("Checkpoint does not match this MF6 workspace")
+            head = data["head"]
+            states = tuple(
+                None if network is None else ChannelState(
+                    upstream=data[f"upstream_{index}"], downstream=data[f"downstream_{index}"],
+                    network_id=network)
+                for index, network in enumerate(metadata["channels"]))
+        if list(head.shape) != self.identity["shape"] or not np.all(np.isfinite(head)):
+            raise ValueError("Invalid checkpoint head grid")
+        head_end = metadata["head_end"]
+        journal_end = metadata["journal_end"]
+        if stream.seek(0, os.SEEK_END) < head_end or journal.seek(0, os.SEEK_END) < journal_end:
+            raise ValueError("Checkpoint references missing head or journal data")
+        journal.seek(0)
+        records = [json.loads(line) for line in journal.read(journal_end).splitlines()]
+        if not records:
+            raise ValueError("Checkpoint references an empty timestep journal")
+        stream.seek(head_end)
+        journal.seek(journal_end)
+        stream.truncate()
+        journal.truncate()
+        return records, head, states

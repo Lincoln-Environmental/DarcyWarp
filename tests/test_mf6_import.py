@@ -483,6 +483,51 @@ def test_import_run(tmp_path, solver_device):
         heads.close()
 
 
+def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch):
+    """Continue inside a transient period after interrupting an output commit."""
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+
+    workspace = tmp_path / "mf6"
+    sim = make_simulation(workspace)
+    package = flopy.mf6.ModflowGwfsfr(
+        model=sim.get_model(), nreaches=1, storage=True,
+        packagedata=[(0, (0, 1, 2), 10., 3., .001, 8.5, .5, .001, .03, 0, 1., 0)],
+        connectiondata=[(0,)], initialstages=[(0, 9.)],
+        perioddata={0: [(0, "INFLOW", 1.)], 1: [(0, "INFLOW", "supply")]})
+    package.ts.initialize(time_series_namerecord="supply", interpolation_methodrecord="LINEAR",
+                          timeseries=[(0., 1.), (2., 1.), (4., 2.), (5., 3.)])
+    sim.write_simulation(silent=True)
+    uninterrupted = run_mf6_model(model_directory=workspace, output_directory=tmp_path / "full",
+                                  device=solver_device, verbose=False)
+    output = tmp_path / "resumed"
+    save = RunCheckpoint.save
+
+    def interrupt_third_step(self, **values):
+        """Leave uncommitted head bytes after the last accepted checkpoint."""
+        if (values["record"]["kper"], values["record"]["kstp"]) == (2, 2):
+            raise InterruptedError("test interruption")
+        save(self, **values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save", interrupt_third_step)
+        with pytest.raises(InterruptedError, match="test interruption"):
+            run_mf6_model(model_directory=workspace, output_directory=output,
+                          device=solver_device, verbose=False)
+    resumed = run_mf6_model(model_directory=workspace, output_directory=output,
+                            device=solver_device, verbose=False, resume=True)
+    assert resumed["recovered_step_count"] == 2
+    assert resumed["accepted_steps"] == uninterrupted["accepted_steps"] == 4
+    with (flopy.utils.HeadFile(resumed["head_file"], precision="double") as recovered,
+          flopy.utils.HeadFile(uninterrupted["head_file"], precision="double") as expected):
+        assert recovered.get_kstpkper() == expected.get_kstpkper()
+        np.testing.assert_allclose(recovered.get_alldata(), expected.get_alldata(), rtol=0., atol=1e-8)
+    for restored, original in zip(resumed["steps"], uninterrupted["steps"], strict=True):
+        for name, results in restored["sfr_reaches"].items():
+            for quantity in ("stage", "outflow", "storage", "exchange"):
+                np.testing.assert_allclose(results[quantity], original["sfr_reaches"][name][quantity],
+                                           rtol=0., atol=1e-8)
+
+
 def test_convertible_mixed_import_uses_continuation_only_during_steady_steps(tmp_path, solver_device):
     """The leading steady equation needs the ordinary steady continuation."""
     workspace = tmp_path / "mf6"
