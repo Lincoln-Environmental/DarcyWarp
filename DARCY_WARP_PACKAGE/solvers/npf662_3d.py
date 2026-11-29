@@ -252,7 +252,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # heads so recharge can open a lateral outlet before reaching a drain.
     steady_continuation = (unconfined and not transient
                            and getattr(npf_newton_controls, "steady_initial_shift", 0.) > 0.)
-    if not steady_continuation and hasattr(reference, 'seed_unanchored_boundary_components'):
+    # The native Newton loop already has checked activation recovery when a
+    # direction cannot advance. Build the independent dry-grid audit only
+    # when that recovery is needed, after trying the resident equation.
+    defer_activation = npf_device_native and str(model.device).startswith('cuda')
+    if not defer_activation and not steady_continuation and hasattr(reference, 'seed_unanchored_boundary_components'):
         if progress_callback is not None:
             progress_callback("Preparing active-set initial guess")
         from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
@@ -317,6 +321,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 default_relative_cell_imbalance=1e-8)
         info.update(reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                     public_total_seconds=perf_counter()-started)
+        if defer_activation:
+            active_set_seeds = [seed for row in info['outer_history']
+                                for seed in row.get('active_set_recovery', ())]
         info['active_set_seeds'] = active_set_seeds
         info['source_budgets'] = model.physical_source_budgets()
         info['physical_acceptance'].setdefault('final_acceptance_thresholds', thresholds)

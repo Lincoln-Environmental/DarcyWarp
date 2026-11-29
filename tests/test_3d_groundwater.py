@@ -550,6 +550,44 @@ def test_closed_component_with_inactive_drain_opens_only_at_its_threshold(solver
 
 
 
+@pytest.mark.parametrize('previous_head', [-.5, .25])
+def test_cuda_transient_activation_seeds_only_when_needed(*, solver_device, monkeypatch, previous_head):
+    """Check recovery for dry iterates and skip eager activation otherwise.
+
+    :param solver_device: Warp test device.
+    :param monkeypatch: Pytest fixture for counting CPU activation calls.
+    :param previous_head: Dry or wet accepted head at the start of the step.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_state import NPF662TransientState
+
+    if not wp.get_device(ident=solver_device).is_cuda:
+        pytest.skip('Native transient activation deferral requires CUDA')
+    original = NPF662TransientState.seed_unanchored_boundary_components
+    calls = []
+
+    def track(self, *, head):
+        seed, records = original(self, head=head)
+        calls.append(records)
+        return seed, records
+
+    monkeypatch.setattr(NPF662TransientState, 'seed_unanchored_boundary_components', track)
+    initial = np.full((1, 1, 1), previous_head)
+    interfaces = np.array([[[1.]], [[0.]]])
+    with groundwater_model(device=solver_device, interfaces=interfaces, initial_head=initial,
+                           rhs=np.full(initial.shape, .05)) as model:
+        head, info = model.solve(transient=True, unconfined=True, npf_device_native=True,
+                                 head_prev=initial, dt=1., ss=0., sy=.2, return_info=True)
+    assert info['converged'], info['stop_reason']
+    np.testing.assert_allclose(head, max(previous_head, 0.) + .25, rtol=0., atol=1.e-6)
+    if previous_head < 0.:
+        assert calls and info['active_set_seeds'][0]['package'] == 'STO'
+    else:
+        assert calls == [] and info['active_set_seeds'] == []
+
+
 def test_fgmres_true_residual_stagnation_stops_before_budget():
     """Restart-2 GMRES on a cyclic permutation has no decreasing residual."""
     import warp as wp
