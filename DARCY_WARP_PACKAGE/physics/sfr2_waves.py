@@ -2,7 +2,7 @@
 """USGS MODFLOW-NWT 1.3.0 legacy SFR2 unsaturated wave primitives.
 
 The source routines are in gwf2sfr7_NWT.f at d21872ae899b2401680a7213211f774443521853.
-Wave initialization and streambed infiltration are separate from propagation.
+Per-compartment wave propagation is implemented in :mod:`sfr2_wave_routing`.
 """
 
 import numpy as np

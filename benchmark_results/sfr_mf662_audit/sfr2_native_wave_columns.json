@@ -1,0 +1,560 @@
+{
+  "forcing": [
+    [
+      10.0,
+      0.002,
+      1.0
+    ],
+    [
+      10.0,
+      0.006,
+      1.0
+    ],
+    [
+      15.0,
+      0.0008,
+      1.0
+    ],
+    [
+      10.0,
+      0.005,
+      1.0
+    ],
+    [
+      100.0,
+      0.005,
+      1.0
+    ],
+    [
+      100.0,
+      0.001,
+      1.0
+    ],
+    [
+      100.0,
+      0.0,
+      1.0
+    ],
+    [
+      20.0,
+      0.01,
+      1.0
+    ],
+    [
+      90.0,
+      0.01,
+      1.0
+    ],
+    [
+      80.0,
+      0.005,
+      1.1
+    ]
+  ],
+  "settings": {
+    "residual": 0.1,
+    "saturated": 0.3,
+    "conductivity": 0.015625,
+    "exponent": 3.5,
+    "trailing": 10,
+    "area": 1.0
+  },
+  "native": [
+    {
+      "step": 1,
+      "count": 2,
+      "recharge": 0.0,
+      "storage": 0.02,
+      "waves": [
+        [
+          0.1,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.211159639549851,
+          0.002,
+          0.017992141825028802,
+          0.179921418250288
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 2,
+      "count": 2,
+      "recharge": 0.0,
+      "storage": 0.08,
+      "waves": [
+        [
+          0.1,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.2521484345724927,
+          0.006,
+          0.03943517405787858,
+          0.5258023207717144
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 3,
+      "count": 4,
+      "recharge": 0.0,
+      "storage": 0.0920009892052682,
+      "waves": [
+        [
+          0.1,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.20898659920420115,
+          0.0018664694902497633,
+          0.01712567878875347,
+          0.9908895838540185
+        ],
+        [
+          0.1978878441094976,
+          0.0012816389988733882,
+          0.05269334488395913,
+          0.79027192981071
+        ],
+        [
+          0.18555589400427147,
+          0.000799999672728654,
+          0.03905621463910827,
+          0.5856058496051736
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "step": 4,
+      "count": 3,
+      "recharge": 0.0014151197049484243,
+      "storage": 0.12784979236126665,
+      "waves": [
+        [
+          0.1978878441094976,
+          0.0012816389988733882,
+          0.0,
+          1.0
+        ],
+        [
+          0.18555589400427147,
+          0.000799999672728654,
+          0.03905621463910827,
+          0.9761679959962564
+        ],
+        [
+          0.24442563150563978,
+          0.005,
+          0.07134396220424331,
+          0.713439622042433
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 5,
+      "count": 1,
+      "recharge": 0.004834241608775429,
+      "storage": 0.14442563150563978,
+      "waves": [
+        [
+          0.24442563150563978,
+          0.005,
+          0.0,
+          1.0
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 6,
+      "count": 1,
+      "recharge": 0.001532338262567258,
+      "storage": 0.09118817248380776,
+      "waves": [
+        [
+          0.19118817248380776,
+          0.0009999996161783888,
+          0.0,
+          1.0
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 7,
+      "count": 5,
+      "recharge": 0.0005358954343848456,
+      "storage": 0.03770292987422221,
+      "waves": [
+        [
+          0.1574147652675827,
+          0.0001980603849596272,
+          0.0,
+          1.0
+        ],
+        [
+          0.1455940762419039,
+          8.838824587227233e-05,
+          0.009277981909078652,
+          0.9265136775173244
+        ],
+        [
+          0.13208471735541386,
+          2.5837994622287543e-05,
+          0.004630142056143557,
+          0.4612923887025953
+        ],
+        [
+          0.11688668860811256,
+          2.7328813304715284e-06,
+          0.0015202704794942726,
+          0.15007125459731607
+        ],
+        [
+          0.100001,
+          4.367320268569564e-21,
+          0.00016184600748323622,
+          0.014642794085883204
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "step": 8,
+      "count": 1,
+      "recharge": 0.0030823056526973363,
+      "storage": 0.17605681682247895,
+      "waves": [
+        [
+          0.27605681682247896,
+          0.01,
+          0.0,
+          1.0
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 9,
+      "count": 1,
+      "recharge": 0.01,
+      "storage": 0.17605681682247895,
+      "waves": [
+        [
+          0.27605681682247896,
+          0.01,
+          0.0,
+          1.0
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "step": 10,
+      "count": 1,
+      "recharge": 0.0052147874833969295,
+      "storage": 0.15886818365620378,
+      "waves": [
+        [
+          0.2444256215056398,
+          0.00499999878830383,
+          0.0,
+          1.1
+        ]
+      ],
+      "flags": [
+        [
+          0,
+          0
+        ]
+      ]
+    }
+  ],
+  "comparison": {
+    "cpu": [
+      {
+        "step": 1,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 2,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 3,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": -6.594701787963637e-08,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 4,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": -2.05482692493264e-11,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 5,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": -2.1916013925524225e-13,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 6,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 3.632765106233952e-08,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 7,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 6.938893903907228e-18,
+        "balance_residual": -1.0430082889900964e-06,
+        "max_wave_error": 2.220446049250313e-16,
+        "flags_equal": true
+      },
+      {
+        "step": 8,
+        "count_equal": true,
+        "recharge_error": 4.336808689942018e-19,
+        "storage_error": 0.0,
+        "balance_residual": -1.1017228795928702e-13,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 9,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 10,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 7.043118151021932e-08,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      }
+    ],
+    "cuda:0": [
+      {
+        "step": 1,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 2,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 2.220446049250313e-16,
+        "flags_equal": true
+      },
+      {
+        "step": 3,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 5.551115123125783e-17,
+        "balance_residual": -6.594701788332265e-08,
+        "max_wave_error": 5.551115123125783e-16,
+        "flags_equal": true
+      },
+      {
+        "step": 4,
+        "count_equal": true,
+        "recharge_error": 5.854691731421724e-18,
+        "storage_error": 0.0,
+        "balance_residual": -2.05482692493264e-11,
+        "max_wave_error": 1.1102230246251565e-16,
+        "flags_equal": true
+      },
+      {
+        "step": 5,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": -2.1916013925524225e-13,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 6,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 3.632765106233952e-08,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 7,
+        "count_equal": true,
+        "recharge_error": 3.2526065174565133e-19,
+        "storage_error": 2.0816681711721685e-17,
+        "balance_residual": -1.0430082889895543e-06,
+        "max_wave_error": 1.1102230246251565e-16,
+        "flags_equal": true
+      },
+      {
+        "step": 8,
+        "count_equal": true,
+        "recharge_error": 2.168404344971009e-18,
+        "storage_error": 0.0,
+        "balance_residual": -1.1017228795928702e-13,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 9,
+        "count_equal": true,
+        "recharge_error": 0.0,
+        "storage_error": 0.0,
+        "balance_residual": 0.0,
+        "max_wave_error": 0.0,
+        "flags_equal": true
+      },
+      {
+        "step": 10,
+        "count_equal": true,
+        "recharge_error": 8.673617379884035e-19,
+        "storage_error": 0.0,
+        "balance_residual": 7.043118151108668e-08,
+        "max_wave_error": 8.673617379884035e-19,
+        "flags_equal": true
+      }
+    ]
+  }
+}
