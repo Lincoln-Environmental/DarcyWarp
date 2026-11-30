@@ -2103,6 +2103,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             dry_projection_used = resume['dry_projection_used']
             current = workspace.evaluate(trial=False, linearize=True)
         observer.begin(workspace=workspace, reference=reference, controls=controls, metrics=current)
+    reuse_current_inverse = False
+    inverse_residual = np.inf
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
@@ -2304,8 +2306,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                   target=max(forcing*current['scaled_l2'],np.finfo(float).tiny))
             if (npf_preconditioner == 'kcycle' and pc_choice != 'diagonal_retry'
                     and workspace.multigrid.controls.coefficient_state == 'current'):
-                workspace.multigrid.refresh_current_operator(
-                    workspace=workspace, mode=2 if pc_choice == 'saturated_retry' else mode)
+                # Reuse only after a successful inexpensive solve and continued
+                # nonlinear descent. Recovery directions get their own factors.
+                if not (reuse_current_inverse and current['acceptance_head_residual_rms'] <= 1.e-6
+                        and mode == 1 and pc_choice == 'selected'
+                        and current['scaled_l2'] < inverse_residual):
+                    workspace.multigrid.refresh_current_operator(
+                        workspace=workspace, mode=2 if pc_choice == 'saturated_retry' else mode)
+                inverse_residual = current['scaled_l2']
             if method=='gmres':
                 workspace.krylov._maxiter=allowance
                 workspace.krylov._atol=max(forcing*current['scaled_l2'],np.finfo(float).tiny)
@@ -2318,6 +2326,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     stagnation_min_reduction=controls.linear_stagnation_min_reduction)
                 linear_history.append(dict(outer=outer+1,direction=direction,
                                            preconditioner=pc_label,**workspace.flexible.last_info))
+            reuse_current_inverse = (device_native and workspace.transient and mode == 1
+                                    and pc_choice == 'selected' and error <= target
+                                    and used <= restart and shift == 0.)
             total+=int(used);remaining-=int(used)
             if retry_ptc:
                 workspace.set_linear_shift(value=shift, typical_scale=typical_scale,
