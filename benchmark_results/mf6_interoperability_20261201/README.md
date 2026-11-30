@@ -15,6 +15,8 @@ All four runs used the same prepared Long Island model, original starting heads,
 
 K-cycle reduced post-construction runtime by 7.0% at 0.1 m and 5.1% at 3 ft. The first steady period took 22 Newton and 372 Krylov iterations with V-cycle and 18 Newton and 164 Krylov iterations with K-cycle at both tolerances. The first 3 ft V-cycle attempt ended in a segmentation fault in the CUDA driver during Newton iteration 19. The table records the completed retry, which used a 64 MiB host stack limit and Python fault tracing. The cause of the driver fault is unconfirmed.
 
+Across 181 periods, the largest V–K timestep RMS difference occurred in period 44 at both tolerances. It was 19.02 mm at 0.1 m and 22.74 mm at 3 ft. Maximum pointwise V–K differences were 135.0 mm at 0.1 m and 344.9 mm at 3 ft, including dry cells. Among jointly wet cells the maxima were 135.0 mm and 227.0 mm. [Per-period V–K head comparisons](long-island-vs-k-heads.csv)
+
 ### Earlier K-cycle measurements with concurrent native runs
 
 The prepared model has 11,388,300 structured cells, 3,724,166 active cells, 25 layers and 181 periods. Preparation of the supplied workspace took 550.28 s. Both DarcyWarp runs used the supplied initial heads and stress schedules, including head-dependent pumping. Each wrote all 181 double-precision head records. The published IMS file specifies an outer head-change limit of 3 ft. The sensitivity run uses 0.1 m (0.328084 ft). All head changes used to certify these runs were measured on full, unshifted groundwater Newton corrections. The largest accepted head change in the sensitivity run was 0.099114 m.
