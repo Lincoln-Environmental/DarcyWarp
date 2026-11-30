@@ -120,7 +120,7 @@ class NPF662Workspace:
             left[lower, 2] = upper
         self.left=wp.array(data=left,dtype=wp.int32,device=self.device)
         self.right=wp.array(data=right,dtype=wp.int32,device=self.device)
-        self.metrics=wp.zeros(shape=kernels.PHYSICAL_METRIC_COUNT,dtype=wp.float64,device=self.device)
+        self.metrics=wp.zeros(shape=kernels.PHYSICAL_METRIC_COUNT + 3,dtype=wp.float64,device=self.device)
         self.metric_block_size=256
         self.metric_partials=wp.zeros(shape=((self.n+self.metric_block_size-1)//self.metric_block_size,kernels.PHYSICAL_METRIC_COUNT),
             dtype=wp.float64,device=self.device)
@@ -886,7 +886,7 @@ class NPF662Workspace:
         inflow, outflow = totals.numpy()
         return dict(chd_inflow=float(inflow), chd_outflow=float(outflow))
 
-    def evaluate(self,*,trial,linearize=False):
+    def evaluate(self,*,trial,linearize=False,search_current=None):
         """Assemble the physical equation at the current or proposed head.
 
         :param trial: Evaluate the trial head and keep accepted buffers intact.
@@ -953,6 +953,10 @@ class NPF662Workspace:
             inputs=[self.metric_partials,self.metrics,(row_count+block_size-1)//block_size],device=self.device,block_dim=256)
         if self.has_sfr:
             wp.launch(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
+        if search_current is not None:
+            wp.launch(kernel=kernels.initial_trial_merit, dim=1, device=self.device,
+                      inputs=[self.metrics, max(self.free_count, 1), search_current['physical_rms'],
+                              search_current['acceptance_head_residual_rms']])
         self.residual_evaluations+=1
         if trial:self.candidate_evaluations+=1
         m=self.metrics.numpy()
@@ -1067,6 +1071,29 @@ class NPF662Workspace:
             alpha,self.bottom,self.types,int(self.damp_drying),self.right,self.left,self.c0,self.source],
             device=self.device)
         return self.evaluate(trial=True)
+
+    def first_candidate(self, *, current, correction_limit, sfr_transient):
+        """Evaluate the capped first trial and return its metrics with the step length.
+
+        :param current: Accepted residual scales for the dual merit.
+        :param correction_limit: Maximum change applied to ordinary wet rows.
+        :param sfr_transient: Exclude persistently dry rows from the cap.
+        :return: Trial metrics including correction size, step length and merit.
+        """
+        limits = self.correction_limits if sfr_transient else self.maximum
+        limits.zero_()
+        if sfr_transient:
+            wp.launch(kernel=kernels.correction_limits, dim=self.n, device=self.device,
+                      inputs=[self.delta, self.head, self.bottom, self.types, limits])
+        else:
+            wp.launch(kernel=kernels.correction_max, dim=self.n, device=self.device,
+                      inputs=[self.delta, limits])
+        wp.launch(kernel=kernels.initial_trial_length, dim=1, device=self.device,
+                  inputs=[limits, sfr_transient, correction_limit, self.metrics])
+        wp.launch(kernel=kernels.capped_candidate_head, dim=self.n, device=self.device,
+            inputs=[self.head,self.delta,self.free,self.trial,self.metrics,self.bottom,self.types,
+                    int(self.damp_drying),self.right,self.left,self.c0,self.source])
+        return self.evaluate(trial=True,search_current=current)
 
     def _adverse_transition_trial(self, *, current, trial, physical_tolerance, relative_tolerance):
         return (not self.transient and trial['finite'] and trial['physical_rms'] > current['physical_rms']
@@ -1404,7 +1431,14 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
                           workspace.residual, workspace.operator_tangent, workspace.left, workspace.dl,
                           workspace.dr, workspace.delta])
-    if not sfr_transient:
+    continuation = controls.steady_initial_shift > 0.
+    first_trial = None
+    if (isinstance(workspace, NPF662Workspace) and workspace.device_native
+            and wp.get_device(ident=workspace.device).is_cuda and not continuation):
+        first_trial = workspace.first_candidate(current=current, correction_limit=controls.max_head_change_m,
+                                               sfr_transient=sfr_transient)
+        maximum, first, first_merit = first_trial.pop('_search')
+    elif not sfr_transient:
         workspace.maximum.zero_()
         wp.launch(kernel=kernels.correction_max, dim=workspace.n,
                   inputs=[workspace.delta, workspace.maximum], device=workspace.device)
@@ -1417,21 +1451,21 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         maximum, cap_maximum = map(float, workspace.correction_limits.numpy())
     if maximum==0. or not np.isfinite(maximum):
         return dict(accepted=False,alpha=0.,mode='zero_or_nonfinite_direction',metrics=current,trials=[],raw_max=maximum)
-    first = controls.max_head_change_m / cap_maximum if cap_maximum > controls.max_head_change_m else 1.
+    if first_trial is None:
+        first = controls.max_head_change_m / cap_maximum if cap_maximum > controls.max_head_change_m else 1.
     old=residual_merit(candidate=current,current=current)
-    continuation = controls.steady_initial_shift > 0.
     best_flow_alpha = None
     best_flow_rms = current['physical_rms']
     flow_scale = max(best_flow_rms, physical_tolerance)
     rows=[];best=None;best_value=np.inf
     for attempt in range(controls.line_search_steps):
         alpha=first*2.**(-attempt)
-        trial=workspace.candidate(alpha=alpha)
+        trial = first_trial if attempt == 0 and first_trial is not None else workspace.candidate(alpha=alpha)
         trial_corrected = False
         if continuation:
             trial, trial_corrected = workspace.rebalance_transition_trial(current=current, trial=trial,
                 physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
-        value=residual_merit(candidate=trial,current=current)
+        value = first_merit if attempt == 0 and first_trial is not None else residual_merit(candidate=trial,current=current)
         threshold = old
         if continuation:
             value = (trial['physical_rms']/max(current['physical_rms'],physical_tolerance))**2 if trial['finite'] else np.inf

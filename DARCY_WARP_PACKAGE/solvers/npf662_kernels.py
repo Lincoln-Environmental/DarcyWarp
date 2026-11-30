@@ -1446,14 +1446,13 @@ def has_vertical_connection(cell: int, left: wp.array2d(dtype=wp.int32),
     return False
 
 
-@wp.kernel
-def candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float64),
-    free:wp.array(dtype=wp.int32),trial:wp.array(dtype=wp.float64),alpha:wp.float64,
+@wp.func
+def candidate_value(i: int, head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float64),
+    free:wp.array(dtype=wp.int32),alpha:wp.float64,
     bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
     right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
-    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)):
-    i=wp.tid()
-    trial[i]=head[i]
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)) -> wp.float64:
+    candidate = head[i]
     if free[i]!=0:
         candidate=head[i]+alpha*delta[i]
         if types[i] > 0 and candidate <= bottom[i]:
@@ -1473,7 +1472,63 @@ def candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float
                 candidate = bottom[i] + wp.float64(0.1) * (head[i] - bottom[i])
                 if candidate == bottom[i]:
                     candidate = head[i]
-        trial[i]=candidate
+    return candidate
+
+
+@wp.kernel
+def candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float64),
+    free:wp.array(dtype=wp.int32),trial:wp.array(dtype=wp.float64),alpha:wp.float64,
+    bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
+    right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source)
+
+
+@wp.kernel
+def capped_candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float64),
+    free:wp.array(dtype=wp.int32),trial:wp.array(dtype=wp.float64),search:wp.array(dtype=wp.float64),
+    bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
+    right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    alpha = search[PHYSICAL_METRIC_COUNT + 1]
+    if alpha == wp.float64(0.):
+        trial[i] = head[i]
+    else:
+        trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source)
+
+
+@wp.kernel
+def initial_trial_length(correction: wp.array(dtype=wp.float64), routed: bool,
+                         limit: wp.float64, report: wp.array(dtype=wp.float64)):
+    maximum = correction[0]
+    cap = maximum
+    if routed:
+        cap = correction[1]
+    alpha = wp.float64(0.)
+    if maximum > wp.float64(0.) and wp.isfinite(maximum):
+        alpha = wp.float64(1.)
+        if cap > limit:
+            alpha = limit / cap
+    report[PHYSICAL_METRIC_COUNT] = maximum
+    report[PHYSICAL_METRIC_COUNT + 1] = alpha
+
+
+@wp.kernel
+def initial_trial_merit(report: wp.array(dtype=wp.float64), count: int,
+                        current_flow: wp.float64, current_head: wp.float64):
+    merit = wp.float64(wp.inf)
+    if (report[6] == wp.float64(0.) and wp.isfinite(report[0]) and wp.isfinite(report[1])
+            and wp.isfinite(report[3]) and wp.isfinite(report[4]) and wp.isfinite(report[5])
+            and wp.isfinite(report[7]) and wp.isfinite(report[8])):
+        flow = wp.sqrt(report[0] / wp.float64(count)) / wp.max(current_flow, wp.float64(1.e-12))
+        head = wp.float64(0.)
+        if wp.isfinite(current_head):
+            head = wp.sqrt(report[9] / wp.float64(count)) / wp.max(current_head, wp.float64(1.e-6))
+        ratio = wp.max(flow, head)
+        merit = ratio * ratio
+    report[PHYSICAL_METRIC_COUNT + 2] = merit
 
 
 @wp.kernel
