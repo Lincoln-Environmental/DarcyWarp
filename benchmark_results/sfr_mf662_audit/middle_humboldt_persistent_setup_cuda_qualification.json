@@ -1,0 +1,603 @@
+{
+  "source_revision": "d2601a1",
+  "qualified_run_revision": "943f11ff42169469c3d6887cfc141f5d4279da31",
+  "runtime_target_seconds": 90.0,
+  "runtime_target_met": false,
+  "configuration": {
+    "device": "cuda:0, NVIDIA GeForce RTX 4070 Ti SUPER",
+    "warp": "1.17.0",
+    "toolkit": "12.9",
+    "precision": "mixed_fast",
+    "multigrid_cycle": "v",
+    "max_cycles": 128,
+    "resident_history": true,
+    "cuda_graphs": true,
+    "warm_warp_kernel_cache": true,
+    "route_backend": "device",
+    "head_output_interval": 1,
+    "output_buffer_steps": 4,
+    "detailed_diagnostics": false,
+    "checkpoint_interval": null,
+    "acceptance_mode": "device",
+    "source_units": "feet and days",
+    "head_parity_units": "SI",
+    "original_inputs_and_initial_conditions": true,
+    "complete_run_instrumentation": "CUDA events for SFR, NVIDIA-SMI at 250 ms"
+  },
+  "baseline": {
+    "wall_seconds": 187.22,
+    "numerical_solve_seconds": 114.93,
+    "public_solve_seconds": 128.17,
+    "workspace_setup_seconds": 5.92,
+    "reference_setup_seconds": 3.95,
+    "forcing_update_seconds": 13.54,
+    "head_output_seconds": 1.7,
+    "sfr_routing_seconds": 63.31,
+    "sfr_evaluations": 9417,
+    "sfr_host_dispatch_seconds": 0.2,
+    "head_device_buffer_bytes": 60830784,
+    "head_output_bytes": 4467889368,
+    "report_file_bytes": 6972489,
+    "head_output_transfers": 166,
+    "sampled_peak_whole_device_memory_MiB": 1989,
+    "sampled_mean_whole_device_gpu_utilization_percent": 66.75,
+    "sample_interval_ms": 250,
+    "newton_iterations": 6659,
+    "krylov_iterations": 38688,
+    "krylov_scalar_readbacks": 6659,
+    "sparse_recovery_attempts": 0,
+    "all_steps_passed_original_physical_acceptance": true,
+    "max_relative_cell_imbalance": 2.8278e-09,
+    "import_and_forcing_seconds": 42.3,
+    "tight_reference": {
+      "maximum_head_m": 0.0009461975714293658,
+      "aggregate_head_rms_m": 2.320425280216372e-07,
+      "worst_step_rms_m": 1.8987324630788355e-06,
+      "prior_stock_mf6": {
+        "max_head_difference_m": 0.07779545,
+        "rms_head_difference_m": 3.18556e-05,
+        "max_both_wet_head_difference_m": 0.00273353,
+        "native_wet_darcywarp_dry_samples": 2,
+        "native_dry_darcywarp_wet_samples": 906,
+        "engineering_maximum_target_m": 0.005,
+        "engineering_maximum_passed": false,
+        "existing_tighter_reference": {
+          "source": "middle_humboldt_tighter_head_diagnostics.json",
+          "scope": "Earlier independent ten-step pilot",
+          "max_head_difference_m": 0.000243,
+          "rms_head_difference_m": 3.393e-07
+        }
+      }
+    }
+  },
+  "original_mf6_full_run": {
+    "solver_sections": {
+      "fgmres_phase_seconds": 40.44592429496697,
+      "nonlinear_acceptance_and_output_seconds": 2.4234795709708123
+    },
+    "wall": 144.54747760600003,
+    "imported": 25.50276153493178,
+    "sfr_seconds": 42.73940885305389,
+    "sfr_evaluations": 9408,
+    "phases": {
+      "Reading MF6 workspace": 2.3074902439984726,
+      "Translating static grid and properties": 1.2576796079956694,
+      "Imported model": 0.1389193110007909,
+      "Reading stress-period schedules": 5.90915718600445
+    },
+    "head_output": 1.1787400460161734,
+    "history": {
+      "device_storage_steps": 660,
+      "accepted_device_heads": 661,
+      "written_device_heads": 661,
+      "output_history_downloads": 166,
+      "output_history_wait_seconds": 0.01573969697346911,
+      "allocated_head_bytes": 60830784,
+      "device_stream_report_steps": 0,
+      "output_stream_downloads": 0
+    },
+    "steps": 661,
+    "totals": {
+      "solve_seconds": 92.05951616815582,
+      "state_update_seconds": 13.252999115924467,
+      "solver_setup_seconds": 4.385645579954144,
+      "reference_setup_seconds": 3.709528003106243,
+      "krylov_scalar_readbacks": 6659,
+      "outer_iterations": 6659,
+      "krylov_iterations": 38679,
+      "nonlinear_residual_evaluations": 9408,
+      "sparse_recovery_attempts": 0
+    },
+    "qualification": {
+      "steps": 661,
+      "maximum_head_m": 0.0009462003227781679,
+      "worst_step_rms_m": 1.8987643195348287e-06,
+      "aggregate_head_rms_m": 2.3302386848463872e-07,
+      "previous_darcywarp_maximum_head_m": 3.387032848550007e-05,
+      "previous_darcywarp_aggregate_head_rms_m": 1.0802161954131047e-08,
+      "maximum_saturated_thickness_difference_m": 2.9093342986845686e-06,
+      "wet_dry": {
+        "native_dry_darcywarp_wet": 882,
+        "native_wet_darcywarp_dry": 0,
+        "max_geometric_thickness_m": 7.993892169906758e-07,
+        "max_smoothed_thickness_m": 4.3677805067853586e-10,
+        "max_storage_difference_m3_day": 3.410671869774269e-07,
+        "max_native_storage_m3_day": 1.480044030011589e-10,
+        "max_darcywarp_storage_m3_day": 3.410671869774269e-07,
+        "max_cell_source_m3_day": 0.0,
+        "cells_with_direct_source": 0,
+        "cells_with_sfr_reach": 0,
+        "cells_with_well_or_drain": 0,
+        "cells_with_evt_or_riv": 0,
+        "cells_smoothed_thickness_over_1_um": 0
+      },
+      "max_net_storage_difference_vs_previous_darcywarp_m3_day": 0.00014613682618655396,
+      "max_net_storage_difference_vs_native_listing_m3_day": 0.16903404467882316,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.000781771704384018,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.001052837181271753,
+        "SFR": 0.16893711087183758,
+        "EVT": 0.009019286670363637
+      },
+      "physical_thresholds": {
+        "physical_rms_m3_day": 1e-12,
+        "relative_cell_imbalance": 1e-07,
+        "head_equivalent_rms_m": 1e-06,
+        "prescribed_head_error_m": 1e-10
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6864055495738287e-09,
+      "all_steps_passed_original_physical_acceptance": true
+    },
+    "gpu_samples": {
+      "samples": 581,
+      "interval_ms": 250,
+      "peak_memory_mib": 1726,
+      "mean_utilization_percent": 64.74010327022376
+    },
+    "output_bytes": 4467889368,
+    "max_relative_cell_imbalance": 2.827347774294694e-09
+  },
+  "prepared_full_run": {
+    "solver_sections": {
+      "fgmres_phase_seconds": 40.547059936099686,
+      "nonlinear_acceptance_and_output_seconds": 2.375090299967269
+    },
+    "wall": 121.57345977600198,
+    "imported": 4.149301972000103,
+    "sfr_seconds": 42.83232050418871,
+    "sfr_evaluations": 9407,
+    "phases": {
+      "Opening DarcyWarp setup": 0.1245495779949124,
+      "Imported model": 0.07060632500360953,
+      "Reading stress-period schedules": 3.8090001908130944e-06
+    },
+    "head_output": 1.1388903899205616,
+    "history": {
+      "device_storage_steps": 660,
+      "accepted_device_heads": 661,
+      "written_device_heads": 661,
+      "output_history_downloads": 166,
+      "output_history_wait_seconds": 0.01626597993163159,
+      "allocated_head_bytes": 60830784,
+      "device_stream_report_steps": 0,
+      "output_stream_downloads": 0
+    },
+    "steps": 661,
+    "totals": {
+      "solve_seconds": 92.17298344383016,
+      "state_update_seconds": 12.123071640045964,
+      "solver_setup_seconds": 4.336921943133348,
+      "reference_setup_seconds": 3.255082814976049,
+      "krylov_scalar_readbacks": 6657,
+      "outer_iterations": 6657,
+      "krylov_iterations": 38675,
+      "nonlinear_residual_evaluations": 9407,
+      "sparse_recovery_attempts": 0
+    },
+    "qualification": {
+      "steps": 661,
+      "maximum_head_m": 0.0009461975705977239,
+      "worst_step_rms_m": 1.8987536030143916e-06,
+      "aggregate_head_rms_m": 2.3281122440667724e-07,
+      "previous_darcywarp_maximum_head_m": 2.8155979389703134e-05,
+      "previous_darcywarp_aggregate_head_rms_m": 9.043132188599674e-09,
+      "maximum_saturated_thickness_difference_m": 2.9093209913507206e-06,
+      "wet_dry": {
+        "native_dry_darcywarp_wet": 882,
+        "native_wet_darcywarp_dry": 0,
+        "max_geometric_thickness_m": 8.04357446031645e-07,
+        "max_smoothed_thickness_m": 4.4222410048809246e-10,
+        "max_storage_difference_m3_day": 3.457058708587397e-07,
+        "max_native_storage_m3_day": 1.480044030011589e-10,
+        "max_darcywarp_storage_m3_day": 3.457058708587397e-07,
+        "max_cell_source_m3_day": 0.0,
+        "cells_with_direct_source": 0,
+        "cells_with_sfr_reach": 0,
+        "cells_with_well_or_drain": 0,
+        "cells_with_evt_or_riv": 0,
+        "cells_smoothed_thickness_over_1_um": 0
+      },
+      "max_net_storage_difference_vs_previous_darcywarp_m3_day": 0.0002100914363515825,
+      "max_net_storage_difference_vs_native_listing_m3_day": 0.1690354690369419,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.0007817738141534959,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.001053231207093859,
+        "SFR": 0.1689372018292742,
+        "EVT": 0.009022358494723378
+      },
+      "physical_thresholds": {
+        "physical_rms_m3_day": 1e-12,
+        "relative_cell_imbalance": 1e-07,
+        "head_equivalent_rms_m": 1e-06,
+        "prescribed_head_error_m": 1e-10
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6864055495738287e-09,
+      "all_steps_passed_original_physical_acceptance": true
+    },
+    "gpu_samples": {
+      "samples": 488,
+      "interval_ms": 250,
+      "peak_memory_mib": 1726,
+      "mean_utilization_percent": 79.02459016393442
+    },
+    "output_bytes": 4467889368,
+    "max_relative_cell_imbalance": 2.82791654527925e-09
+  },
+  "reusable_setup": {
+    "setup_file": "benchmark_artifacts/middle_humboldt_dw_setup/middle_humboldt.dw",
+    "compilation_seconds": 30.47178066000197,
+    "timesteps": 661,
+    "bytes": 31399936,
+    "sha256": "ea513eeb553aed9822191ff1cccd4ba71a1058716db34799e37b51ef2c102456",
+    "sum_of_separately_timed_prepare_and_run_seconds": 152.04524043600395
+  },
+  "checkpoint_window_98_to_110": {
+    "solver_sections": {
+      "fgmres_phase_seconds": 0.6677204580118996,
+      "nonlinear_acceptance_and_output_seconds": 0.044594847997359466
+    },
+    "wall": 4.306864734993724,
+    "imported": 0.5372003200027393,
+    "sfr_seconds": 0.6620835814476016,
+    "sfr_evaluations": 139,
+    "phases": {
+      "Opening DarcyWarp setup": 0.11683702200389234,
+      "Imported model": 0.07080713699542684,
+      "Reading stress-period schedules": 3.6130004446022213e-06
+    },
+    "head_output": 0.03572985499340575,
+    "history": {
+      "device_storage_steps": 12,
+      "accepted_device_heads": 13,
+      "written_device_heads": 13,
+      "output_history_downloads": 4,
+      "output_history_wait_seconds": 0.014700894993438851,
+      "allocated_head_bytes": 60830784,
+      "device_stream_report_steps": 0,
+      "output_stream_downloads": 0
+    },
+    "steps": 13,
+    "totals": {
+      "solve_seconds": 1.4272103140101535,
+      "state_update_seconds": 0.42418385398195824,
+      "solver_setup_seconds": 0.326311587006785,
+      "reference_setup_seconds": 0.09562550799455494,
+      "krylov_scalar_readbacks": 111,
+      "outer_iterations": 111,
+      "krylov_iterations": 611,
+      "nonlinear_residual_evaluations": 139,
+      "sparse_recovery_attempts": 0
+    },
+    "prior_numerical_seconds": 1.762
+  },
+  "original_start_five_steps": {
+    "solver_sections": {
+      "fgmres_phase_seconds": 1.282110930995259,
+      "nonlinear_acceptance_and_output_seconds": 0.018679310989682563
+    },
+    "wall": 4.055713837995427,
+    "imported": 0.6411372989896336,
+    "sfr_seconds": 0.4196270051002506,
+    "sfr_evaluations": 85,
+    "phases": {
+      "Opening DarcyWarp setup": 0.1216011479991721,
+      "Imported model": 0.07065257600334007,
+      "Reading stress-period schedules": 4.0339946281164885e-06
+    },
+    "head_output": 0.02370460800739238,
+    "history": {
+      "device_storage_steps": 4,
+      "accepted_device_heads": 5,
+      "written_device_heads": 5,
+      "output_history_downloads": 2,
+      "output_history_wait_seconds": 0.015365206003480125,
+      "allocated_head_bytes": 60830784,
+      "device_stream_report_steps": 0,
+      "output_stream_downloads": 0
+    },
+    "steps": 5,
+    "totals": {
+      "solve_seconds": 1.7565720769853215,
+      "state_update_seconds": 0.07581190699420404,
+      "solver_setup_seconds": 0.4671472360059852,
+      "reference_setup_seconds": 0.263020141996094,
+      "krylov_scalar_readbacks": 60,
+      "outer_iterations": 60,
+      "krylov_iterations": 1365,
+      "nonlinear_residual_evaluations": 85,
+      "sparse_recovery_attempts": 0
+    }
+  },
+  "nsight_systems": {
+    "host_to_device": {
+      "count": 157,
+      "bytes": 88087116
+    },
+    "device_to_host": {
+      "count": 625,
+      "bytes": 81338744
+    },
+    "device_to_device": {
+      "count": 1523,
+      "bytes": 16025532096
+    },
+    "scalar_sized_reads": {
+      "count": 622,
+      "bytes": 231032
+    },
+    "host_direct_launches": 2306,
+    "host_graph_launches": 438,
+    "host_synchronize_calls": {
+      "cuCtxSynchronize": 25,
+      "cuEventSynchronize": 2,
+      "cuStreamSynchronize": 102
+    },
+    "gpu_kernel_count": 64312,
+    "gpu_kernel_sum_seconds": 1.265637525,
+    "sfr_kernels": [
+      {
+        "name": "_rectangular_levels_05b39c35_cuda_kernel_forward",
+        "count": 1920,
+        "seconds": 0.580282435,
+        "registers_per_thread": 110,
+        "local_memory_bytes_per_thread": 0
+      }
+    ],
+    "seconds_active": 1.334342312,
+    "seconds_span": 1.8064093940000001,
+    "baseline": {
+      "baseline_source": "middle_humboldt_resident_transfers.json unchanged_boundary_indices profile",
+      "baseline_host_to_device_copies": 128,
+      "baseline_host_to_device_bytes": 89256196,
+      "qualified_host_to_device_copies": 157,
+      "qualified_host_to_device_bytes": 88087116,
+      "baseline_device_to_host_copies": 1387,
+      "baseline_device_to_host_bytes": 62840,
+      "qualified_device_to_host_copies": 625,
+      "qualified_device_to_host_bytes": 81338744,
+      "qualified_head_copies": 3,
+      "qualified_head_bytes": 81107712,
+      "baseline_scalar_readbacks": 1387,
+      "qualified_scalar_readbacks": 622,
+      "qualified_scalar_readback_bytes": 231032,
+      "baseline_direct_kernel_launches": 5865,
+      "qualified_direct_kernel_launches": 2342,
+      "baseline_graph_launches": 1450,
+      "qualified_graph_launches": 438,
+      "qualified_gpu_activity_span_seconds": 2.506,
+      "qualified_gpu_active_seconds": 1.642,
+      "qualified_sfr_routing_kernel_seconds": 0.863,
+      "qualified_sfr_routing_kernel_registers_per_thread": 255,
+      "notes": "Scalar-sized reads include packed FGMRES histories up to 4096 bytes. The old profile deferred head downloads beyond the trace. Only the new trace collected CUDA graph nodes, so total kernel activity and device-to-device copy counts cannot be compared directly."
+    },
+    "scope": "Measured over periods 99–110 from the existing period 97 checkpoint."
+  },
+  "nsight_compute_sample": {
+    "baseline_registers_per_thread": 255,
+    "current_registers_per_thread": 110,
+    "baseline_achieved_occupancy_percent": 2.74,
+    "current_achieved_occupancy_percent": 2.08,
+    "current_short_scoreboard_stall_fraction": 0.543,
+    "current_avg_active_lanes": 6.46,
+    "current_local_memory_bytes_per_thread": 0,
+    "explanation": "One warp executes consecutive dependency levels. The sampled kernel remains latency- and dependency-limited."
+  },
+  "representative_models": {
+    "shape": [
+      2,
+      64,
+      96
+    ],
+    "settings": "Mixed-fast V-cycle with device routing and 8-reach SFR.",
+    "timing": "Baseline reads MF6. Current runs use prepared inputs. Solve times exclude import.",
+    "runs": {
+      "cpu": {
+        "dense_confined_steady": {
+          "before": {
+            "wall_s": 1.993938415995217,
+            "import_s": 0.7053719989926321,
+            "solve_s": 0.9091296159967897,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 232
+          },
+          "after": {
+            "wall_s": 1.7394152390043018,
+            "import_s": 0.4860753760076477,
+            "solve_s": 0.9166629960091086,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 232
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "connected_sparse_confined_steady": {
+          "before": {
+            "wall_s": 0.8177525630017044,
+            "import_s": 0.024792838004941586,
+            "solve_s": 0.6443525409995345,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 168
+          },
+          "after": {
+            "wall_s": 0.835189517994877,
+            "import_s": 0.0023633390010218136,
+            "solve_s": 0.6849449509973056,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 168
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "dense_convertible_transient": {
+          "before": {
+            "wall_s": 2.6094880899981945,
+            "import_s": 0.026932164990284946,
+            "solve_s": 2.223550142014574,
+            "steps": 9,
+            "newton": 27,
+            "krylov": 621
+          },
+          "after": {
+            "wall_s": 2.591927138993924,
+            "import_s": 0.002634618998854421,
+            "solve_s": 2.234661167982267,
+            "steps": 9,
+            "newton": 27,
+            "krylov": 621
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "connected_sparse_convertible_transient": {
+          "before": {
+            "wall_s": 1.6808435579951038,
+            "import_s": 0.02551575599500211,
+            "solve_s": 1.3300939420005307,
+            "steps": 9,
+            "newton": 25,
+            "krylov": 388
+          },
+          "after": {
+            "wall_s": 1.64650621599867,
+            "import_s": 0.002538973007176537,
+            "solve_s": 1.3202096929962863,
+            "steps": 9,
+            "newton": 25,
+            "krylov": 388
+          },
+          "maximum_head_difference_m": 0.0
+        }
+      },
+      "cuda_0": {
+        "dense_confined_steady": {
+          "before": {
+            "wall_s": 1.2299900720026926,
+            "import_s": 0.7287646699987818,
+            "solve_s": 0.0953543930008891,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 232
+          },
+          "after": {
+            "wall_s": 0.9065280409995466,
+            "import_s": 0.47529311000107555,
+            "solve_s": 0.09292367400485091,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 232
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "connected_sparse_confined_steady": {
+          "before": {
+            "wall_s": 0.1619424840027932,
+            "import_s": 0.02528142500523245,
+            "solve_s": 0.08972934500343399,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 168
+          },
+          "after": {
+            "wall_s": 0.1351447300039581,
+            "import_s": 0.002345616005186457,
+            "solve_s": 0.08674010199320037,
+            "steps": 4,
+            "newton": 13,
+            "krylov": 168
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "dense_convertible_transient": {
+          "before": {
+            "wall_s": 0.17977614699339028,
+            "import_s": 0.02758037998864893,
+            "solve_s": 0.11416121299407678,
+            "steps": 9,
+            "newton": 27,
+            "krylov": 621
+          },
+          "after": {
+            "wall_s": 0.14191375500377035,
+            "import_s": 0.002583388995844871,
+            "solve_s": 0.10841717498988146,
+            "steps": 9,
+            "newton": 27,
+            "krylov": 621
+          },
+          "maximum_head_difference_m": 0.0
+        },
+        "connected_sparse_convertible_transient": {
+          "before": {
+            "wall_s": 0.1400807430036366,
+            "import_s": 0.025289225006417837,
+            "solve_s": 0.0860443529963959,
+            "steps": 9,
+            "newton": 25,
+            "krylov": 388
+          },
+          "after": {
+            "wall_s": 0.11351378700055648,
+            "import_s": 0.002414413000224158,
+            "solve_s": 0.08408955299091758,
+            "steps": 9,
+            "newton": 25,
+            "krylov": 388
+          },
+          "maximum_head_difference_m": 0.0
+        }
+      }
+    },
+    "maximum_after_cpu_cuda_head_difference_m": 1.5987211554602254e-13
+  },
+  "regressions": {
+    "cpu": {
+      "passed": 176,
+      "skipped": 15
+    },
+    "cuda": {
+      "passed": 184,
+      "skipped": 7,
+      "warnings": 2
+    },
+    "focused_cpu_without_flopy": {
+      "passed": 3,
+      "skipped": 2
+    },
+    "focused_cuda_without_flopy": {
+      "passed": 5,
+      "skipped": 0
+    },
+    "notes": "Two CUDA recovery tests warned that cuDSS was unavailable and exercised the existing SciPy fallback. Both full runs used zero sparse recoveries."
+  },
+  "limitations": [
+    "The runtime remains above 90 seconds. SFR accounts for about 43 seconds and other numerical work for about 49 seconds.",
+    "The FGMRES phase includes numerical work, synchronization and dispatch. A separate baseline time for this phase is unavailable.",
+    "Newton backtracking and acceptance still use the host. The workspace change removes redundant previous-state computation.",
+    "Exact per-reach hydraulic reuse was removed after increasing checkpoint SFR time from about 0.67 to 0.72 seconds.",
+    "The native binary cell and SFR budgets contain the first step. Full-series package parity uses native listing rates and STO computed independently from the head histories.",
+    "Uncached imports include MF6 parsing and forcing translation. The separate setup compilation includes all forcing translation. Both full numerical comparisons use warm Warp kernels."
+  ]
+}
