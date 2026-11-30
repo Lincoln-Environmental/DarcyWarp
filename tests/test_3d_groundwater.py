@@ -326,13 +326,14 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
-def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property):
+@pytest.mark.parametrize("graphs", (True, False))
+def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
     from working_tests.qualify_package_kcycle import options_for
 
     profile_path = Path(__file__).resolve().parents[1]/"working_tests"/"npf_ghb_five_level_controls.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     options = options_for(saved=profile, state="current", precision="float32", preconditioner="kcycle",
-        graphs=True, line_smoother="jacobi", levels=5)
+        graphs=graphs, optimized=True, line_smoother="jacobi", levels=5)
     shape, fields, exact = strip_problem(shape=(2, 16, 32))
     cell = (0, 6, 10)
     # At the strip solution, C=2 times a 0.5 m head difference drains 1 m³/day.
@@ -362,9 +363,12 @@ def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device
         assert hierarchy["device_storage_refresh_count"] >= 2
         if solver_device.startswith("cuda"):
             assert info["tiled_reductions"]
-            assert info["fgmres_graph_solves"] > 0 or (
-                hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0)
-            assert hierarchy["refresh_graph_captures"] > 0 and hierarchy["refresh_graph_replays"] > 0
+            if graphs:
+                assert info["fgmres_graph_solves"] > 0 or (
+                    hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0)
+                assert hierarchy["refresh_graph_captures"] > 0 and hierarchy["refresh_graph_replays"] > 0
+            else:
+                assert info["fgmres_graph_solves"] == hierarchy["graph_replays"] == 0
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
         rates = model.accepted_boundary_entry_rates(package="drn", head=head, info=info)
         np.testing.assert_allclose(rates, [1.], rtol=0., atol=2e-6)
