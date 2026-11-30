@@ -74,7 +74,21 @@ class RunCheckpoint:
         :param channel_states: Accepted channel states in package order.
         :return: None.
         """
-        journal.write((json.dumps(record, allow_nan=False) + "\n").encode("utf-8"))
+        self.save_batch(stream=stream, journal=journal, records=(record,),
+                        head=head, channel_states=channel_states)
+
+    def save_batch(self, *, stream, journal, records, head, channel_states):
+        """Commit consecutive records together using the last accepted state.
+
+        :param stream: Binary head-history stream flushed through the batch.
+        :param journal: Open JSON-lines step-report stream.
+        :param records: JSON-compatible step records since the last checkpoint.
+        :param head: Complete accepted groundwater head of the last step.
+        :param channel_states: Corresponding accepted channel states.
+        :return: None.
+        """
+        for record in records:
+            journal.write((json.dumps(record, allow_nan=False) + "\n").encode("utf-8"))
         for handle in (stream, journal):
             handle.flush()
             os.fsync(handle.fileno())

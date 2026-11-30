@@ -494,10 +494,15 @@ def test_import_run(tmp_path, solver_device):
         heads.close()
 
 
-def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch):
+@pytest.mark.parametrize("resident", (False, True))
+def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident):
     """Continue inside a transient period after interrupting an output commit."""
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
 
+    if resident and not str(solver_device).startswith("cuda"):
+        pytest.skip("Resident head staging requires CUDA")
+    options = (dict(resident_history=True, checkpoint_interval=2, output_buffer_steps=1,
+                    head_output_interval=3, detailed_diagnostics=True) if resident else {})
     workspace = tmp_path / "mf6"
     sim = make_simulation(workspace)
     package = flopy.mf6.ModflowGwfsfr(
@@ -509,9 +514,10 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
                           timeseries=[(0., 1.), (2., 1.), (4., 2.), (5., 3.)])
     sim.write_simulation(silent=True)
     uninterrupted = run_mf6_model(model_directory=workspace, output_directory=tmp_path / "full",
-                                  device=solver_device, verbose=False)
+                                  device=solver_device, verbose=False, **options)
     output = tmp_path / "resumed"
     save = RunCheckpoint.save
+    save_batch = RunCheckpoint.save_batch
 
     def interrupt_third_step(self, **values):
         """Leave uncommitted head bytes after the last accepted checkpoint."""
@@ -519,18 +525,29 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
             raise InterruptedError("test interruption")
         save(self, **values)
 
+    def interrupt_second_batch(self, **values):
+        """Keep the first committed batch when the final commit is interrupted."""
+        if len(values["records"]) == 2 and values["records"][-1]["totim"] == 5.:
+            raise InterruptedError("test interruption")
+        save_batch(self, **values)
+
     with monkeypatch.context() as patch:
-        patch.setattr(RunCheckpoint, "save", interrupt_third_step)
+        if resident:
+            patch.setattr(RunCheckpoint, "save_batch", interrupt_second_batch)
+        else:
+            patch.setattr(RunCheckpoint, "save", interrupt_third_step)
         with pytest.raises(InterruptedError, match="test interruption"):
             run_mf6_model(model_directory=workspace, output_directory=output,
-                          device=solver_device, verbose=False)
+                          device=solver_device, verbose=False, **options)
     resumed = run_mf6_model(model_directory=workspace, output_directory=output,
-                            device=solver_device, verbose=False, resume=True)
+                            device=solver_device, verbose=False, resume=True, **options)
     assert resumed["recovered_step_count"] == 2
     assert resumed["accepted_steps"] == uninterrupted["accepted_steps"] == 4
     with (flopy.utils.HeadFile(resumed["head_file"], precision="double") as recovered,
           flopy.utils.HeadFile(uninterrupted["head_file"], precision="double") as expected):
         assert recovered.get_kstpkper() == expected.get_kstpkper()
+        if resident:
+            assert recovered.get_times() == [4., 5.]
         np.testing.assert_allclose(recovered.get_alldata(), expected.get_alldata(), rtol=0., atol=1e-8)
     for restored, original in zip(resumed["steps"], uninterrupted["steps"], strict=True):
         for name, results in restored["sfr_reaches"].items():

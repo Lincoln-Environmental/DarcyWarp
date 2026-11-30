@@ -435,7 +435,7 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
         resident_output = tmp_path / 'resident'
         resident = run_mf6_model(model_directory=native, output_directory=resident_output, device=device,
                                  resident_history=True, acceptance_mode='periodic', acceptance_interval=2,
-                                 verbose=False)
+                                 detailed_diagnostics=True, verbose=False)
         with flopy.utils.HeadFile(resident_output / 'darcywarp.hds', precision='double') as resident_heads:
             np.testing.assert_allclose(resident_heads.get_alldata(), heads, atol=1.e-8, rtol=0.)
         assert resident['resident_history']['device_storage_steps'] == 3
