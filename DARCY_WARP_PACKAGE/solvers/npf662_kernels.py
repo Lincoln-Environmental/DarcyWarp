@@ -1366,10 +1366,14 @@ def jacobian_action(x:wp.array(dtype=wp.float64),y:wp.array(dtype=wp.float64),z:
     free:wp.array(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),right:wp.array2d(dtype=wp.int32),
     dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     c0:wp.array2d(dtype=wp.float64),scale:wp.array(dtype=wp.float64),mode:wp.array(dtype=wp.int32),counter:wp.array(dtype=wp.int64),
-    alpha:wp.float64,beta:wp.float64,storage_tangent:wp.array(dtype=wp.float64)):
-    i=wp.tid()
-    if i==0 and mode[0]==1:wp.atomic_add(counter,0,wp.int64(1))
-    value=x[i]
+    alpha:wp.float64,beta:wp.float64,storage_tangent:wp.array(dtype=wp.float64),
+    rows:wp.array(dtype=wp.int32), slots:wp.array(dtype=wp.int32), compact:bool):
+    slot=wp.tid()
+    i=slot
+    if compact:i=rows[slot]
+    if slot==0 and mode[0]==1:wp.atomic_add(counter,0,wp.int64(1))
+    centre=x[slot]
+    value=centre
     if free[i]!=0:
         value=wp.float64(0.)
         for axis in range(3):
@@ -1378,19 +1382,25 @@ def jacobian_action(x:wp.array(dtype=wp.float64),y:wp.array(dtype=wp.float64),z:
                 a=dl[i,axis];b=dr[i,axis]
                 if mode[0]==0:a=conductance[i,axis];b=-a
                 if mode[0]==2:a=c0[i,axis];b=-a
-                value+=a*x[i]
-                if free[j]!=0:value+=b*x[j]
+                value+=a*centre
+                if free[j]!=0:
+                    neighbor=j
+                    if compact:neighbor=slots[j]
+                    value+=b*x[neighbor]
             j=left[i,axis]
             if j>=0:
                 a=dl[j,axis];b=dr[j,axis]
                 if mode[0]==0:a=conductance[j,axis];b=-a
                 if mode[0]==2:a=c0[j,axis];b=-a
-                value-=b*x[i]
-                if free[j]!=0:value-=a*x[j]
-        value=(value+storage_tangent[i]*x[i])/scale[i]
+                value-=b*centre
+                if free[j]!=0:
+                    neighbor=j
+                    if compact:neighbor=slots[j]
+                    value-=a*x[neighbor]
+        value=(value+storage_tangent[i]*centre)/scale[i]
     old=wp.float64(0.)
-    if beta!=wp.float64(0.):old=beta*y[i]
-    z[i]=alpha*value+old
+    if beta!=wp.float64(0.):old=beta*y[slot]
+    z[slot]=alpha*value+old
 
 
 @wp.kernel

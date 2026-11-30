@@ -362,7 +362,8 @@ def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device
         assert hierarchy["device_storage_refresh_count"] >= 2
         if solver_device.startswith("cuda"):
             assert info["tiled_reductions"]
-            assert hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0
+            assert info["fgmres_graph_solves"] > 0 or (
+                hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0)
             assert hierarchy["refresh_graph_captures"] > 0 and hierarchy["refresh_graph_replays"] > 0
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
         rates = model.accepted_boundary_entry_rates(package="drn", head=head, info=info)

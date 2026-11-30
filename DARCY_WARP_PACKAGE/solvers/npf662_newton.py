@@ -284,7 +284,8 @@ class NPF662Workspace:
             reused=self.flexible is not None
             if not reused:
                 from .npf662_fgmres import RestartedFGMRES3D
-                self.flexible=RestartedFGMRES3D(workspace=self,restart=self.restart)
+                self.flexible=RestartedFGMRES3D(
+                    workspace=self, restart=self.restart, iteration_capacity=krylov_budget)
         else:
             if self.flexible is not None:self.flexible.close()
             self.flexible=None
@@ -608,6 +609,8 @@ class NPF662Workspace:
                 return
             self.linear_diagonal = wp.empty_like(self.operator_tangent)
             self.krylov = None
+            if self.flexible is not None:
+                self.flexible.invalidate_graphs()
         weights = self.scale if conductance_scale is None else conductance_scale
         wp.launch(kernel=kernels.shift_linear_diagonal, dim=self.n,
                   inputs=[self.operator_tangent, weights, value, typical_scale,
@@ -990,11 +993,29 @@ class NPF662Workspace:
                     inputs=[self.roundoff_partials,self.maximum],device=self.device)
                 ratio=float(self.maximum.numpy()[0])
                 result.update(roundoff_bound_ratio_max=ratio,roundoff_accepted=bool(np.isfinite(ratio) and ratio<=1.))
+        if search_current is not None:
+            start = kernels.PHYSICAL_METRIC_COUNT
+            result['_search'] = tuple(map(float, m[start:start + 3]))
         return result
 
     def matvec(self,x,y,z,alpha,beta):
         wp.launch(kernel=kernels.jacobian_action,dim=self.n,inputs=[x,y,z,self.free,self.left,self.right,
-            self.dl,self.dr,self.c,self.c0,self.scale,self.mode,self.jv_counter,alpha,beta,self.linear_operator_tangent],device=self.device)
+            self.dl,self.dr,self.c,self.c0,self.scale,self.mode,self.jv_counter,alpha,beta,
+            self.linear_operator_tangent,self.active_rows,self.active_rows,False],device=self.device)
+
+    def compact_matvec(self, *, vector, out, rows, slots):
+        """Apply the same Jacobian in free-cell order.
+
+        :param vector: FP64 Krylov input in compact order.
+        :param out: Output vector in compact order.
+        :param rows: Full grid index for each compact row.
+        :param slots: Compact index for each free full grid row.
+        :return: None.
+        """
+        wp.launch(kernel=kernels.jacobian_action, dim=rows.size,
+            inputs=[vector,out,out,self.free,self.left,self.right,self.dl,self.dr,self.c,self.c0,
+                    self.scale,self.mode,self.jv_counter,1.,0.,self.linear_operator_tangent,
+                    rows,slots,True], device=self.device)
 
     def precondition(self,x,y,z,alpha,beta):
         wp.launch(kernel=increment_work, dim=1, inputs=[self.preconditioner_counter, 0], device=self.device)
@@ -1846,9 +1867,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     krylov_reused=workspace.select_krylov(method=method,krylov_budget=krylov_budget)
     tiled = bool(controls.tiled_reductions and wp.get_device(ident=model.device).is_cuda)
     if tiled != getattr(workspace,'device_tiled',False) and workspace.flexible is not None:
-        workspace.flexible.arnoldi_graphs.clear()
+        workspace.flexible.invalidate_graphs()
     workspace.device_tiled = tiled
     workspace.device_arnoldi=device_native or tiled
+    workspace.fgmres_graphs = workspace.device_arnoldi and wp.get_device(ident=model.device).is_cuda
     workspace.device_native=device_native
     workspace.reuse_trial_state=controls.reuse_trial_state
     workspace.roundoff_acceptance=roundoff_acceptance
@@ -1866,6 +1888,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         mg_controls=NPF662KCycleControls() if npf_kcycle_controls is None else npf_kcycle_controls
         if not isinstance(mg_controls,NPF662KCycleControls):raise ValueError('npf_kcycle_controls must be NPF662KCycleControls')
         mg_controls.validate()
+        workspace.fgmres_graphs &= mg_controls.use_cuda_graph
         if progress_callback is not None:
             progress_callback("Preparing K-cycle hierarchy", levels=mg_controls.levels,
                               precision=mg_controls.preconditioner_precision,
@@ -1918,7 +1941,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             mg_seconds=perf_counter()-refresh_start
             mg_reused=True;mg_values_refreshed=True
         if not mg_reused:
-            if workspace.multigrid is not None:workspace.multigrid.close()
+            if workspace.multigrid is not None:
+                workspace.flexible.invalidate_graphs()
+                workspace.multigrid.close()
             workspace.multigrid=NPF662KCycleWorkspace(faces=mg_faces,active=case.active,
                 fixed=case.fixed,device=model.device,controls=mg_controls,storage_diag=storage_diagonal,
                 vertical_links=vertical_links)
@@ -2786,6 +2811,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if method=='fgmres':
         result.update(linear_history=linear_history,krylov_restarts=sum(row['restarts'] for row in linear_history),
             krylov_restart_blocks=sum(row['blocks'] for row in linear_history),
+            fgmres_graph_solves=sum(bool(row.get('device_restart')) for row in linear_history),
+            compact_krylov_solves=sum(bool(row.get('compact_krylov')) for row in linear_history),
             preconditioner_applications=flex_preconditioner.applications-applications_start,
             preconditioner_cycles=workspace.multigrid.cycles-mg_start[1] if npf_preconditioner=='kcycle' else 0,
             krylov_synchronization_seconds=sum(row['synchronization_seconds'] for row in linear_history),
@@ -2810,7 +2837,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 inner_scalar_readbacks=0,
                 scalar_readbacks=sum(row['scalar_readbacks'] for row in linear_history),
                 synchronization_seconds=sum(row['synchronization_seconds'] for row in linear_history),
-                device_apply_seconds=sum(row['multigrid_device_seconds'] for row in linear_history),
+                device_apply_seconds=(None if any(row.get('device_restart') for row in linear_history)
+                    else sum(row['multigrid_device_seconds'] for row in linear_history)),
                 preconditioner_enqueue_seconds=sum(row['preconditioner_enqueue_seconds'] for row in linear_history)))
     result = finite_diagnostics(value=result)
     if accepted_state is not None:

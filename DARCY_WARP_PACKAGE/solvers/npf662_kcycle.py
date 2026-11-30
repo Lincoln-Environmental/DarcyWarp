@@ -89,11 +89,22 @@ class NPF662KCycleControls:
 
 @wp.kernel
 def scaled_rhs(v: wp.array(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
-               free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float64)):
+               free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float64),
+               slots: wp.array(dtype=wp.int32), compact: bool):
     i = wp.tid()
     out[i] = wp.float64(0.)
     if free[i] != 0:
-        out[i] = v[i] * diagonal[i]
+        slot = i
+        if compact:
+            slot = slots[i]
+        out[i] = v[slot] * diagonal[i]
+
+
+@wp.kernel
+def gather_correction(source: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+                     rows: wp.array(dtype=wp.int32)):
+    slot = wp.tid()
+    out[slot] = source[rows[slot]]
 
 
 @wp.kernel
@@ -306,6 +317,7 @@ def build_hierarchy_topology(*, faces, active, fixed, storage, controls):
 
 
 class NPF662KCycleWorkspace:
+    compact_input = True
     def __init__(self, *, faces, active, fixed, device, controls, storage_diag=None, vertical_links=None):
         controls.validate()
         start = perf_counter()
@@ -625,25 +637,52 @@ class NPF662KCycleWorkspace:
         for unused in range(self.controls.cycles):
             self._cycle(index=0)
 
-    def apply(self, *, vector, out, diagonal, free):
-        if self.closed:
-            raise RuntimeError('K-cycle workspace is closed')
+    def enqueue_apply(self, *, vector, out, diagonal, free, enclosing_graph=True,
+                      rows=None, slots=None):
+        """Enqueue one preconditioner application for an enclosing CUDA graph.
+
+        :param vector: Scaled residual in grid order.
+        :param out: Destination for the preconditioned vector.
+        :param diagonal: Row scaling used by the Krylov operator.
+        :param free: Free-cell mask.
+        :param enclosing_graph: Inline the cycle in the containing graph.
+        :param rows: Optional grid indices for compact output.
+        :param slots: Optional compact slots for grid-ordered RHS assembly.
+        :return: None.
+        """
         fine = self.work_levels[0]
-        if self.cuda:wp.record_event(event=self.start_event)
-        wp.launch(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=vector.size,
-                  inputs=[vector, diagonal, free, fine['rhs'].flatten()], device=self.device)
-        if self.graph is not None:
+        compact = rows is not None
+        wp.launch(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
+                  inputs=[vector, diagonal, free, fine['rhs'].flatten(),
+                          slots if compact else free, compact], device=self.device)
+        if self.graph is not None and not enclosing_graph:
             wp.capture_launch(graph=self.graph)
-            self.graph_replays += 1
         else:
             self._enqueue()
         if self.mixed:
-            wp.launch(kernel=mixed.cast_correction, dim=out.size, inputs=[fine['x'].flatten(), out], device=self.device)
+            wp.launch(kernel=mixed.cast_correction, dim=out.size,
+                      inputs=[fine['x'].flatten(), out, rows if compact else free, compact], device=self.device)
+        elif compact:
+            wp.launch(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
+                      device=self.device)
         else:
             wp.copy(dest=out, src=fine['x'].flatten())
-        if self.cuda:wp.record_event(event=self.end_event)
-        self.applications += 1
-        self.cycles += self.controls.cycles
+
+    def record_applications(self, *, count, enclosing_graph=True):
+        self.applications += count
+        self.cycles += count * self.controls.cycles
+        if self.graph is not None and not enclosing_graph:
+            self.graph_replays += count
+
+    def apply(self, *, vector, out, diagonal, free):
+        if self.closed:
+            raise RuntimeError('K-cycle workspace is closed')
+        if self.cuda:
+            wp.record_event(event=self.start_event)
+        self.enqueue_apply(vector=vector, out=out, diagonal=diagonal, free=free, enclosing_graph=False)
+        if self.cuda:
+            wp.record_event(event=self.end_event)
+        self.record_applications(count=1, enclosing_graph=False)
 
     def collect_timing(self):
         """Called after Arnoldi's existing norm read; adds no synchronization."""
