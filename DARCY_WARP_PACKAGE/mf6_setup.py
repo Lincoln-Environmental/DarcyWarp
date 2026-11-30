@@ -185,7 +185,7 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
         PRAGMA user_version = {_FORMAT_VERSION};
         CREATE TABLE setup (metadata BLOB NOT NULL);
         CREATE TABLE values_by_digest (digest BLOB PRIMARY KEY, kind TEXT NOT NULL, payload BLOB NOT NULL);
-        CREATE TABLE forcing (id INTEGER PRIMARY KEY, inputs BLOB NOT NULL);
+        CREATE TABLE forcing (id INTEGER PRIMARY KEY, inputs BLOB NOT NULL UNIQUE);
         CREATE TABLE steps (
             period INTEGER NOT NULL, step INTEGER NOT NULL, forcing_id INTEGER NOT NULL,
             diagnostics BLOB NOT NULL, PRIMARY KEY (period, step)
@@ -217,8 +217,9 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
                     ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
                     time_window=(elapsed, end))
                 inputs = _write_forcing(values=values, forcing=forcing)
-                cursor = database.execute('INSERT INTO forcing (inputs) VALUES (?)', (_json_bytes(value=inputs),))
-                forcing_id = cursor.lastrowid
+                encoded = _json_bytes(value=inputs)
+                database.execute('INSERT INTO forcing (inputs) VALUES (?) ON CONFLICT(inputs) DO NOTHING', (encoded,))
+                forcing_id, = database.execute('SELECT id FROM forcing WHERE inputs = ?', (encoded,)).fetchone()
             database.execute('INSERT INTO steps VALUES (?, ?, ?, ?)',
                              (kper, kstp, forcing_id, _json_bytes(value=diagnostics)))
             elapsed = end
@@ -334,6 +335,7 @@ class _PreparedForcing:
         self.values = _SetupValues(database=database)
         self.networks = tuple(controls['network'] for _, _, controls in schedules)
         self.routing_backend = routing_backend
+        self.channel_inputs = ()
         self.forcing_id = None
         self.forcing = None
 
@@ -358,9 +360,15 @@ class _PreparedForcing:
             for key in ('wel_entries', 'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries'):
                 if forcing[key] is not None:
                     forcing[key] = list(forcing[key])
-            forcing['sfr_packages'] = tuple(
-                SFRPackage(network=network, routing_backend=self.routing_backend,
-                           **{key: self.values.read(digest=digest) for key, digest in channel.items()})
-                for network, channel in zip(self.networks, inputs['channels'], strict=True))
+            packages = []
+            for index, (network, channel) in enumerate(zip(self.networks, inputs['channels'], strict=True)):
+                if self.forcing is not None and channel == self.channel_inputs[index]:
+                    package = self.forcing['sfr_packages'][index]
+                else:
+                    package = SFRPackage(network=network, routing_backend=self.routing_backend,
+                        **{key: self.values.read(digest=digest) for key, digest in channel.items()})
+                packages.append(package)
+            forcing['sfr_packages'] = tuple(packages)
+            self.channel_inputs = inputs['channels']
             self.forcing_id, self.forcing = identifier, forcing
         return self.forcing, json.loads(diagnostics)

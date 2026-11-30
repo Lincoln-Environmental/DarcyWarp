@@ -1227,21 +1227,26 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb):
     :param previous_ghb: Whether the previous forcing enabled any GHB entries.
     :return: Whether the new forcing enables any GHB entries.
     """
-    if forcing['bc_mask'].any() and not np.array_equal(forcing['bc_values'], previous['bc_values']):
+    if (forcing['bc_values'] is not previous['bc_values'] and forcing['bc_mask'].any()
+            and not np.array_equal(forcing['bc_values'], previous['bc_values'])):
         solver.update_boundary_values(bc_values=forcing['bc_values'])
-    solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=forcing['wel_entries'])
-    solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
+    if forcing['rhs'] is not previous['rhs'] or forcing['wel_entries'] != previous['wel_entries']:
+        solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=forcing['wel_entries'])
+    if forcing['reducing_wel_entries'] != previous['reducing_wel_entries']:
+        solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
     has_ghb = forcing['ghb_conductance'] is not None
-    if has_ghb:
+    if has_ghb and (forcing['ghb_conductance'] is not previous['ghb_conductance']
+                    or forcing['ghb_head'] is not previous['ghb_head']):
         solver.update_ghb(ghb_conductance=forcing['ghb_conductance'], ghb_head=forcing['ghb_head'])
-    elif previous_ghb:
+    elif previous_ghb and not has_ghb:
         solver.update_ghb(ghb_conductance=0., ghb_head=0.)
     if forcing['drn_entries'] != previous['drn_entries']:
         solver.update_drn_entries(entries=forcing['drn_entries'])
     if forcing['riv_entries'] != previous['riv_entries']:
         solver.update_riv_entries(entries=forcing['riv_entries'])
-    solver.update_evt_entries(entries=forcing['evt_entries'])
-    if 'hfb_entries' in forcing:
+    if forcing['evt_entries'] != previous['evt_entries']:
+        solver.update_evt_entries(entries=forcing['evt_entries'])
+    if 'hfb_entries' in forcing and forcing['hfb_entries'] != previous.get('hfb_entries'):
         solver.update_hfb_entries(entries=forcing['hfb_entries'])
     solver.update_sfr_packages(packages=forcing['sfr_packages'])
     return has_ghb
@@ -1795,8 +1800,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         detailed_diagnostics = not resident_history
     if sfr_routing_backend not in ('device', 'cpu'):
         raise ValueError('sfr_routing_backend must be device or cpu')
-    if resident_history and (not str(device).startswith('cuda') or sfr_routing_backend != 'device'):
-        raise ValueError('Resident history requires CUDA groundwater and device stream routing')
+    if resident_history and not str(device).startswith('cuda'):
+        raise ValueError('Resident history requires CUDA groundwater')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
                 "acceptance_mode", "acceptance_interval", "acceptance_step", "_resident_head", "_initial_head_device"}

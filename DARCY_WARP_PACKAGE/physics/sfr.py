@@ -552,6 +552,12 @@ class SFRNetwork:
         n = len(self.reaches)
         if n == 0 or any(not isinstance(reach, Reach) for reach in self.reaches):
             raise ValueError("At least one Reach is required")
+        self._mapped_reaches = np.array([i for i, reach in enumerate(self.reaches)
+                                        if reach.cell is not None], dtype=np.intp)
+        coordinates = [self.reaches[i].cell for i in self._mapped_reaches]
+        self._cell_axes = None
+        if coordinates and all(len(cell) == len(coordinates[0]) for cell in coordinates):
+            self._cell_axes = tuple(np.asarray(coordinates, dtype=np.intp).T)
         self.predecessors = [[] for unused in range(n)]
         successors = [[] for unused in range(n)]
         outgoing = np.zeros(n, dtype=np.float64)
@@ -648,14 +654,15 @@ class SFRNetwork:
         if active.shape != fixed.shape:
             raise ValueError("Groundwater masks must have a common shape")
         cells = np.full(len(self.reaches), -1, dtype=np.int32)
-        for index, reach in enumerate(self.reaches):
-            cell = reach.cell
-            if cell is None:
-                continue
-            if len(cell) != active.ndim or any(i >= n for i, n in zip(cell, active.shape, strict=True)):
+        if self._mapped_reaches.size:
+            axes = self._cell_axes
+            if axes is None or len(axes) != active.ndim:
                 raise ValueError("SFR cell outside head grid")
-            if active[cell] and not fixed[cell]:
-                cells[index] = np.ravel_multi_index(cell, active.shape)
+            try:
+                flat = np.ravel_multi_index(axes, active.shape)
+            except ValueError as error:
+                raise ValueError("SFR cell outside head grid") from error
+            cells[self._mapped_reaches] = np.where(active[axes] & ~fixed[axes], flat, -1)
         return cells
 
     def connection_weights(self, *, status, upstream_fraction=None):

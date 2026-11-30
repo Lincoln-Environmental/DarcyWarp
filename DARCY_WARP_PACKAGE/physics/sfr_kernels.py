@@ -1250,6 +1250,12 @@ class SFRRouter:
                        self.connections,
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
                        self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, self.sections, self.modes]
+        # Warp CPU routes execute synchronously. A narrow DAG benefits from
+        # traversing the ordered reaches in one compiled call.
+        if self.device.is_cpu and len(levels) > 1 and max(map(len, levels)) <= _CUDA_WARP_SIZE:
+            ordered = wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device)
+            self.groups = [(ordered, self.count)]
+            return
         self.groups = []
         first = 0
         while first < len(levels):
