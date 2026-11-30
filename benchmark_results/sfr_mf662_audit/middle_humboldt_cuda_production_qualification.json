@@ -130,6 +130,14 @@
       "rms_head_difference_m": 3.393e-7
     }
   },
+  "tight_mf6_6_6_2_parity": {
+    "source": "middle_humboldt_tight_mf6_full_qualification.json",
+    "accepted_steps": 661,
+    "max_head_difference_m": 0.0009461975714293658,
+    "rms_head_difference_m": 2.320425280216372e-07,
+    "max_both_wet_head_difference_m": 2.4621227469469886e-05,
+    "engineering_maximum_passed": true
+  },
   "regression": {
     "cpu_passed": 174,
     "cpu_skipped": 14,

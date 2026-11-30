@@ -1,0 +1,127 @@
+{
+  "version": "MODFLOW 6.6.2",
+  "wall_seconds": 2330.17,
+  "outer_dvclose_m": 3.0480000000000003e-05,
+  "inner_dvclose_m": 3.0480000000000003e-05,
+  "inner_rclose_m3_day": 2.8316846592000006e-05,
+  "original_initial_values_verified": true,
+  "convergence": {
+    "timesteps": 661,
+    "max_final_outer_head_change_m": 3.0439907434629277e-05,
+    "outer_iterations": 8705,
+    "inner_iterations": 281422,
+    "nonconverged_timesteps": [],
+    "listing_failures": []
+  },
+  "darcywarp_vs_tight": {
+    "steps": 661,
+    "reference_steps": 661,
+    "count": 165247356,
+    "invalid_calculated_cells": 0,
+    "invalid_native_cells": 0,
+    "mismatched_shapes": 0,
+    "mismatched_times": 0,
+    "wetting_drying": {
+      "both_wet": 117249135,
+      "both_dry": 47997339,
+      "native_wet_darcywarp_dry": 0,
+      "native_dry_darcywarp_wet": 882,
+      "inactive": 346894783,
+      "vertical_pass_through": 46318253,
+      "invalid": 0,
+      "native_dry_sentinel": 0,
+      "darcywarp_dry_sentinel": 0,
+      "native_finite_dry": 47998221,
+      "darcywarp_finite_dry": 47997339
+    },
+    "both_wet_heads": {
+      "count": 117249135,
+      "maximum_m": 2.4621227469469886e-05,
+      "rms_m": 1.5266507075552937e-07
+    },
+    "saturated_thickness": {
+      "count": 165247356,
+      "native_data_sat_steps": 0,
+      "maximum_m": 2.9093265359485147e-06,
+      "rms_m": 8.135786056247093e-08
+    },
+    "maximum_m": 0.0009461975714293658,
+    "rms_m": 2.320425280216372e-07
+  },
+  "prior_darcywarp_vs_stock": {
+    "max_head_difference_m": 0.07779545,
+    "rms_head_difference_m": 3.18556e-05,
+    "max_both_wet_head_difference_m": 0.00273353,
+    "native_wet_darcywarp_dry_samples": 2,
+    "native_dry_darcywarp_wet_samples": 906,
+    "engineering_maximum_target_m": 0.005,
+    "engineering_maximum_passed": false,
+    "existing_tighter_reference": {
+      "source": "middle_humboldt_tighter_head_diagnostics.json",
+      "scope": "Earlier independent ten-step pilot",
+      "max_head_difference_m": 0.000243,
+      "rms_head_difference_m": 3.393e-07
+    }
+  },
+  "largest_darcywarp_discrepancies": {
+    "tight_maximum": {
+      "kstp": 1,
+      "kper": 374,
+      "cell_1_based": [
+        5,
+        226,
+        142
+      ],
+      "absolute_difference_m": 0.0009461975714293658,
+      "bottom_m": 1668.78,
+      "heads_m": {
+        "darcywarp": 1614.8833767068954,
+        "tight": 1614.8843229044667
+      },
+      "below_bottom": {
+        "darcywarp": true,
+        "tight": true
+      }
+    },
+    "prior_stock_outlier": {
+      "kstp": 1,
+      "kper": 614,
+      "cell_1_based": [
+        5,
+        393,
+        183
+      ],
+      "absolute_difference_m": 5.097408706642455e-05,
+      "bottom_m": 1834.2864000000002,
+      "heads_m": {
+        "darcywarp": 1772.9393222081849,
+        "tight": 1772.9392712340978
+      },
+      "below_bottom": {
+        "darcywarp": true,
+        "tight": true
+      }
+    }
+  },
+  "maximum_head_target_m": 0.005,
+  "maximum_head_target_passed": true,
+  "files": {
+    "native_heads": "benchmark_artifacts/middle_humboldt_mf6_tight_retry.TUHUMQ/output/output.tr_mf6_sim/output__hrb_tr6.hds",
+    "native_budget": "benchmark_artifacts/middle_humboldt_mf6_tight_retry.TUHUMQ/output/output.tr_mf6_sim/output__hrb_tr6.cbb",
+    "native_log": "benchmark_artifacts/middle_humboldt_mf6_tight_retry.TUHUMQ/native.log",
+    "native_ims": "benchmark_artifacts/middle_humboldt_mf6_tight_retry.TUHUMQ/model/tr_mf6_sim/hrb_tr6.ims",
+    "darcywarp_heads": "benchmark_artifacts/middle_humboldt_mf6_tight_retry.TUHUMQ/darcywarp_qualified/darcywarp.hds",
+    "stock_qualification": "benchmark_results/sfr_mf662_audit/middle_humboldt_cuda_production_qualification.json"
+  },
+  "configuration": {
+    "model": "Original Middle Humboldt inputs and initial heads",
+    "source_units": "feet and days",
+    "outer_dvclose_ft": 0.0001,
+    "inner_dvclose_ft": 0.0001,
+    "inner_rclose_ft3_day": 0.001,
+    "initial_heads": "Original values verified byte-for-byte after repacking to the native MF6 binary input layout.",
+    "darcywarp_code_commit": "531064a",
+    "darcywarp_configuration": "CUDA mixed_fast, V-cycle, max_cycles=128, resident history"
+  },
+  "artifact_note": "The full head and budget histories are local benchmark artifacts."
+}
