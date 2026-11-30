@@ -340,6 +340,19 @@ against native MF6. The routing backend remains explicitly selectable.
 [Wide routing measurements](../benchmark_results/sfr_mf662_audit/wide_routing.json)
 [Wide model comparison](../benchmark_results/sfr_mf662_audit/wide_coupled.json)
 
+Fully wetted, supply-unlimited wide reaches solve the steady Manning and
+streambed exchange balance in the cube root of depth. The candidate depth
+must satisfy the existing Manning discharge bracket. Drying, supply-limited,
+and tabular reaches retain the hybrid solve. The local groundwater exchange
+tangent still uses the native head perturbation.
+
+On Middle Humboldt periods 98–110, V-cycle with CUDA routing and acceptance
+took 2.02 s of numerical solve time, down from 3.81 s for the previous CUDA
+route. The replay accepted all 13 steps without sparse recovery. Against
+stock MF6 6.6.2, the groundwater head RMS was 0.0198 mm and the maximum
+was 11.61 mm. This covers the bounded replay only.
+[Regional wide-reach timing and parity](../benchmark_results/sfr_mf662_audit/middle_humboldt_wide_reach_cuda.json)
+
 ## Reference sources and remaining qualification
 
 - [MF6 6.6.2 `gwf-sfr.f90`](https://github.com/MODFLOW-ORG/modflow6/blob/6.6.2/src/Model/GroundWaterFlow/gwf-sfr.f90),

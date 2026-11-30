@@ -172,6 +172,61 @@ def _manning_bracket(flow: wp.float64, depth: wp.float64, reach: ReachHydraulics
 
 
 @wp.func
+def _solve_wide_wet_reach(
+    head: wp.float64, reach: ReachHydraulics, total: wp.float64,
+    midpoint: wp.float64, tolerance: wp.float64, max_iterations: int,
+) -> wp.vec4d:
+    """Solve the fully wetted, supply-unlimited wide-channel balance.
+
+    With depth ``x**3``, the steady balance is a monotone polynomial
+    ``manning * width * x**5 + 0.5 * bed_conductance * x**3 = target``.
+
+    :param head: Groundwater head.
+    :param reach: Wide-channel hydraulic geometry.
+    :param total: Downstream surface-water supply before exchange.
+    :param midpoint: Midpoint streamflow before exchange.
+    :param tolerance: Native reach depth change tolerance.
+    :param max_iterations: Native reach iteration limit.
+    :return: Depth, outflow, aquifer exchange and flag requesting the hybrid solver.
+    """
+    zero = wp.float64(0.0)
+    fallback = wp.vec4d(zero, total, zero, wp.float64(1.0))
+    half = wp.float64(0.5)
+    width = wp.float64(reach.width)
+    bed = half * wp.float64(reach.bed_factor) * width
+    manning = wp.float64(reach.manning) * width
+    head_above_bed = wp.max(head - wp.float64(reach.top), -wp.float64(reach.thickness))
+    target = midpoint + bed * head_above_bed
+    if bed <= zero or manning <= zero or target <= zero or not _finite_scalar(target):
+        return fallback
+
+    # Either term in isolation supplies an upper bound for the coupled root.
+    root = wide_manning_power(target / manning, wp.float64(0.2))
+    if bed * root * root * root > target:
+        root = wide_manning_power(target / bed, wp.float64(1.0 / 3.0))
+    for iteration in range(wp.min(max_iterations, 8)):
+        root_squared = root * root
+        depth = root_squared * root
+        if depth <= wp.float64(1.0e-5) or not _finite_scalar(depth):
+            return fallback
+        discharge = manning * depth * root_squared
+        seepage = bed * depth
+        residual = discharge + seepage - target
+        # Resolve the polynomial to FP64 roundoff so the fast solve introduces
+        # no reach depth tolerance of its own.
+        if wp.abs(residual) <= wp.float64(32.0 * 2.220446049250313e-16) * target:
+            gain = _exchange(depth, head, reach)
+            if gain > -total and _manning_bracket(midpoint + half * gain, depth, reach, tolerance):
+                return wp.vec4d(depth, total + gain, gain, zero)
+            return fallback
+        derivative = wp.float64(5.0) * discharge + wp.float64(3.0) * seepage
+        if derivative <= zero or not _finite_scalar(derivative):
+            return fallback
+        root -= root * residual / derivative
+    return fallback
+
+
+@wp.func
 def solve_reach_steady(
     head: wp.float64, reach: ReachHydraulics, total: wp.float64,
     midpoint: wp.float64, tolerance: wp.float64, max_iterations: int,
@@ -190,6 +245,10 @@ def solve_reach_steady(
     half = wp.float64(0.5)
     tiny = wp.float64(1.0e-30)
     top = wp.float64(reach.top)
+    if reach.last - reach.first < 2 and max_iterations >= 8:
+        wide = _solve_wide_wet_reach(head, reach, total, midpoint, tolerance, max_iterations)
+        if wide[3] == zero:
+            return wide
     initial = _depth(midpoint, reach, tolerance, max_iterations)
     failed = wp.vec4d(zero, total, zero, wp.float64(1.0))
     if initial < zero:
@@ -226,14 +285,22 @@ def solve_reach_steady(
         next_depth = depth
         change = wp.float64(0.0)
         if not bisect:
-            perturbed_depth = depth + increment
-            perturbed_loss = -_exchange(perturbed_depth, head, reach)
-            residual = midpoint - half * loss - _discharge(depth, reach)
-            perturbed_residual = midpoint - half * perturbed_loss - _discharge(perturbed_depth, reach)
-            if perturbed_depth != depth:
-                derivative = (residual - perturbed_residual) / (depth - perturbed_depth)
-                if wp.abs(derivative) > tiny:
-                    change = -residual / derivative
+            discharge = _discharge(depth, reach)
+            residual = midpoint - half * loss - discharge
+            derivative = zero
+            if reach.last - reach.first < 2 and depth > wp.float64(1.e-5):
+                # Beyond bed smoothing, the wide-channel loss is linear in
+                # depth and discharge is proportional to depth**(5/3).
+                bed_conductance = wp.float64(reach.bed_factor) * wp.float64(reach.width)
+                derivative = -half * bed_conductance - wp.float64(5. / 3.) * discharge / depth
+            else:
+                perturbed_depth = depth + increment
+                perturbed_loss = -_exchange(perturbed_depth, head, reach)
+                perturbed_residual = midpoint - half * perturbed_loss - _discharge(perturbed_depth, reach)
+                if perturbed_depth != depth:
+                    derivative = (residual - perturbed_residual) / (depth - perturbed_depth)
+            if wp.abs(derivative) > tiny:
+                change = -residual / derivative
             next_depth = depth + change
             bisect = ((next_depth >= upper or next_depth <= lower)
                       and (wp.abs(change) > wp.abs(previous_change) or next_depth < tiny))

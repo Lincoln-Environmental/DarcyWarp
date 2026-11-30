@@ -1,0 +1,157 @@
+{
+  "status": "matched_bounded_replay",
+  "model": "hrb_tr6",
+  "periods": [
+    98,
+    110
+  ],
+  "accepted_checkpoint": "benchmark_artifacts/middle_humboldt_cudss_checkpoints/period_097",
+  "backend": "cuda:0",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "precision": "mixed_fast",
+  "cycle": "v",
+  "sfr_routing_backend": "device",
+  "acceptance_mode": "device",
+  "cuda_graphs": true,
+  "native_reference_version": "6.6.2",
+  "baseline_commit": "f97c225eff368af1bdc0a34395ca8a4272ebd00a",
+  "scope": "Numerical solve time, excluding cold startup and checkpoint writes, for original periods 98\u2013110",
+  "baseline": {
+    "start_period": 98,
+    "end_period": 110,
+    "cold_to_end_seconds": 31.59948836400872,
+    "routing_backend": "device",
+    "early_flow_ratio": null,
+    "accepted_steps": 13,
+    "accepted_step_wall_after_first_seconds": 5.913217230990995,
+    "total_solve_seconds": 3.8107702230336145,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.01980499580502719,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.4366386461923164e-09,
+    "maximum_network_residual_ft3_per_day": 1.4886180665918403e-07
+  },
+  "candidate": {
+    "start_period": 98,
+    "end_period": 110,
+    "cold_to_end_seconds": 28.434525588992983,
+    "routing_backend": "device",
+    "early_flow_ratio": null,
+    "accepted_steps": 13,
+    "accepted_step_wall_after_first_seconds": 3.995832648011856,
+    "total_solve_seconds": 2.0202649839338847,
+    "stock_heads": {
+      "maximum_mm": 11.610733446103405,
+      "rms_mm": 0.01980498956106095,
+      "comparisons": 3249948
+    },
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0,
+    "maximum_relative_cell_imbalance": 2.437051321963109e-09,
+    "maximum_network_residual_ft3_per_day": 9.644528428109922e-07
+  },
+  "difference_from_cuda_baseline": {
+    "first_period": 98,
+    "last_period": 110,
+    "head_maximum_mm": 0.0008763576799537987,
+    "head_rms_mm": 1.9309054191808444e-06,
+    "head_comparisons": 3249948,
+    "maximum_sfr_differences": {
+      "stage": 9.995448272093199e-05,
+      "upstream": 0.10852068662643433,
+      "outflow": 0.10852068662643433,
+      "exchange": 0.02279992466492331
+    }
+  },
+  "candidate_routing_profile": {
+    "route_evaluations": 139,
+    "device_seconds": 1.1219742732048035,
+    "topology": [
+      {
+        "reaches": 1583,
+        "group_count": 382,
+        "single_lane_reaches": 540,
+        "longest_single_lane_group": 100
+      }
+    ],
+    "connectivity": {
+      "rebuilds": 13,
+      "full_grid_readbacks": 0,
+      "host_call_wall_seconds": 0.006780683877877891
+    }
+  },
+  "native_stream": {
+    "stage_ft": {
+      "count": 19436,
+      "maximum": 0.0018428072862661793,
+      "rms": 0.00012820792859587237,
+      "reference_peak": 5174.933233850269
+    },
+    "gauged_outflow_ft3_per_day": {
+      "10322500.PALISADE_FLOW": {
+        "count": 13,
+        "maximum": 9.79214407876134,
+        "rms": 2.905853343256253,
+        "reference_peak": 228264457.4186167
+      },
+      "10323425.DUNPHY_FLOW": {
+        "count": 13,
+        "maximum": 182.26936192438006,
+        "rms": 53.33091692539176,
+        "reference_peak": 209720441.4145361
+      },
+      "10325000.BATTLE_MT_FLOW": {
+        "count": 13,
+        "maximum": 932.7204179335386,
+        "rms": 272.3423270355463,
+        "reference_peak": 316485210.7533717
+      },
+      "10327500.COMUS_FLOW": {
+        "count": 13,
+        "maximum": 3864.2007379774004,
+        "rms": 1101.988651642135,
+        "reference_peak": 305197820.9385278
+      },
+      "10333000.IMLAY_FLOW": {
+        "count": 13,
+        "maximum": 12668.169852692634,
+        "rms": 3700.2521822916688,
+        "reference_peak": 290237017.1469854
+      },
+      "10331500.NR_ROSE_CK": {
+        "count": 13,
+        "maximum": 8961.742384262383,
+        "rms": 2590.650247009809,
+        "reference_peak": 309389674.9027262
+      },
+      "GUMBOOT_INLET": {
+        "count": 13,
+        "maximum": 0.40312255965545774,
+        "rms": 0.2094953041654141,
+        "reference_peak": 24125936.92410095
+      },
+      "GUMBOOT_OUTLET": {
+        "count": 13,
+        "maximum": 0.4003126725438051,
+        "rms": 0.20842861050316527,
+        "reference_peak": 24058192.86602075
+      },
+      "LH_CHK_OUT": {
+        "count": 13,
+        "maximum": 7.60414083302021,
+        "rms": 2.2000200483667878,
+        "reference_peak": 23688690.89922795
+      }
+    }
+  },
+  "focused_regressions": {
+    "cpu": "137 passed, 8 CUDA skips",
+    "cuda": "145 passed"
+  }
+}
