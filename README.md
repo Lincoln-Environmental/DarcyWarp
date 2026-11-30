@@ -152,6 +152,37 @@ NVIDIA Warp is distributed as `warp-lang` and imported as `warp`; this repositor
 pins `warp-lang==1.17.0` for the NPF Krylov backend. CPU release checks
 use Python 3.12. Run the commands below from the repository root.
 
+### Reuse an imported MF6 model
+
+Compile the original MF6 workspace once, then pass the resulting `.dw` file
+to subsequent runs. FloPy reads the MF6 workspace during compilation.
+The setup is a single portable file containing the static model and forcing
+for the original timestep sequence, including time-series values and SFR
+inputs. Running from the file does not require the MF6 workspace or FloPy.
+
+```python
+from pathlib import Path
+
+from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+if __name__ == "__main__":
+    mf6_workspace = Path("models/mf6")
+    setup_file = Path("models/aquifer.dw")
+    output_directory = Path("outputs/aquifer")
+    device = "cuda:0"
+
+    if not setup_file.exists():
+        prepare_mf6_setup(model_directory=mf6_workspace, setup_file=setup_file)
+    report = run_mf6_model(model_directory=setup_file, output_directory=output_directory, device=device)
+```
+
+Recompile with `overwrite=True` when the MF6 inputs change. Checkpoints are
+tied to the setup used to produce them, so they can follow a moved setup
+file and cannot be resumed with a recompiled one. CUDA runs with device
+SFR routing use resident heads and compact diagnostics by default. Set
+`checkpoint_interval` to save periodic restart checkpoints.
+
 ### 2. Run a small model
 
 ```bash

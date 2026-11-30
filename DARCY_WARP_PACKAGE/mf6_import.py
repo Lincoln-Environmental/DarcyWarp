@@ -7,6 +7,7 @@ deliberately strict about unsupported physical options.
 """
 
 from dataclasses import asdict, dataclass, is_dataclass, replace
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import math
@@ -52,7 +53,9 @@ def load_mf6_workspace(*, directory):
                 continue
             solution_seen |= fields[0].endswith("6")
         normalized.append(line)
-    options = dict(strict=True, verbosity_level=0)
+    # The Pandas list backend asks for a fully materialized model grid while
+    # constructing each package. DarcyWarp consumes structured NumPy records.
+    options = dict(strict=True, verbosity_level=0, use_pandas=False)
     if normalized == original:
         return flopy.mf6.MFSimulation.load(sim_ws=directory, **options)
     warnings.warn("Reading the MF6 solution group through a temporary name file with MXITER before IMS6.",
@@ -422,15 +425,26 @@ def _list_schedule(package, nper):
     data = package.stress_period_data
     explicit = data.get_data(apply_mult=True) or {}
     empty = getattr(data, "empty_keys", {})
-    # FloPy's array=True accessor recognises empty PERIOD block headers in
-    # loaded files, including a header without a stored recarray.
-    expanded = data.get_data(array=True, apply_mult=True)
+    # Match FloPy's array=True expansion without rereading external lists
+    # or searching every block header for each omitted stress period.
+    block = getattr(data, "_block", None)
+    headers = getattr(block, "block_headers", None)
+    expanded = data.get_data(array=True, apply_mult=True) if headers is None else None
+    header_keys = set()
+    all_headers = False
+    if headers is not None and explicit:
+        for header in headers:
+            key = header.get_transient_key()
+            if key is True:
+                all_headers = True
+            elif key is not None:
+                header_keys.add(key)
     current = ()
     result = []
     for period in range(nper):
         if period in explicit:
             current = explicit[period]
-        elif empty.get(period, False):
+        elif empty.get(period, False) or all_headers or period in header_keys:
             current = ()
         elif expanded is not None and expanded[period] is None:
             current = ()
@@ -857,7 +871,7 @@ def _array_auxiliary_index(*, package, auxiliary_name):
         raise UnsupportedMF6Model(f'{package.package_type.upper()}: unknown AUXMULTNAME {auxiliary_name}') from error
 
 
-def _array_multiplier_schedule(*, package, nper, fields):
+def _array_multiplier_schedule(*, package, nper):
     """Apply the MF6 6.6.2 array-loader auxiliary reset at explicit PERIOD blocks.
 
     MF6's BoundGridInputType resets AUXVAR to zero before reading a new
@@ -865,7 +879,6 @@ def _array_multiplier_schedule(*, package, nper, fields):
 
     :param package: FloPy RCHA or EVTA package.
     :param nper: Number of stress periods.
-    :param fields: Transient native array names that can open a period block.
     :return: Per-period multiplier fields or scalar defaults.
     :raises UnsupportedMF6Model: If the selected auxiliary name is invalid.
     """
@@ -875,9 +888,8 @@ def _array_multiplier_schedule(*, package, nper, fields):
     index = _array_auxiliary_index(package=package, auxiliary_name=str(name).lower())
     explicit = package.aux.get_data(apply_mult=True) or {}
     periods = {period for period, value in explicit.items() if value is not None}
-    for field in fields:
-        values = getattr(package, field).get_data() or {}
-        periods.update(period for period, value in values.items() if value is not None)
+    # Every explicitly supplied field has a PERIOD header on a loaded
+    # package. The header also retains an empty block's AUXVAR reset.
     periods.update(header.get_transient_key() for header in package.blocks['period'].block_headers)
     current = 0.
     result = []
@@ -930,6 +942,19 @@ def _timestep_series_values(*, model, schedules, kper, time_window):
             except ValueError as error:
                 raise UnsupportedMF6Model(str(error)) from error
     return result
+
+
+def _has_timestep_forcing(*, model, schedules, kper):
+    """Check whether this period needs forcing translated at every timestep.
+
+    :param model: Imported model and its package-scoped time series.
+    :param schedules: Resolved stress period inputs.
+    :param kper: Zero-based stress period.
+    :return: Whether more than one translated forcing record may be needed.
+    """
+    return bool(len(model.periods[kper][1]) > 1 and model.time_series and any(
+        _referenced_series(records=rows[kper], series=model.time_series[package.package_name])
+        for package, rows, unused in schedules if package.package_name in model.time_series))
 
 
 def _entry_multiplier(*, record, name, series_values):
@@ -1179,12 +1204,12 @@ def _schedules(model):
         elif package.package_type == "rcha":
             recharge = _array_schedule(package.recharge, nper, 0.0)
             layers = _array_schedule(package.irch, nper, 0)
-            multiplier = _array_multiplier_schedule(package=package, nper=nper, fields=('recharge', 'irch'))
+            multiplier = _array_multiplier_schedule(package=package, nper=nper)
             recharge = [rate * values for rate, values in zip(recharge, multiplier, strict=True)]
             result.append((package, recharge, layers))
         elif package.package_type == 'evta':
             field_names = ('surface', 'rate', 'depth', 'ievt')
-            multipliers = _array_multiplier_schedule(package=package, nper=nper, fields=field_names)
+            multipliers = _array_multiplier_schedule(package=package, nper=nper)
             fields = [_array_schedule(getattr(package, name), nper, 0.)
                       for name in field_names]
             result.append((package, list(zip(*fields, multipliers, strict=True)), None))
@@ -1676,16 +1701,32 @@ def _checkpoint_position(*, model, steps):
     return len(model.periods), 0
 
 
+def _mf6_backtracking(*, simulation):
+    """Resolve native-backed Newton controls from the input solution package.
+
+    :param simulation: Loaded MF6 simulation.
+    :return: Backtracking controls or None for the DarcyWarp defaults.
+    """
+    ims = simulation.get_package("ims")
+    if (str(_data(ims, "complexity", "")).upper() == "COMPLEX"
+            and str(_data(ims, "under_relaxation", "DBD")).upper() != "NONE"):
+        return (int(_data(ims, "backtracking_number", 20)),
+                float(_data(ims, "backtracking_tolerance", 1.05)),
+                float(_data(ims, "backtracking_reduction_factor", 0.1)),
+                float(_data(ims, "outer_dvclose", 0.1)))
+    return None
+
+
 def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   precision="mixed_fast", solver_options=None, reference_head_file=None,
-                  overwrite=False, ignore_inactive_boundaries=False, verbose=True,
+                  overwrite=False, ignore_inactive_boundaries=None, verbose=True,
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
-                  resume=False, existing_heads=None, resident_history=False,
+                  resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
-    :param model_directory: Directory containing mfsim.nam.
+    :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
     :param output_directory: Separate directory for DarcyWarp outputs.
     :param device: Warp CPU or CUDA device.
     :param precision: 'mixed_fast' (FP32 K-cycle, FP64 physical state) or
@@ -1706,7 +1747,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param existing_heads: Import complete accepted DarcyWarp head records from an
         older run of the same inputs. Supported when SFR channel storage is disabled.
     :param resident_history: Keep accepted groundwater heads, storage state,
-        and SFR endpoints on CUDA with bounded head-output staging.
+        and SFR endpoints on CUDA with bounded head-output staging. Defaults
+        to enabled on CUDA with device routing.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
     :param checkpoint_interval: Resident checkpoint interval in accepted steps.
@@ -1715,28 +1757,33 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         reporting with resident history and detailed reporting with direct output.
     :param ignore_inactive_boundaries: Explicitly omit non-CHD list stress
         entries on excluded IDOMAIN cells; default is strict MF6 validation.
-        Counts are reported by period and package.
+        Counts are reported by period and package. A .dw file uses the choice
+        made during compilation.
     :param verbose: Print flushed import, setup, iteration and acceptance progress.
         False disables progress without changing numerical controls.
     :return: Report containing run metadata and accepted-step diagnostics.
     """
     started = perf_counter()
     progress = _ImportProgress(enabled=verbose)
-    progress("Initialising FloPy and Warp", device=device)
-    import flopy
+    progress("Initialising Warp", device=device)
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     source = Path(model_directory).expanduser().resolve()
     output = Path(output_directory).expanduser().resolve()
     if source == output:
         raise ValueError("Use a separate output directory")
-    if not (source / "mfsim.nam").is_file():
+    use_setup = source.is_file() or source.suffix.lower() == '.dw' and not source.is_dir()
+    if use_setup and not source.is_file():
+        raise FileNotFoundError(source)
+    if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
     options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
 
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=1)
+    if resident_history is None:
+        resident_history = str(device).startswith('cuda') and sfr_routing_backend == 'device'
     head_output_interval = positive_integer(value=head_output_interval, name="head_output_interval")
     output_buffer_steps = positive_integer(value=output_buffer_steps, name="output_buffer_steps")
     if checkpoint_interval is not None:
@@ -1755,10 +1802,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 "acceptance_mode", "acceptance_interval", "acceptance_step", "_resident_head", "_initial_head_device"}
     if reserved.intersection(options):
         raise ValueError("Physical solver controls belong to the imported MF6 model")
-    progress("Reading MF6 workspace", path=source)
-    simulation = load_mf6_workspace(directory=source)
-    progress("Translating static grid and properties")
-    model = import_simulation(simulation)
+    prepared = None
+    if use_setup:
+        from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
+
+        progress("Opening DarcyWarp setup", path=source)
+        prepared = PreparedSetup(path=source)
+        model, backtracking = prepared.model, prepared.backtracking
+        if ignore_inactive_boundaries is not None and ignore_inactive_boundaries != prepared.ignore_inactive_boundaries:
+            raise ValueError('Recompile the DarcyWarp setup to change ignore_inactive_boundaries')
+        ignore_inactive_boundaries = prepared.ignore_inactive_boundaries
+    else:
+        progress("Reading MF6 workspace", path=source)
+        simulation = load_mf6_workspace(directory=source)
+        progress("Translating static grid and properties")
+        model = import_simulation(simulation)
+        backtracking = _mf6_backtracking(simulation=simulation)
+        ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
     progress("Imported model", name=model.name, shape=model.shape,
@@ -1803,7 +1863,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
              sfr_cudss_first=options["npf_newton_controls"].sfr_cudss_first,
              initial_linear_shift=options["npf_newton_controls"].steady_initial_shift)
     progress("Reading stress-period schedules")
-    schedules = _schedules(model)
+    schedules = _schedules(model=model) if prepared is None else prepared.schedules
     for package, unused_records, controls in schedules:
         if package.package_type == 'sfr':
             controls['routing_backend'] = sfr_routing_backend
@@ -1816,7 +1876,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     head_path, partial_path, report_path, rejected_path, _, _ = _prepare_run_outputs(
         output, overwrite=overwrite, resume=resume, existing_heads=existing_heads,
         reference_head_file=reference_head_file)
-    checkpoint = RunCheckpoint(output=output, model=model, source=source)
+    checkpoint = RunCheckpoint(output=output, model=model, source=source,
+                               setup_id=None if prepared is None else prepared.id)
 
     nz, ny, nx = model.shape
     previous = model.initial.copy()
@@ -1834,7 +1895,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     stream_history = None
     resident_storage_steps = 0
     mode = "r+b" if resume else "x+b"
-    with partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
+    input_steps = nullcontext() if prepared is None else prepared.for_run(routing_backend=sfr_routing_backend)
+    with input_steps as prepared_steps, partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
         restored_states = None
         start_period = start_step = 0
         if resume:
@@ -1861,16 +1923,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                implementation="fast", solver="kcycle") as solver:
             solver._mf6_newton_under_relaxation = model.newton_under_relaxation
             solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
-            ims = simulation.get_package("ims")
-            if (str(_data(ims, "complexity", "")).upper() == "COMPLEX"
-                    and str(_data(ims, "under_relaxation", "DBD")).upper() != "NONE"):
-                # MODFLOW 6.6.2 sln_setouter, with explicit IMS overrides.
-                solver._mf6_backtracking = (
-                    int(_data(ims, "backtracking_number", 20)),
-                    float(_data(ims, "backtracking_tolerance", 1.05)),
-                    float(_data(ims, "backtracking_reduction_factor", 0.1)),
-                    float(_data(ims, "outer_dvclose", 0.1)),
-                )
+            if backtracking is not None:
+                solver._mf6_backtracking = backtracking
             model_assignment_seconds += perf_counter() - model_started
             for kper, (transient, lengths) in enumerate(model.periods):
                 if kper < start_period:
@@ -1879,16 +1933,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 progress("Translating stress period", period=f"{kper + 1}/{len(model.periods)}",
                          mode="transient" if transient else "steady", steps=len(lengths))
                 translation_started = perf_counter()
-                diagnostics = {}
-                forcing = _stress_period(
-                    model, schedules, kper,
-                    ignore_inactive_boundaries=ignore_inactive_boundaries,
-                    diagnostics=diagnostics,
-                    time_window=(elapsed, elapsed + float(lengths[first_step])),
-                )
-                timestep_forcing = bool(model.time_series and any(
-                    _referenced_series(records=rows[kper], series=model.time_series[package.package_name])
-                    for package, rows, unused in schedules if package.package_name in model.time_series))
+                if prepared_steps is None:
+                    diagnostics = {}
+                    forcing = _stress_period(model=model, schedules=schedules, kper=kper,
+                        ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
+                        time_window=(elapsed, elapsed + float(lengths[first_step])))
+                    timestep_forcing = _has_timestep_forcing(model=model, schedules=schedules, kper=kper)
+                else:
+                    forcing, diagnostics = prepared_steps.read(kper=kper, kstp=first_step)
+                    timestep_forcing = len(lengths) - first_step > 1
                 if diagnostics:
                     excluded_boundaries.append(dict(kper=kper + 1, packages=diagnostics))
                 has_ghb = forcing["ghb_conductance"] is not None
@@ -1902,7 +1955,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                          excluded=diagnostics)
                 build_started = perf_counter()
                 import_seconds += build_started - translation_started
-                rebuild = current_mask is None or not np.array_equal(current_mask, forcing["bc_mask"])
+                rebuild = (current_mask is None or current_mask is not forcing["bc_mask"]
+                           and not np.array_equal(current_mask, forcing["bc_mask"]))
                 progress("Building layered operator" if rebuild else "Updating boundary/source fields")
                 if rebuild:
                     solver.build_from_layers(z_interfaces=model.interfaces,
@@ -1915,8 +1969,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None
-                    current_mask = forcing["bc_mask"].copy()
-                else:
+                    current_mask = forcing["bc_mask"]
+                elif forcing is not previous_forcing:
                     _update_forcing(solver=solver, forcing=forcing, previous=previous_forcing,
                                     previous_ghb=previous_ghb)
                 previous_forcing = forcing
@@ -1933,12 +1987,16 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     dt = lengths[kstp]
                     assignment_started = perf_counter()
                     if kstp > first_step and timestep_forcing:
-                        forcing = _stress_period(model=model, schedules=schedules, kper=kper,
-                            ignore_inactive_boundaries=ignore_inactive_boundaries,
-                            time_window=(elapsed, elapsed + float(dt)))
-                        previous_ghb = _update_forcing(solver=solver, forcing=forcing,
-                            previous=previous_forcing, previous_ghb=previous_ghb)
-                        previous_forcing = forcing
+                        if prepared_steps is None:
+                            forcing = _stress_period(model=model, schedules=schedules, kper=kper,
+                                ignore_inactive_boundaries=ignore_inactive_boundaries,
+                                time_window=(elapsed, elapsed + float(dt)))
+                        else:
+                            forcing, _ = prepared_steps.read(kper=kper, kstp=kstp)
+                        if forcing is not previous_forcing:
+                            previous_ghb = _update_forcing(solver=solver, forcing=forcing,
+                                previous=previous_forcing, previous_ghb=previous_ghb)
+                            previous_forcing = forcing
                     previous_device = None if history is None else history.latest
                     if previous_device is None:
                         solver.update_initial_head(initial_head=previous)
@@ -2186,24 +2244,25 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             device_stream_report_steps=0 if stream_history is None else stream_history.total_steps,
             output_stream_downloads=0 if stream_history is None else stream_history.downloads,
         )
+    if prepared is not None:
+        report["setup_file"] = str(source)
+        report["setup_id"] = prepared.id
     if reference_head_file is not None:
+        from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
+
         progress("Comparing native MF6 heads", path=reference_head_file)
-        reference = flopy.utils.HeadFile(str(reference_head_file))
-        actual = flopy.utils.HeadFile(str(partial_path), precision="double")
-        try:
-            reference_times = dict(zip(reference.get_kstpkper(), reference.get_times()))
-            actual_times = dict(zip(actual.get_kstpkper(), actual.get_times()))
-            common = set(reference_times).intersection(actual_times)
+        with Path(reference_head_file).open('rb') as reference_stream, partial_path.open('rb') as actual_stream:
+            reference = HeadRecords(stream=reference_stream, shape=model.shape)
+            actual = HeadRecords(stream=actual_stream, shape=model.shape)
+            common = reference.times.keys() & actual.times.keys()
             comparisons = []
             for kstp, kper in sorted(common, key=_step_order):
                 step = (kstp, kper)
-                if not np.isclose(reference_times[step], actual_times[step],
+                if not np.isclose(reference.times[step], actual.times[step],
                                   rtol=1e-7, atol=1e-12):
                     raise ValueError(f"Reference elapsed time differs at {step}")
-                expected = reference.get_data(kstpkper=(kstp, kper))
-                calculated = actual.get_data(kstpkper=(kstp, kper))
-                if expected.shape != model.shape:
-                    raise ValueError("Reference head grid does not match the imported model")
+                expected = reference.read(step=step)
+                calculated = actual.read(step=step)
                 valid = model.active & np.isfinite(expected) & (np.abs(expected) < 1e20)
                 if not np.array_equal(valid, model.active):
                     raise ValueError("Reference has dry or invalid active head markers")
@@ -2214,9 +2273,6 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             if not comparisons:
                 raise ValueError("No common time-step records in reference head file")
             report["head_comparison"] = comparisons
-        finally:
-            reference.close()
-            actual.close()
     report["run_seconds"] = perf_counter() - started
     report_path.write_text(json.dumps(_serialisable_controls(report), indent=2, allow_nan=False) + "\n")
     partial_path.rename(head_path)

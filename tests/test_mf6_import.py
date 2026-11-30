@@ -479,6 +479,7 @@ def test_import_run(tmp_path, solver_device):
     output = tmp_path / "dw"
     report = run_mf6_model(workspace, output, device=solver_device)
     assert report["accepted_steps"] == 4
+    assert ("resident_history" in report) == str(solver_device).startswith("cuda")
     for step in report["steps"]:
         assert step["state_update_seconds"] >= 0.
         assert step["numerical_solution_seconds"] >= step["numerical_setup_seconds"]
@@ -494,6 +495,54 @@ def test_import_run(tmp_path, solver_device):
         heads.close()
 
 
+def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, monkeypatch):
+    """Preserve native forcing, outputs and reference comparison in a portable setup.
+
+    :param tmp_path: Independent source, setup and run locations.
+    :param solver_device: Warp CPU or CUDA execution device.
+    :param monkeypatch: Patch the MF6 reader to reject calls during replay.
+    """
+    from DARCY_WARP_PACKAGE import mf6_import
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+    workspace = tmp_path / 'mf6'
+    simulation = make_simulation(workspace=workspace)
+    model = simulation.get_model()
+    well = model.get_package('wel')
+    well.stress_period_data.set_data({0: [((1, 1, 3), 'pumping')], 2: []})
+    well.ts.initialize(filename='pumping.ts', time_series_namerecord='pumping',
+                       interpolation_methodrecord='LINEAR', timeseries=[(0., -.2), (5., -.1)])
+    flopy.mf6.ModflowGwfsfr(model, pname='stream', nreaches=2, unit_conversion=1.,
+        packagedata=[(0, (0, 1, 2), 10., 2., 0.001, 8.8, 0.5, 0.001, 0.035, 1, 1., 0),
+                     (1, (0, 1, 3), 10., 2., 0.001, 8.7, 0.5, 0.001, 0.035, 1, 1., 0)],
+        connectiondata=[(0, -1), (1, 0)], perioddata={0: [(0, 'INFLOW', 0.1)]})
+    simulation.write_simulation(silent=True)
+    baseline = run_mf6_model(model_directory=workspace, output_directory=tmp_path / 'direct',
+                              device=solver_device, verbose=False)
+    setup_file = tmp_path / 'prepared' / 'test.dw'
+    receipt = prepare_mf6_setup(model_directory=workspace, setup_file=setup_file)
+    assert receipt['timesteps'] == 4
+    assert receipt['bytes'] == setup_file.stat().st_size
+    with pytest.raises(FileExistsError):
+        prepare_mf6_setup(model_directory=workspace, setup_file=setup_file)
+    workspace.rename(tmp_path / 'archived_mf6')
+
+    def reject_mf6_access(**unused):
+        raise AssertionError('Prepared execution must not open the MF6 workspace')
+
+    monkeypatch.setattr(mf6_import, 'load_mf6_workspace', reject_mf6_access)
+    monkeypatch.setattr(mf6_import, '_stress_period', reject_mf6_access)
+    prepared = run_mf6_model(model_directory=setup_file, output_directory=tmp_path / 'prepared_output',
+                              reference_head_file=baseline['head_file'], device=solver_device, verbose=False)
+    assert prepared['accepted_steps'] == 4
+    assert prepared['setup_file'] == str(setup_file)
+    assert prepared['sfr_topology'] == baseline['sfr_topology']
+    assert len(prepared['head_comparison']) == 4
+    assert all(step['max_abs'] == 0. for step in prepared['head_comparison'])
+    assert [step['outer_iterations'] for step in prepared['steps']] == [
+        step['outer_iterations'] for step in baseline['steps']]
+
+
 @pytest.mark.parametrize("resident", (False, True))
 def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident):
     """Continue inside a transient period after interrupting an output commit."""
@@ -502,7 +551,8 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
     if resident and not str(solver_device).startswith("cuda"):
         pytest.skip("Resident head staging requires CUDA")
     options = (dict(resident_history=True, checkpoint_interval=2, output_buffer_steps=1,
-                    head_output_interval=3, detailed_diagnostics=True) if resident else {})
+                    head_output_interval=3, detailed_diagnostics=True)
+               if resident else dict(resident_history=False))
     workspace = tmp_path / "mf6"
     sim = make_simulation(workspace)
     package = flopy.mf6.ModflowGwfsfr(

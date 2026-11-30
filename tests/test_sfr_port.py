@@ -409,7 +409,7 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
     assert success, '\n'.join(stdout)
 
     output = tmp_path / 'darcywarp'
-    report = run_mf6_model(native, output, device=device, verbose=False)
+    report = run_mf6_model(native, output, device=device, verbose=False, detailed_diagnostics=True)
     heads = flopy.utils.HeadFile(output / 'darcywarp.hds', precision='double').get_alldata()
     np.testing.assert_allclose(heads, gwf.output.head().get_alldata(), atol=1.e-6, rtol=0.)
     stages = flopy.utils.HeadFile(native / 'sfr.stg', text='STAGE', precision='double').get_alldata()
@@ -485,7 +485,8 @@ def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_dev
     sim.write_simulation(silent=True)
     success, listing = sim.run_simulation(silent=True, report=True)
     assert success, '\n'.join(listing)
-    report = run_mf6_model(source, tmp_path / 'darcywarp', device=solver_device, verbose=False)
+    report = run_mf6_model(source, tmp_path / 'darcywarp', device=solver_device, verbose=False,
+                           detailed_diagnostics=True)
     budget = flopy.utils.CellBudgetFile(source / 'sfr.cbc', precision='double')
     for step, runoff, outlet in zip(report['steps'], budget.get_data(text='RUNOFF'),
                                     budget.get_data(text='EXT-OUTFLOW'), strict=True):
