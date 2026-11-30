@@ -45,18 +45,21 @@ def listing_flows(*, path):
                     entry = term.match(line)
                     if entry:
                         name, number = entry.groups()
+                        # Array and list representations contribute to the same physical package.
+                        name = {"RCHA": "RCH", "EVTA": "EVT"}.get(name, name)
                         rates.setdefault(name, [0.0, 0.0])[direction] += float(
                             number.upper().replace("D", "E")
                         )
     return completed
 
 
-def cache_rates(*, setup, run, destination):
+def cache_rates(*, setup, run, destination, candidate_head=None):
     """Reconstruct gross storage and gather the accepted package rates in native units.
 
     :param setup: Prepared model containing forcing and original physical fields.
     :param run: Completed DarcyWarp history and report directory.
     :param destination: Serialized rates for repeated listing comparisons.
+    :param candidate_head: Optional restored head file for an archived run.
     :return: Ordered per-timestep rates.
     """
     if destination.exists():
@@ -67,7 +70,7 @@ def cache_rates(*, setup, run, destination):
     previous = model.initial
     rows = []
     with (
-        (run / "darcywarp.hds").open("rb") as stream,
+        (candidate_head or run / "darcywarp.hds").open("rb") as stream,
         prepared.for_run(routing_backend="device") as reader,
     ):
         history = HeadRecords(stream=stream, shape=model.shape)

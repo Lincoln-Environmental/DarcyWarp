@@ -103,7 +103,10 @@ def summarize(*, heads, budgets, count, steps):
     )
 
 
-def report(*, root, case, run_key, native_head, native_listing, time_units_per_day):
+def report(
+    *, root, case, run_key, native_head, native_listing, time_units_per_day,
+    candidate_head=None,
+):
     """Update comparison receipts using complete native periods only.
 
     :param root: Persistent campaign archive.
@@ -111,6 +114,7 @@ def report(*, root, case, run_key, native_head, native_listing, time_units_per_d
     :param run_key: Solver configuration identifier.
     :param native_head: Original-settings native double-precision heads.
     :param native_listing: Native model listing with volume budgets.
+    :param candidate_head: Optional restored DarcyWarp binary history for an archived run.
     :param time_units_per_day: Number of native time units per day.
     :return: Comparison result.
     """
@@ -127,7 +131,7 @@ def report(*, root, case, run_key, native_head, native_listing, time_units_per_d
     )
     append_completed(
         native_path=native_head,
-        candidate_path=run / "darcywarp.hds",
+        candidate_path=candidate_head or run / "darcywarp.hds",
         csv_path=heads,
         shape=model["shape"],
         metres_per_unit=factor,
@@ -137,6 +141,7 @@ def report(*, root, case, run_key, native_head, native_listing, time_units_per_d
         setup=Path(model["prepared"]),
         run=run,
         destination=audit / f"{run_key}-rates.json",
+        candidate_head=candidate_head,
     )
     compare(
         listing=listing_flows(path=native_listing),
@@ -169,6 +174,7 @@ if __name__ == "__main__":
     parser.add_argument("native_head", type=Path)
     parser.add_argument("native_listing", type=Path)
     parser.add_argument("--time-units-per-day", type=float, required=True)
+    parser.add_argument("--candidate-head", type=Path)
     args = parser.parse_args()
     result = report(
         root=args.root,
@@ -177,5 +183,6 @@ if __name__ == "__main__":
         native_head=args.native_head,
         native_listing=args.native_listing,
         time_units_per_day=args.time_units_per_day,
+        candidate_head=args.candidate_head,
     )
     print(json.dumps(result, indent=2))
