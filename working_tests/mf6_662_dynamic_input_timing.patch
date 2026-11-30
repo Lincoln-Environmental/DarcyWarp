@@ -1,0 +1,55 @@
+diff --git a/src/mf6core.f90 b/src/mf6core.f90
+index 5103be8..f6eae63 100644
+--- a/src/mf6core.f90
++++ b/src/mf6core.f90
+@@ -521,6 +521,8 @@ contains
+     integer(I4B) :: ic
+     integer(I4B) :: is
+ 
++    integer(I4B), save :: tmr_dynamic_input = -1
++
+     ! start timer
+     call g_prof%start("Prepare time step", g_prof%tmr_prep_tstp)
+ 
+@@ -544,7 +546,9 @@ contains
+     end select
+ 
+     ! -- load dynamic input
++    call g_prof%start("Read dynamic input", tmr_dynamic_input)
+     call idm_rp()
++    call g_prof%stop(tmr_dynamic_input)
+ 
+     ! -- Read and prepare each model
+     do im = 1, basemodellist%Count()
+diff --git a/src/Model/GroundWaterFlow/gwf.f90 b/src/Model/GroundWaterFlow/gwf.f90
+index 2468e18..31669c2 100644
+--- a/src/Model/GroundWaterFlow/gwf.f90
++++ b/src/Model/GroundWaterFlow/gwf.f90
+@@ -358,12 +358,14 @@ contains
+   !!
+   !<
+   subroutine gwf_rp(this)
++    use ProfilerModule, only: g_prof
+     ! -- modules
+     use TdisModule, only: readnewdata
+     ! -- dummy
+     class(GwfModelType) :: this
+     ! -- local
+     class(BndType), pointer :: packobj
++    integer(I4B), save :: output_control_clock = -1
+     integer(I4B) :: ip
+     !
+     ! -- Check with TDIS on whether or not it is time to RP
+@@ -374,7 +376,11 @@ contains
+     if (this%inbuy > 0) call this%buy%buy_rp()
+     if (this%invsc > 0) call this%vsc%vsc_rp()
+     if (this%inhfb > 0) call this%hfb%hfb_rp()
+-    if (this%inoc > 0) call this%oc%oc_rp()
++    if (this%inoc > 0) then
++      call g_prof%start("Read output control", output_control_clock)
++      call this%oc%oc_rp()
++      call g_prof%stop(output_control_clock)
++    end if
+     if (this%insto > 0) call this%sto%sto_rp()
+     if (this%incsub > 0) call this%csub%csub_rp()
+     if (this%inmvr > 0) call this%mvr%mvr_rp()
