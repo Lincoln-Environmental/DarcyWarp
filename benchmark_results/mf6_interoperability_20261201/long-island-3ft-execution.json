@@ -1,0 +1,24 @@
+{
+  "case": "long-island",
+  "revision": "f46e314",
+  "setup_id": "816de273bf294cbf94886feae118b0ea",
+  "cycle": "k",
+  "krylov_restart_override": 24,
+  "closure": "mf6",
+  "status": "completed",
+  "full_seconds": 319.4666265499982,
+  "iteration_seconds": 78.95858092801063,
+  "post_construction_seconds": 255.45291649605497,
+  "phases": {
+    "solver": 179.2850228680909,
+    "forcing": 76.01846226995258,
+    "dynamic_geometry": 0.0,
+    "previous_head": 0.14943135801149765
+  },
+  "accepted": 181,
+  "sampled_peak_mib": 13656,
+  "outer_iterations": 729,
+  "krylov_iterations": 2947,
+  "sparse_recovery_attempts": 0,
+  "solve_seconds": 78.95858092801063
+}

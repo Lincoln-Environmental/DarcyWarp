@@ -1,0 +1,34 @@
+{
+  "case": "long-island",
+  "setup_id": "816de273bf294cbf94886feae118b0ea",
+  "length_units": "feet",
+  "active_cells": 3724166,
+  "shape": [
+    25,
+    348,
+    1309
+  ],
+  "authored": {
+    "mf6_version": "6.6.2",
+    "outer_head_change_ft": 3.0,
+    "inner_head_change_ft": 5e-05,
+    "inner_flow_residual": 100000.0,
+    "first_step_outer_iterations": 12,
+    "first_step_inner_iterations": 600,
+    "first_head_wall_seconds": 329.747256,
+    "first_head_completed_local": "2026-12-01T09:54:06.884010+13:00",
+    "printed_first_global_budget_discrepancy_percent": 0.01
+  },
+  "tight": {
+    "outer_head_change_ft": 1e-05,
+    "inner_head_change_ft": 1e-06,
+    "inner_flow_residual_strict": 0.01,
+    "continue_on_failure": false
+  },
+  "authored_vs_tight_first_step": {
+    "rms_mm": 1.608293172770925,
+    "max_mm": 7.680859477196918,
+    "cells_over_5mm": 106558
+  },
+  "timing_scope": "Process launch through completed first head file, including construction and output."
+}
