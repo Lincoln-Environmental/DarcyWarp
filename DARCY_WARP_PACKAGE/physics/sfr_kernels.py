@@ -172,6 +172,34 @@ def _manning_bracket(flow: wp.float64, depth: wp.float64, reach: ReachHydraulics
 
 
 @wp.func
+def _wide_manning_bracket(flow: wp.float64, depth: wp.float64, discharge: wp.float64,
+                          reach: ReachHydraulics, tolerance: wp.float64) -> bool:
+    """Certify a wet wide-channel bracket or evaluate the general bracket.
+
+    On the unsmoothed branch, the derivative at the lower endpoint is
+    proportional to ``(1-tolerance/depth)**(2/3)``. Replacing that factor by
+    ``1-tolerance/depth`` gives a lower bound on both sides of the bracket.
+    Use half that bound and reserve FP64 roundoff in the polynomial estimate.
+
+    :param flow: Target Manning discharge.
+    :param depth: Candidate depth.
+    :param discharge: Wide-channel polynomial discharge at the candidate.
+    :param reach: Hydraulic coefficients used for the general bracket.
+    :param tolerance: Native depth tolerance.
+    :return: Whether the native depth bracket contains the target.
+    """
+    if depth - tolerance > wp.float64(1.e-5) and _finite_scalar(flow + depth + tolerance):
+        relative = tolerance / depth
+        margin = wp.float64(0.5) * relative * discharge * (wp.float64(1.) - relative)
+        roundoff = wp.float64(64. * 2.220446049250313e-16) * wp.max(wp.abs(flow), discharge)
+        upper_factor = wp.float64(1.) + relative
+        if (wp.abs(flow - discharge) + roundoff < margin
+                and _finite_scalar(discharge * upper_factor * upper_factor)):
+            return True
+    return _manning_bracket(flow, depth, reach, tolerance)
+
+
+@wp.func
 def _solve_wide_wet_reach(
     head: wp.float64, reach: ReachHydraulics, total: wp.float64,
     midpoint: wp.float64, tolerance: wp.float64, max_iterations: int,
@@ -216,7 +244,7 @@ def _solve_wide_wet_reach(
         # no reach depth tolerance of its own.
         if wp.abs(residual) <= wp.float64(32.0 * 2.220446049250313e-16) * target:
             gain = _exchange(depth, head, reach)
-            if gain > -total and _manning_bracket(midpoint + half * gain, depth, reach, tolerance):
+            if gain > -total and _wide_manning_bracket(midpoint + half * gain, depth, discharge, reach, tolerance):
                 return wp.vec4d(depth, total + gain, gain, zero)
             return fallback
         derivative = wp.float64(5.0) * discharge + wp.float64(3.0) * seepage
