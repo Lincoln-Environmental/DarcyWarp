@@ -1880,7 +1880,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
-                  checkpoint_interval=None, detailed_diagnostics=None, closure="qualified"):
+                  checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
+                  outer_head_change_limit=None):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -1908,6 +1909,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         to enabled on CUDA with device routing.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
+    :param outer_head_change_limit: Optional override of the outer stopping threshold
+        in the model's length units when closure is mf6.
     :param closure: 'qualified' uses the tight physical criteria. 'mf6' also
         accepts a complete unshifted groundwater Newton correction within
         OUTER_DVCLOSE. SFR continues to use the coupled physical checks.
@@ -1939,6 +1942,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         raise FileNotFoundError(source / "mfsim.nam")
     if closure not in ("qualified", "mf6"):
         raise ValueError("closure must be qualified or mf6")
+    if outer_head_change_limit is not None:
+        if (closure != "mf6" or not np.isfinite(outer_head_change_limit)
+                or outer_head_change_limit <= 0.):
+            raise ValueError("An outer head-change override requires MF6 closure and a positive finite limit")
     options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
@@ -2011,6 +2018,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                            if transient), 0)
     if closure == "mf6":
+        if outer_head_change_limit is not None:
+            outer_dvclose = float(outer_head_change_limit)
         if outer_dvclose is None:
             raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
         options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)

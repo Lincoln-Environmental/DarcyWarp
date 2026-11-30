@@ -1519,11 +1519,13 @@ def test_unknown_external_series_with_digits(tmp_path):
     assert records.q.tolist() == ["rate_4k"]
 
 
-def test_authored_outer_closure_prepared(tmp_path, solver_device):
+@pytest.mark.parametrize("override", [None, .1])
+def test_authored_outer_closure_prepared(tmp_path, solver_device, override):
     """Carry the model's head-change criterion through compilation and execution.
 
     :param tmp_path: Temporary model directory.
     :param solver_device: CPU or CUDA backend.
+    :param override: Optional tighter stopping threshold in model units.
     :return: None.
     """
     from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
@@ -1538,11 +1540,12 @@ def test_authored_outer_closure_prepared(tmp_path, solver_device):
     prepare_mf6_setup(model_directory=workspace, setup_file=setup)
     assert PreparedSetup(path=setup).outer_dvclose == .2
     report = run_mf6_model(model_directory=setup, output_directory=tmp_path/"output",
-                           device=solver_device, closure="mf6", verbose=False)
+                           device=solver_device, closure="mf6", outer_head_change_limit=override, verbose=False)
     endpoints = [row["physical_acceptance"] for row in report["steps"]]
     assert len(endpoints) == 4
-    assert all(row["accepted"] and row["ims_outer_dvclose"] == .2 for row in endpoints)
+    expected_limit = .2 if override is None else override
+    assert all(row["accepted"] and row["ims_outer_dvclose"] == expected_limit for row in endpoints)
     assert any(row["ims_closed"] for row in endpoints)
     for row in endpoints:
         if row["ims_closed"]:
-            assert row["ims_outer_head_change"] <= .2
+            assert row["ims_outer_head_change"] <= expected_limit
