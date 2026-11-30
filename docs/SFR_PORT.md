@@ -390,9 +390,8 @@ was 11.61 mm. This covers the bounded replay only.
   The first 11 corrected CUDA steps survived a CUDA driver segfault in
   period 12. The continuation recovered those steps without replay.
   Tighter MF6 tolerances over the first ten periods reduced the maximum
-  head difference from `0.0615405 ft` to `0.00079724 ft`. The full
-  regional history remains open. Profiled sparse recovery in period 17
-  spent 224 seconds in one SuperLU factorization and 1.12 seconds in a
+  head difference from `0.0615405 ft` to `0.00079724 ft`. Profiled sparse
+  recovery in period 17 spent 224 seconds in one SuperLU factorization and 1.12 seconds in a
   later cuDSS factorization. Native CUDA transient recovery now tries
   cuDSS first and retains SuperLU as a fallback. The continuation uses
   `--krylov-budget 128` and the established physical acceptance criteria.
@@ -402,6 +401,16 @@ was 11.61 mm. This covers the bounded replay only.
   recovery. The largest head difference in those periods was 41.17 mm in a
   cell that both models reported below the cell bottom.
   [Period-175 checkpoint and parity](../benchmark_results/sfr_mf662_audit/middle_humboldt_through_period_175.json)
+  A fresh run from the original initial conditions accepted all 661 steps
+  using CUDA V-cycle, CUDA stream routing and device physical acceptance.
+  Numerical solve time was 135.26 s, and the full run through the final
+  output write took 293.01 s. The saved MF6 6.6.2 run took 2,100.093 s.
+  Groundwater head RMS difference was 0.0318 mm. The maximum was 77.67 mm
+  in a cell with zero saturated thickness in both models, exceeding the
+  5 mm regional criterion. The maximum among wet cells in both models was
+  2.73 mm. The largest stream-network continuity residual was
+  `1.00e-6 ft³/day`.
+  [Complete regional CUDA run](../benchmark_results/sfr_mf662_audit/middle_humboldt_complete_cuda.json)
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
