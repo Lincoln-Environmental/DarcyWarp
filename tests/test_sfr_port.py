@@ -431,6 +431,24 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
         np.testing.assert_allclose(result['outflow'], predicted, atol=1.e-8, rtol=0.)
         assert abs(step['sfr']['net'] + np.sum(result['exchange'])) < 1.e-12
 
+    if device == 'cuda:0' and storage and tabular:
+        resident_output = tmp_path / 'resident'
+        resident = run_mf6_model(model_directory=native, output_directory=resident_output, device=device,
+                                 resident_history=True, acceptance_mode='periodic', acceptance_interval=2,
+                                 verbose=False)
+        with flopy.utils.HeadFile(resident_output / 'darcywarp.hds', precision='double') as resident_heads:
+            np.testing.assert_allclose(resident_heads.get_alldata(), heads, atol=1.e-8, rtol=0.)
+        assert resident['resident_history']['device_storage_steps'] == 3
+        assert resident['resident_history']['accepted_device_heads'] == 4
+        assert resident['resident_history']['device_stream_report_steps'] == 4
+        assert resident['resident_history']['output_history_downloads'] == 1
+        assert resident['checkpoint_file'] is None
+        for index, (actual, expected) in enumerate(zip(resident['steps'], report['steps'], strict=True), start=1):
+            assert actual['independent_audit_performed'] == (index % 2 == 0)
+            for name in ('stage', 'exchange', 'outlet', 'storage_volume'):
+                np.testing.assert_allclose(actual['sfr_reaches']['stream'][name],
+                                           expected['sfr_reaches']['stream'][name], atol=1.e-8, rtol=0.)
+
 
 def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_device):
     """Compare sequential diversion priorities and supply-limited negative runoff.

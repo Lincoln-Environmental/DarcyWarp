@@ -1202,6 +1202,111 @@ def _write_heads(stream, head, active, kstp, kper, pertim, totim):
         stream.write(np.asarray(values, dtype="<f8", order="C").tobytes())
 
 
+class _CudaHeadHistory:
+    """Own accepted device heads for storage and deferred MF6 output."""
+
+    def __init__(self, *, capacity, active, device):
+        import warp as wp
+
+        self.active = active
+        self.values = wp.empty(shape=(capacity, active.size), dtype=wp.float64, device=device)
+        self.records = []
+        self.latest = None
+        self.downloads = 0
+        self.download_seconds = 0.
+
+    def capture(self, *, head, kstp, kper, pertim, totim):
+        """Save one physically accepted endpoint before the workspace is reused.
+
+        :param head: Accepted FP64 device head in flat grid order.
+        :param kstp: One-based timestep.
+        :param kper: One-based stress period.
+        :param pertim: Time elapsed within the period.
+        :param totim: Time elapsed since the start of the simulation.
+        :return: None.
+        """
+        import warp as wp
+
+        self.latest = self.values[len(self.records)]
+        wp.copy(dest=self.latest, src=head)
+        self.records.append((kstp, kper, pertim, totim))
+
+    def write(self, *, stream):
+        """Download the accepted prefix once and write standard binary HEAD records.
+
+        :param stream: Open MF6 binary head file at the end of its accepted prefix.
+        :return: Total seconds for transfer and head-file writes.
+        """
+        if not self.records:
+            return 0.
+        started = perf_counter()
+        accepted = self.values[:len(self.records)].numpy()
+        self.download_seconds += perf_counter() - started
+        self.downloads += 1
+        for head, (kstp, kper, pertim, totim) in zip(accepted, self.records, strict=True):
+            _write_heads(stream=stream, head=head.reshape(self.active.shape), active=self.active,
+                         kstp=kstp, kper=kper, pertim=pertim, totim=totim)
+        return perf_counter() - started
+
+
+class _CudaStreamHistory:
+    """Keep checked reach output on CUDA until publishing the final MF6 report."""
+
+    def __init__(self, *, capacity, schedules):
+        self.capacity = capacity
+        self.names = [package.package_name for package, _, _ in schedules if package.package_type == 'sfr']
+        self.indices = []
+        self.bed_tops = None
+        self.values = None
+        self.downloads = 0
+
+    def capture(self, *, step, routers, packages):
+        """Copy one accepted channel endpoint into device history.
+
+        :param step: Index of the corresponding public step report.
+        :param routers: Checked production routers, in package order.
+        :param packages: Current SFR package settings owning the network geometry.
+        :return: None.
+        """
+        import warp as wp
+
+        fields = [router.report_arrays() for router in routers]
+        if self.values is None:
+            self.bed_tops = [package.network.geometry[:, 2] for package in packages]
+            self.values = [dict((name, wp.empty(shape=(self.capacity, source.size), dtype=source.dtype,
+                                               device=source.device)) for name, source in group.items())
+                           for group in fields]
+        row = len(self.indices)
+        for buffers, group in zip(self.values, fields, strict=True):
+            for name, source in group.items():
+                if source.size:
+                    wp.copy(dest=buffers[name][row], src=source)
+        self.indices.append(step)
+
+    def publish(self, *, steps):
+        """Download the accepted reach history and add it to the public report.
+
+        :param steps: Accepted step report mappings, including any restored prefix.
+        :return: None.
+        """
+        if self.values is None:
+            return
+        for name, bed_top, buffers in zip(self.names, self.bed_tops, self.values, strict=True):
+            data = {field: array[:len(self.indices)].numpy() if array.size else np.empty((len(self.indices), 0))
+                    for field, array in buffers.items()}
+            self.downloads += sum(array.size > 0 for array in buffers.values())
+            status = data.pop('status')
+            surface = data.pop('surface')
+            diagnostics = data.pop('diagnostics')
+            data['stage'] = np.where(status != 0, bed_top + data['depth'], 1.e30)
+            data['rainfall'], data['runoff'], data['evaporation'] = np.moveaxis(surface, -1, 0)
+            data['lateral'] = data['rainfall'] + data['runoff'] - data['evaporation']
+            data['storage'] = diagnostics[..., 0]
+            data['kinematic_residual'] = diagnostics[..., 1]
+            for row, index in enumerate(self.indices):
+                steps[index].setdefault('sfr_reaches', {})[name] = {field: array[row].tolist() for field, array in data.items()}
+
+
 def _numeric_summary(values):
     """Retain scalar numerical diagnostics without copying full-grid histories.
 
@@ -1486,7 +1591,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   precision="mixed_fast", solver_options=None, reference_head_file=None,
                   overwrite=False, ignore_inactive_boundaries=False, verbose=True,
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
-                  resume=False, existing_heads=None):
+                  resume=False, existing_heads=None, resident_history=False):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam.
@@ -1509,6 +1614,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param resume: Continue from the output checkpoint using the original workspace.
     :param existing_heads: Import complete accepted DarcyWarp head records from an
         older run of the same inputs. Supported when SFR channel storage is disabled.
+    :param resident_history: Keep accepted groundwater heads, storage state,
+        and SFR endpoints on CUDA. Download the accepted histories when the run
+        ends. Periodic checkpoint writes are disabled in this mode.
     :param ignore_inactive_boundaries: Explicitly omit non-CHD list stress
         entries on excluded IDOMAIN cells; default is strict MF6 validation.
         Counts are reported by period and package.
@@ -1534,9 +1642,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=1)
     if sfr_routing_backend not in ('device', 'cpu'):
         raise ValueError('sfr_routing_backend must be device or cpu')
+    if resident_history and (not str(device).startswith('cuda') or sfr_routing_backend != 'device'):
+        raise ValueError('Resident history requires CUDA groundwater and device stream routing')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
-                "acceptance_mode", "acceptance_interval", "acceptance_step"}
+                "acceptance_mode", "acceptance_interval", "acceptance_step", "_resident_head", "_initial_head_device"}
     if reserved.intersection(options):
         raise ValueError("Physical solver controls belong to the imported MF6 model")
     progress("Reading MF6 workspace", path=source)
@@ -1613,6 +1723,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     steps = []
     excluded_boundaries = []
     recovered_step_count = 0
+    history = None
+    stream_history = None
+    resident_storage_steps = 0
     mode = "r+b" if resume else "x+b"
     with partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
         restored_states = None
@@ -1629,6 +1742,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             elapsed = steps[-1]["totim"]
             progress("Recovered accepted state", accepted_steps=len(steps), totim=elapsed,
                      next_period=start_period + 1, next_step=start_step + 1)
+        if resident_history:
+            history = _CudaHeadHistory(capacity=total_steps - len(steps), active=model.active, device=device)
+            stream_history = _CudaStreamHistory(capacity=total_steps - len(steps), schedules=schedules)
         model_started = perf_counter()
         with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy,
                                device=device, formulation="mf6_6_6_2_npf",
@@ -1705,7 +1821,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                             ignore_inactive_boundaries=ignore_inactive_boundaries,
                             time_window=(elapsed, elapsed + float(dt)))
                         previous_ghb = _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
-                    solver.update_initial_head(initial_head=previous)
+                    previous_device = None if history is None else history.latest
+                    if previous_device is None:
+                        solver.update_initial_head(initial_head=previous)
                     assignment_seconds = perf_counter() - assignment_started
                     state_update_seconds = 0.
                     if has_transient and steps:
@@ -1718,9 +1836,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                     npf_cell_type=model.cell_type, return_info=True,
                                     acceptance_mode=acceptance_mode, acceptance_interval=acceptance_interval,
                                     acceptance_step=len(steps) + 1)
+                    if history is not None:
+                        controls.update(_resident_head=True, _initial_head_device=previous_device)
                     if transient:
                         controls.update(transient=True, dt=float(dt),
-                                        head_prev=previous, ss=model.ss, sy=model.sy)
+                                        head_prev=previous if previous_device is None else previous_device,
+                                        ss=model.ss, sy=model.sy)
+                        resident_storage_steps += int(previous_device is not None)
                     else:
                         controls.update(transient=False)
                         if kper < leading_steady:
@@ -1781,6 +1903,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                              total_seconds=info.get("public_total_seconds"))
                     if not info["converged"]:
                         workspace = solver._session._npf662_workspace_holder.get("workspace")
+                        if history is not None:
+                            history.write(stream=stream)
+                            stream_history.publish(steps=steps)
+                            head = head.numpy().reshape(model.shape)
                         rejected = dict(head=np.asarray(head, dtype=np.float64),
                                         active=model.active, fixed=forcing["bc_mask"])
                         if workspace is not None:
@@ -1818,15 +1944,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         raise RuntimeError(f"DarcyWarp failed at period {kper + 1}, "
                                            f"step {kstp + 1}: {info.get('stop_reason')}; "
                                            f"diagnostics: {report_path}")
-                    head = np.asarray(head, dtype=float)
-                    if not np.all(np.isfinite(head[model.active]) &
-                                  (np.abs(head[model.active]) < 1e20)):
-                        raise RuntimeError("Solver returned invalid active heads")
                     pertim += float(dt)
                     elapsed += float(dt)
                     output_started = perf_counter()
-                    _write_heads(stream, head, model.active, kstp + 1, kper + 1, pertim, elapsed)
-                    output_seconds += perf_counter() - output_started
+                    if history is None:
+                        head = np.asarray(head, dtype=float)
+                        if not np.all(np.isfinite(head[model.active]) &
+                                      (np.abs(head[model.active]) < 1e20)):
+                            raise RuntimeError("Solver returned invalid active heads")
+                        _write_heads(stream, head, model.active, kstp + 1, kper + 1, pertim, elapsed)
+                        output_seconds += perf_counter() - output_started
+                    else:
+                        history.capture(head=head, kstp=kstp + 1, kper=kper + 1, pertim=pertim, totim=elapsed)
                     steps.append(dict(kstp=kstp + 1, kper=kper + 1, dt=float(dt),
                                       totim=elapsed, transient=transient,
                                       converged=True, seconds=info.get("public_total_seconds"),
@@ -1859,6 +1988,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     if "sfr_results" in info:
                         steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
                         steps[-1]['sfr_physical_acceptance'] = info['physical_acceptance']['sfr_physical_acceptance']
+                    elif info.get('sfr_output_resident'):
+                        workspace = solver._session._npf662_workspace_holder['workspace']
+                        stream_history.capture(step=len(steps) - 1, routers=workspace.sfr_routers,
+                                               packages=solver._session.sfr_packages)
+                        steps[-1]['sfr_physical_acceptance'] = info['physical_acceptance']['sfr_physical_acceptance']
+                    if history is not None:
+                        continue
                     if has_transient:
                         state_started = perf_counter()
                         previous = head.copy()
@@ -1871,6 +2007,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     checkpoint.save(stream=stream, journal=journal,
                                     record=_serialisable_controls(steps[-1]), head=previous,
                                     channel_states=solver.sfr_state())
+        if history is not None:
+            output_seconds += history.write(stream=stream)
+            stream_history.publish(steps=steps)
     report = dict(model=model.name, shape=list(model.shape), device=device,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
@@ -1883,9 +2022,17 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   excluded_boundary_entries=excluded_boundaries,
                   length_units=model.length_units, time_units=model.time_units,
                   head_file=str(head_path), accepted_steps=len(steps), steps=steps,
-                  recovered_step_count=recovered_step_count, checkpoint_file=str(checkpoint.path),
+                  recovered_step_count=recovered_step_count,
+                  checkpoint_file=None if resident_history else str(checkpoint.path),
                   run_seconds=perf_counter() - started,
                   output_scope="all accepted heads; scalar budget diagnostics, not MF6 CBC")
+    if history is not None:
+        report['resident_history'] = dict(
+            device_storage_steps=resident_storage_steps, accepted_device_heads=len(history.records),
+            output_history_downloads=history.downloads, output_history_download_seconds=history.download_seconds,
+            allocated_head_bytes=history.values.size * np.dtype(np.float64).itemsize,
+            device_stream_report_steps=len(stream_history.indices), output_stream_downloads=stream_history.downloads,
+        )
     if reference_head_file is not None:
         progress("Comparing native MF6 heads", path=reference_head_file)
         reference = flopy.utils.HeadFile(str(reference_head_file))

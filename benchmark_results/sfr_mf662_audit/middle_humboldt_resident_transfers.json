@@ -1,0 +1,158 @@
+{
+  "status": "matched_regional_replay",
+  "accepted_window": [
+    98,
+    110
+  ],
+  "cuda_trace_window": [
+    99,
+    110
+  ],
+  "excludes_from_trace": [
+    "initialization",
+    "first resumed timestep",
+    "deferred report and head downloads"
+  ],
+  "precision": "mixed_fast",
+  "backend": "cuda:0",
+  "cycle": "v",
+  "acceptance": "device",
+  "cuda_graphs": true,
+  "direct_profile": {
+    "memcpy": {
+      "host_to_device": {
+        "count": 183,
+        "bytes": 356235872,
+        "largest_bytes": 6758976,
+        "cuda_stream_seconds": 0.020530295,
+        "full_grid_sized_copies": 36
+      },
+      "device_to_host": {
+        "count": 1579,
+        "bytes": 245630184,
+        "largest_bytes": 6758976,
+        "cuda_stream_seconds": 0.018030634,
+        "full_grid_sized_copies": 36
+      },
+      "device_to_device": {
+        "count": 300,
+        "bytes": 1744341088,
+        "largest_bytes": 20276928,
+        "cuda_stream_seconds": 0.005682763,
+        "full_grid_sized_copies": 192
+      }
+    },
+    "cuda_api_time_including_device_waits": {
+      "cuCtxSynchronize": {
+        "calls": 25,
+        "host_seconds": 0.021747925
+      },
+      "cudaMemcpyAsync_v3020": {
+        "calls": 2062,
+        "host_seconds": 1.903494985
+      }
+    }
+  },
+  "resident_profile": {
+    "memcpy": {
+      "host_to_device": {
+        "count": 159,
+        "bytes": 194020448,
+        "largest_bytes": 6758976,
+        "cuda_stream_seconds": 0.010649855000000001,
+        "full_grid_sized_copies": 12
+      },
+      "device_to_host": {
+        "count": 1387,
+        "bytes": 62840,
+        "largest_bytes": 88,
+        "cuda_stream_seconds": 0.0013633780000000002,
+        "full_grid_sized_copies": 0
+      },
+      "device_to_device": {
+        "count": 168,
+        "bytes": 319555468,
+        "largest_bytes": 6758976,
+        "cuda_stream_seconds": 0.0010399740000000002,
+        "full_grid_sized_copies": 47
+      }
+    },
+    "cuda_api_time_including_device_waits": {
+      "cuCtxSynchronize": {
+        "calls": 25,
+        "host_seconds": 0.004848402
+      },
+      "cudaMemcpyAsync_v3020": {
+        "calls": 1714,
+        "host_seconds": 1.8639494170000002
+      }
+    }
+  },
+  "direct_run": {
+    "accepted_steps": 13,
+    "numerical_seconds": 2.062854736985173,
+    "public_solve_seconds": 3.7519250050536357,
+    "prepare_and_solve_setup_seconds": 2.0774093688232824,
+    "forcing_update_seconds": 0.5829505968722515,
+    "unprofiled_wall_seconds": 34.14527723699575,
+    "head_output_seconds": 0.037629325001034886,
+    "resident_history": null,
+    "ground_imbalance_max": 2.436958528016045e-09,
+    "stream_network_error_max": 8.6558502754297e-07,
+    "independent_audits": 0,
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0
+  },
+  "resident_run": {
+    "accepted_steps": 13,
+    "numerical_seconds": 2.0385416648932733,
+    "public_solve_seconds": 3.1779970179195516,
+    "prepare_and_solve_setup_seconds": 1.6700725372647867,
+    "forcing_update_seconds": 0.563211968052201,
+    "unprofiled_wall_seconds": 34.02451086597284,
+    "head_output_seconds": 0.030706657969858497,
+    "resident_history": {
+      "device_storage_steps": 12,
+      "accepted_device_heads": 13,
+      "output_history_downloads": 1,
+      "output_history_download_seconds": 0.006952930998522788,
+      "allocated_head_bytes": 87866688,
+      "device_stream_report_steps": 13,
+      "output_stream_downloads": 11
+    },
+    "ground_imbalance_max": 2.4370911598276914e-09,
+    "stream_network_error_max": 9.404014827962826e-07,
+    "independent_audits": 0,
+    "krylov_iterations": 611,
+    "outer_iterations": 111,
+    "sparse_recoveries": 0
+  },
+  "parity": {
+    "head_history_records_with_restored_prefix": 110,
+    "max_head_difference_ft": 4.547473508864641e-12,
+    "rms_head_difference_ft": 2.8753655955142354e-14,
+    "maximum_reach_differences": {
+      "depth": 6.039613253960852e-14,
+      "upstream": 5.364418029785156e-07,
+      "outflow": 5.364418029785156e-07,
+      "exchange": 1.4800752978771925e-07,
+      "outlet": 5.364418029785156e-07,
+      "diversion": 2.980232238769531e-07,
+      "storage_volume": 7.916241884231567e-09,
+      "connection_flows": 5.364418029785156e-07,
+      "stage": 9.094947017729282e-13,
+      "rainfall": 0.0,
+      "runoff": 0.0,
+      "evaporation": 0.0,
+      "lateral": 0.0,
+      "storage": 0.0,
+      "kinematic_residual": 0.0
+    }
+  },
+  "regression": {
+    "cuda_passed": 140,
+    "cpu_passed": 132,
+    "cpu_cuda_skips": 8
+  }
+}

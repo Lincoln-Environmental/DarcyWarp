@@ -5,6 +5,7 @@ an independent sparse operator. The CPU reference is constructed lazily only
 when an independent audit or an uncertified grounding case requires it.
 """
 import numpy as np
+import warp as wp
 from dataclasses import replace
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -32,6 +33,8 @@ class NPF662TransientState:
         self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
         self.operator_revision = model._session.operator_revision
         self.refresh_count = 0
+        self.storage_revision = 0
+        self._storage_inputs = None
         self.refresh(model=model, case=case, previous=previous, dt=dt, ss=ss, sy=sy)
 
     def compatible(self, *, model, case):
@@ -84,17 +87,28 @@ class NPF662TransientState:
         if not self.refresh_count:
             self.free = (case.active != 0)&(case.fixed == 0)
         self.dt = float(dt)
-        ss_owned = np.array(ss, dtype=float, copy=True)
-        sy_owned = np.array(sy, dtype=float, copy=True)
-        if any(np.any(~np.isfinite(value)) or np.any(value < 0.) for value in (ss_owned, sy_owned)):
-            raise ValueError('Finite nonnegative Ss and Sy required')
-        if np.any(sy_owned > 1.):
-            raise ValueError('Specific yield must not exceed one')
-        self.ss = np.broadcast_to(ss_owned, self.shape)
-        self.sy = np.broadcast_to(sy_owned, self.shape)
-        self.previous = storage_previous_heads(case=case, previous=previous, ss=self.ss, sy=self.sy)
-        self.ss_scalar = float(ss_owned) if ss_owned.ndim == 0 else None
-        self.sy_scalar = float(sy_owned) if sy_owned.ndim == 0 else None
+        storage_inputs = (np.asarray(ss, dtype=float), np.asarray(sy, dtype=float))
+        if self._storage_inputs is None or any(not np.array_equal(value, saved)
+                for value, saved in zip(storage_inputs, self._storage_inputs, strict=True)):
+            ss_owned, sy_owned = (value.copy() for value in storage_inputs)
+            if any(np.any(~np.isfinite(value)) or np.any(value < 0.) for value in (ss_owned, sy_owned)):
+                raise ValueError('Finite nonnegative Ss and Sy required')
+            if np.any(sy_owned > 1.):
+                raise ValueError('Specific yield must not exceed one')
+            self.ss = np.broadcast_to(ss_owned, self.shape)
+            self.sy = np.broadcast_to(sy_owned, self.shape)
+            self.ss_scalar = float(ss_owned) if ss_owned.ndim == 0 else None
+            self.sy_scalar = float(sy_owned) if sy_owned.ndim == 0 else None
+            self._storage_inputs = (ss_owned, sy_owned)
+            self.storage_revision += 1
+        self.previous_device = previous if isinstance(previous, wp.array) else None
+        if self.previous_device is not None:
+            if (previous.shape != (case.active.size,) or previous.dtype != wp.float64
+                    or previous.device != wp.get_device(ident=self.device)):
+                raise ValueError('The accepted device head does not match this NPF grid or device')
+            self._previous = None
+        else:
+            self._previous = storage_previous_heads(case=case, previous=previous, ss=self.ss, sy=self.sy)
         # Filled by the persistent device storage kernel during workspace load.
         self.preconditioner_storage_device = None
         self._preconditioner_storage = None
@@ -113,6 +127,15 @@ class NPF662TransientState:
         self._drn_entries_list = None
         self._riv_entries_list = None
         self.refresh_count += 1
+
+    @property
+    def previous(self):
+        """Materialize a resident prior state only for recovery or independent checks."""
+        if self._previous is None:
+            previous = self.previous_device.numpy().reshape(self.shape)
+            self._previous = storage_previous_heads(case=self._owned_audit_case(), previous=previous,
+                                                     ss=self.ss, sy=self.sy)
+        return self._previous
 
     @property
     def preconditioner_storage(self):

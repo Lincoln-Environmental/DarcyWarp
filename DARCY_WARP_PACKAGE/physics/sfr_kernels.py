@@ -1139,8 +1139,14 @@ class SFRRouter:
         """
         self.channel.dt.fill_(value=0.0 if timestep is None else timestep)
         if previous is not None and previous is not self.resident_state:
-            self.channel.upstream.assign(previous.upstream)
-            self.channel.downstream.assign(previous.downstream)
+            from DARCY_WARP_PACKAGE.physics.sfr import DeviceChannelState
+
+            if isinstance(previous, DeviceChannelState):
+                wp.copy(dest=self.channel.upstream, src=previous.device_upstream)
+                wp.copy(dest=self.channel.downstream, src=previous.device_downstream)
+            else:
+                self.channel.upstream.assign(previous.upstream)
+                self.channel.downstream.assign(previous.downstream)
             self.resident_state = previous
         if self.host_router is not None:
             self.host_router.update_channel(previous=previous, timestep=timestep)
@@ -1157,6 +1163,20 @@ class SFRRouter:
         self.resident_state = state
         if self.host_router is not None:
             self.host_router.accept_channel(state=state, timestep=timestep)
+
+    def accept_channel_device(self, *, network_id, timestep):
+        """Publish independently owned accepted channel endpoints without a host copy.
+
+        :param network_id: Fingerprint of the ordered reach network.
+        :param timestep: Physical routing duration or None for a steady step.
+        :return: Device-owned accepted channel state.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import DeviceChannelState
+
+        self.accept_channel(state=None, timestep=timestep)
+        self.resident_state = DeviceChannelState(upstream=wp.clone(src=self.channel.upstream),
+                                                 downstream=wp.clone(src=self.channel.downstream), network_id=network_id)
+        return self.resident_state
 
     def enable_host_routing(self, *, router):
         """Install a Warp CPU route for a CUDA groundwater workspace.
@@ -1308,6 +1328,16 @@ class SFRRouter:
             diversion=self.connections.diversion_rates.numpy().copy(),
             edge_flows=self.connections.edge_rates.numpy().copy(), storage=storage, residual=residual,
             courant=courant, outlet=self.audit.outlet.numpy().copy(), storage_volume=self.audit.volume.numpy().copy())
+
+    def report_arrays(self):
+        """Expose the device-checked reach arrays until the next routing evaluation.
+
+        :return: Per-reach, connection and diversion arrays for deferred reporting.
+        """
+        return dict(depth=self.depth, upstream=self.upstream, outflow=self.outflow, exchange=self.exchange,
+                    outlet=self.audit.outlet, diversion=self.connections.diversion_rates,
+                    storage_volume=self.audit.volume, connection_flows=self.connections.edge_rates,
+                    status=self.modes.status, surface=self.surface.budget, diagnostics=self.diagnostics)
 
 
 @wp.kernel

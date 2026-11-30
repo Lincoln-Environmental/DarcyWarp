@@ -1300,6 +1300,28 @@ def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dt
 
 
 @wp.kernel(enable_backward=False)
+def load_resident_heads(previous: wp.array(dtype=wp.float64), prescribed: wp.array(dtype=wp.float64),
+                        free: wp.array(dtype=wp.int32), fixed: wp.array(dtype=wp.int32),
+                        head: wp.array(dtype=wp.float64)):
+    """Seed an equation from an accepted device head in structured grid order.
+
+    :param previous: Previously accepted head, validated by the device certificate.
+    :param prescribed: Current prescribed values.
+    :param free: Current active free rows.
+    :param fixed: Current prescribed rows.
+    :param head: Current initial head, with inactive cells zeroed.
+    :return: None.
+    """
+    i = wp.tid()
+    value = wp.float64(0.0)
+    if fixed[i] != 0:
+        value = prescribed[i]
+    elif free[i] != 0:
+        value = previous[i]
+    head[i] = value
+
+
+@wp.kernel(enable_backward=False)
 def final_storage_certificate(head:wp.array(dtype=wp.float64),prescribed:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32),fixed:wp.array(dtype=wp.int32),storage_tangent:wp.array(dtype=wp.float64),
     dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),

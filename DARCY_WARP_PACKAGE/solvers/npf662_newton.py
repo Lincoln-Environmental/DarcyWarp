@@ -86,7 +86,7 @@ class NPF662NewtonControls:
 
 
 class NPF662Workspace:
-    def __init__(self,*,model,case,restart,krylov_budget,reference=None):
+    def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None):
         self.device=model.device;self.shape=case.active.shape;self.n=case.active.size;self.closed=False
         self.restart=restart;self.active_snapshot=case.active.copy();self.fixed_snapshot=case.fixed.copy()
         self.relaxation = None
@@ -234,7 +234,7 @@ class NPF662Workspace:
         self.linear_diagonal = None
         self.damp_drying = False
         self.device_native = bool(getattr(reference, 'device_storage_state', False))
-        self.load(model=model,case=case,reference=reference)
+        self.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
         self.evaluate(trial=False,linearize=True)
 
     def _refresh_component_layout(self, *, conductance):
@@ -304,7 +304,7 @@ class NPF662Workspace:
             and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) and np.array_equal(
             self.active_snapshot,case.active) and np.array_equal(self.fixed_snapshot,case.fixed)
 
-    def load(self,*,model,case,reference=None):
+    def load(self,*,model,case,reference=None,initial_head_device=None):
         self._accepted_static_fields = None
         self.anchored_head_tolerance_m = getattr(case, '_anchored_cell_head_tolerance_m', None) or 1.e-6
         native = getattr(reference, 'device_storage_state', False)
@@ -353,7 +353,9 @@ class NPF662Workspace:
                 self.source_gross.assign(gross.ravel())
         self.source.assign(case.source.ravel())
         self.gross_source_adjustment = None
-        self.prescribed.assign(case.values.ravel())
+        if not static_reused or not np.array_equal(self._prescribed_snapshot, case.values):
+            self.prescribed.assign(case.values.ravel())
+            self._prescribed_snapshot = case.values.copy() if native else None
         if not static_reused:
             self.free.assign(((case.active!=0)&(case.fixed==0)).astype(np.int32).ravel())
             self.fixed.assign(case.fixed.astype(np.int32).ravel())
@@ -371,7 +373,11 @@ class NPF662Workspace:
         elif not static_connectivity and self._component_layout_static is not False:
             self.component_face_mask.fill_(-1)
         self._component_layout_static = static_connectivity
-        self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
+        if initial_head_device is None:
+            self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
+        else:
+            wp.launch(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
+                      inputs=[initial_head_device, self.prescribed, self.free, self.fixed], outputs=[self.head])
         # Production C0 comes from the Cartesian session, not the CPU oracle.
         faces=model._session.faces
         self.faces_changed = not static_reused or any(not np.array_equal(old, new)
@@ -381,17 +387,24 @@ class NPF662Workspace:
             self.principal.assign(sum(faces).ravel())
             self._faces_snapshot = tuple(face.copy() for face in faces) if native else None
         self._native_state = reference if native else None
-        self.transient=reference is not None and hasattr(reference,'previous')
+        self.transient = native or (reference is not None and hasattr(reference, 'previous'))
         self.storage_factor=0.
         if self.transient:
-            self.storage_previous.assign(reference.previous.ravel())
-            for name in ('ss', 'sy'):
-                scalar = getattr(reference, name+'_scalar', None)
-                buffer = getattr(self, 'storage_'+name)
-                if scalar is None:
-                    buffer.assign(getattr(reference, name).ravel())
-                else:
-                    buffer.fill_(scalar)
+            if native and reference.previous_device is not None:
+                wp.launch(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
+                          inputs=[reference.previous_device, self.prescribed, self.free, self.fixed],
+                          outputs=[self.storage_previous])
+            else:
+                self.storage_previous.assign(reference.previous.ravel())
+            if not static_reused or self._storage_revision != reference.storage_revision:
+                for name in ('ss', 'sy'):
+                    scalar = getattr(reference, name+'_scalar', None)
+                    buffer = getattr(self, 'storage_'+name)
+                    if scalar is None:
+                        buffer.assign(getattr(reference, name).ravel())
+                    else:
+                        buffer.fill_(scalar)
+                self._storage_revision = reference.storage_revision if native else None
             self.storage_factor=case.dx*case.dy/reference.dt
             if native:
                 wp.launch(kernel=kernels.storage_terms,dim=self.n,
@@ -1753,7 +1766,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         npf_preconditioner='diagonal',npf_kcycle_controls=None,npf_krylov_method=None,
                         device_native=False,prepared_workspace=None,device_sequence=False,roundoff_acceptance=False,
                         retain_accepted_state=True,progress_callback=None,acceptance_mode='device',
-                        acceptance_interval=None,acceptance_step=1):
+                        acceptance_interval=None,acceptance_step=1,
+                        resident_head=False,initial_head_device=None,defer_sfr_output=False):
     from .acceptance import verification_due
 
     verify_endpoint = verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
@@ -1778,9 +1792,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                           restart=restart, max_outer=max_outer, krylov_per_outer=krylov_budget)
     if not reused:
         if workspace is not None:workspace.close()
-        workspace=NPF662Workspace(model=model,case=case,restart=restart,krylov_budget=krylov_budget,reference=reference)
+        workspace=NPF662Workspace(model=model,case=case,restart=restart,krylov_budget=krylov_budget,
+                                  reference=reference,initial_head_device=initial_head_device)
         holder['workspace']=workspace
-    elif prepared_workspace is None:workspace.load(model=model,case=case,reference=reference)
+    elif prepared_workspace is None:
+        workspace.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
     initial_shift = controls.steady_initial_shift
     if initial_shift and (workspace.transient or not np.any(case.cell_types[case.active != 0])):
         raise ValueError('Steady continuation requires a convertible steady model')
@@ -1907,7 +1923,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     checkpoint=getattr(workspace,'predictor_checkpoint',None)
     if controls.timestep_predictor and workspace.transient and checkpoint is not None:
         last_head,last_dt,quadratic_available=checkpoint
-        if device_sequence or (np.array_equal(reference.previous,last_head) and np.array_equal(case.initial,reference.previous)):
+        if device_sequence or initial_head_device is not None or (
+                np.array_equal(reference.previous,last_head) and np.array_equal(case.initial,reference.previous)):
             predictor_continuation=True
             quadratic=controls.timestep_predictor_order == 2 and quadratic_available and reference.dt == last_dt
             wp.launch(kernel=kernels.predict_timestep_head,dim=workspace.n,
@@ -2506,7 +2523,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if progress_callback is not None:
         progress_callback("Final physical acceptance", seconds=seconds,
                           outer=len(history), krylov=total)
-    head=None if device_sequence else workspace.head.numpy().reshape(case.active.shape).copy()
+    resident_outputs = device_sequence or resident_head
+    head=None if resident_outputs else workspace.head.numpy().reshape(case.active.shape).copy()
     certificate_started = perf_counter()
     certificate = workspace.final_certificate()
     nullspace_datum = []
@@ -2532,7 +2550,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     datum_refined = False
     if (not workspace.transient and case.ghb_conductance is not None and not workspace.has_head_dependent_boundary
             and not np.any(case.cell_types) and np.any(workspace._static_component_weights > 0.)):
-        corrected = refine_confined_component_datum(case=case, reference=reference, head=head)
+        datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
+        corrected = refine_confined_component_datum(case=case, reference=reference, head=datum_input)
         if corrected is not None:
             workspace.trial.assign(corrected.ravel())
             refined_metrics = workspace.evaluate(trial=True, linearize=True)
@@ -2576,9 +2595,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         audits, exchange_ok, exchange_error = workspace.check_sfr_endpoint(
             absolute=physical_tolerance, relative=relative_tolerance)
         production_accepted = exchange_ok and all(audit['accepted'] for audit in audits)
-        if production_accepted:
+        if production_accepted and (not defer_sfr_output or independent_performed):
             streams = workspace._sfr_endpoint(case=case)
-        else:
+        elif not production_accepted:
             reason = 'sfr_physical_acceptance_failed'
     production_seconds = certificate_seconds + perf_counter() - solution_finished
     independent_seconds = 0.
@@ -2622,7 +2641,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         wp.copy(dest=workspace.predictor_older_increment,src=workspace.predictor_increment)
         wp.launch(kernel=kernels.store_head_increment,dim=workspace.n,
             inputs=[workspace.head,workspace.storage_previous,workspace.free,workspace.predictor_increment],device=workspace.device)
-        workspace.predictor_checkpoint = (None if device_sequence else head.copy(), reference.dt,
+        workspace.predictor_checkpoint = (None if resident_outputs else head.copy(), reference.dt,
             bool(predictor_continuation and reference.dt == checkpoint[1]))
     if not device_passed and accepted:reason='device_acceptance_failed'
     if not converged and reason=='converged':reason='independent_acceptance_failed' if independent_performed else 'device_certificate_failed'
@@ -2679,27 +2698,30 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             outflow=ghb_budget['drn_outflow'], net=ghb_budget['drn_net'])
         result['riv_budget'] = dict(inflow=ghb_budget['riv_inflow'],
             outflow=ghb_budget['riv_outflow'], net=ghb_budget['riv_net'])
-        if not device_sequence:
+        if not resident_outputs:
             result['drn_discharge_rate_array'] = workspace.drn_rate.numpy().reshape(case.active.shape).copy()
             result['riv_discharge_rate_array'] = workspace.riv_rate.numpy().reshape(case.active.shape).copy()
             if len(workspace.drn_entry_rate):
                 result['drn_entry_rates'] = workspace.drn_entry_rate.numpy().copy()
             if len(workspace.riv_entry_rate):
                 result['riv_entry_rates'] = workspace.riv_entry_rate.numpy().copy()
-        result['package_outputs_resident'] = bool(device_sequence)
+        result['package_outputs_resident'] = resident_outputs
     if converged and workspace.has_reducing_wel:
         result['reducing_wel_budget'] = dict(requested_outflow=ghb_budget['reducing_wel_requested_outflow'],
             outflow=ghb_budget['reducing_wel_outflow'])
-        if not device_sequence:
+        if not resident_outputs:
             result['reducing_wel_entry_rates'] = workspace.reducing_wel_entry_rate.numpy().copy()
     if converged and workspace.has_evt:
         inflow = ghb_budget['evt_inflow']
         outflow = ghb_budget['evt_outflow']
         result['evt_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
-        if not device_sequence:
+        if not resident_outputs:
             result['evt_entry_rates'] = workspace.evt_entry_rate.numpy().copy()
     if converged and workspace.has_sfr:
-        result['sfr_results'] = streams
+        if defer_sfr_output:
+            result['sfr_output_resident'] = True
+        else:
+            result['sfr_results'] = streams
         inflow = ghb_budget['sfr_inflow']
         outflow = ghb_budget['sfr_outflow']
         result['sfr_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
@@ -2713,8 +2735,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         from .accepted_npf_state import own_accepted_state
         accepted_state = own_accepted_state(session=model._session,
             workspace=workspace, dt=float(reference.dt) if workspace.transient else None,
-            resident_outputs=bool(device_sequence))
-    if not converged and workspace.transient and not device_sequence:
+            resident_outputs=resident_outputs)
+    if not converged and workspace.transient and not resident_outputs:
         wp.copy(dest=workspace.head, src=workspace.storage_previous)
     result['krylov_workspace_reused']=krylov_reused
     result['npf_preconditioner']=npf_preconditioner
@@ -2770,4 +2792,4 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         # Keep the owning token out of the JSON diagnostic normaliser.  Turning
         # this dict subclass into a plain dict releases its session snapshot.
         result['accepted_state'] = accepted_state
-    return head,result
+    return (workspace.head if resident_head else head), result

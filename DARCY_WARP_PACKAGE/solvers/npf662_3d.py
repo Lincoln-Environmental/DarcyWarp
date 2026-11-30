@@ -93,6 +93,14 @@ def accept_sfr_step(*, model, packages, info):
     from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
     workspace = model._session._npf662_workspace_holder['workspace']
+    if info.get('sfr_output_resident'):
+        model._sfr_states = {
+            (index, package.network): router.accept_channel_device(
+                network_id=package.network.fingerprint, timestep=package.timestep)
+            for index, (package, router) in enumerate(zip(packages, workspace.sfr_routers, strict=True))
+            if package.previous is not None
+        }
+        return
     updated = {}
     for index, (package, routed, router) in enumerate(
             zip(packages, info['sfr_results'], workspace.sfr_routers, strict=True)):
@@ -113,7 +121,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
-    acceptance_mode='device',acceptance_interval=None,acceptance_step=1,**unsupported):
+    acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
+    _resident_head=False, _initial_head_device=None, **unsupported):
     """Solve the pinned 3D NPF and optional STO equations.
 
     :param model: Built 3D NPF groundwater model.
@@ -145,6 +154,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param acceptance_mode: Device, independent, or periodic verification.
     :param acceptance_interval: Positive timestep interval for periodic verification.
     :param acceptance_step: One-based physical timestep index.
+    :param _resident_head: Internal importer mode returning the workspace head for immediate device capture.
+    :param _initial_head_device: Internal accepted device head used to seed the next equation.
     :param unsupported: Extra arguments, which are rejected.
     :return: Owned head field or the head and solve diagnostics.
     :raises ValueError: If the physical inputs or solve controls are invalid.
@@ -180,6 +191,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         raise ValueError('npf_roundoff_acceptance must be Boolean')
     if npf_device_native and not transient:
         raise ValueError('npf_device_native currently requires transient=True')
+    if _resident_head and (not return_info or not str(model.device).startswith('cuda')
+                           or (transient and not npf_device_native)):
+        raise ValueError('Resident output requires CUDA Newton and device transient storage')
+    if _initial_head_device is not None and not _resident_head:
+        raise ValueError('Only the resident importer can provide an accepted device head')
     if transient and any(value is None for value in (dt,head_prev,ss,sy)):
         raise ValueError('Unsupported incomplete transient controls: dt, head_prev, ss and sy required')
     if not transient and any(value is not None for value in (dt,head_prev,ss,sy)):
@@ -256,19 +272,25 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # direction cannot advance. Build the independent dry-grid audit only
     # when that recovery is needed, after trying the resident equation.
     defer_activation = npf_device_native and str(model.device).startswith('cuda')
-    if not defer_activation and not steady_continuation and hasattr(reference, 'seed_unanchored_boundary_components'):
+    if (not defer_activation and not steady_continuation
+            and hasattr(reference, 'seed_unanchored_boundary_components')):
         if progress_callback is not None:
             progress_callback("Preparing active-set initial guess")
         from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
 
         try:
-            case.initial, active_set_seeds = reference.seed_unanchored_boundary_components(head=case.initial)
+            # A steady step may need its independent active-set seed. The
+            # transient device path handles activation in nonlinear recovery.
+            activation_head = case.initial if _initial_head_device is None else _initial_head_device.numpy().reshape(case.active.shape)
+            case.initial, active_set_seeds = reference.seed_unanchored_boundary_components(head=activation_head)
+            if active_set_seeds:
+                _initial_head_device = None
         except SFRConvergenceError:
             # Leave the trial heads intact. The coupled solver owns the
             # rejection and reports the failed reach without advancing state.
             pass
     if not unconfined and np.any(case.cell_types):raise ValueError('Convertible cell types require unconfined=True')
-    if transient or unconfined or layered or has_head_dependent_boundary or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance:
+    if transient or unconfined or layered or has_head_dependent_boundary or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance or _resident_head:
         if model.implementation!='fast' or model.solver!='kcycle':
             raise ValueError('Matched Newton requires implementation=fast and solver=kcycle; legacy backends remain separate')
         if unconfined and not np.any(case.cell_types[case.active!=0]):raise ValueError('unconfined=True requires convertible active cells')
@@ -285,9 +307,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
             npf_preconditioner=npf_preconditioner,npf_kcycle_controls=npf_kcycle_controls,
             npf_krylov_method=npf_krylov_method,device_native=npf_device_native,
-            roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info,
+            roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info and not _resident_head,
             progress_callback=progress_callback,acceptance_mode=acceptance_mode,
-            acceptance_interval=acceptance_interval,acceptance_step=acceptance_step)
+            acceptance_interval=acceptance_interval,acceptance_step=acceptance_step,
+            resident_head=_resident_head,initial_head_device=_initial_head_device,defer_sfr_output=_resident_head)
         info['numerical_solution_seconds'] += preparation_seconds
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
@@ -295,7 +318,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             implementation='device_newton_fgmres' if info['krylov_method']=='FGMRES' else 'device_newton_gmres',session_backend='npf662_newton',
             reference_contract=case.contract+('_Newton' if unconfined else '_confined')+('_STO_v1' if transient else ''),reference_version='6.6.2',
             final_acceptance_thresholds=thresholds,
-            effective_options=dict(xt3d=False,newton=unconfined,cell_type=case.cell_types.tolist(),saturation_epsilon=1e-6,
+            effective_options=dict(xt3d=False,newton=unconfined,
+                cell_type=None if _resident_head else case.cell_types.tolist(),saturation_epsilon=1e-6,
                 conductance_floor_m=0.,variablecv=False,perched=False,thickstrt=False,rewet=False,storage=bool(transient),
                 packages=['CHD','WEL_SOURCE']+(['GHB'] if case.ghb_conductance is not None else [])
                 +(['DRN'] if case.drn_conductance is not None or case.drn_entries is not None else [])

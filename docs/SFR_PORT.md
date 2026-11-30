@@ -340,6 +340,21 @@ against native MF6. The routing backend remains explicitly selectable.
 [Wide routing measurements](../benchmark_results/sfr_mf662_audit/wide_routing.json)
 [Wide model comparison](../benchmark_results/sfr_mf662_audit/wide_coupled.json)
 
+`run_mf6_model(..., resident_history=True)` retains accepted groundwater
+heads, transient storage state, and accepted SFR channel endpoints on
+CUDA. The importer writes head history and stream reports at the end of
+the run. This mode disables periodic checkpoints and can use an existing
+checkpoint as its starting point. Use the regular output mode for
+progressive checkpointing. Independent acceptance and recovery can still
+request the state they need on the host.
+
+Across Middle Humboldt periods 99–110 the resident path reduced
+GPU-to-host traffic from 245.6 MB to 62.8 kB. The largest remaining
+download was 88 bytes. Changing forcing still uploads, and the nonlinear
+driver still reads convergence reductions. The trace excludes the final
+history downloads.
+[Resident CUDA transfer measurements](../benchmark_results/sfr_mf662_audit/middle_humboldt_resident_transfers.json)
+
 Fully wetted, supply-unlimited wide reaches solve the steady Manning and
 streambed exchange balance in the cube root of depth. The candidate depth
 must satisfy the existing Manning discharge bracket. Drying, supply-limited,

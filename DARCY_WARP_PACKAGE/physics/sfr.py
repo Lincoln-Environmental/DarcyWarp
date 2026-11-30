@@ -500,6 +500,36 @@ class ChannelState:
             raise ValueError('SFR checkpoint requires a network fingerprint')
 
 
+class DeviceChannelState:
+    """Own an accepted CUDA channel endpoint with a lazy independent host view."""
+
+    def __init__(self, *, upstream, downstream, network_id):
+        self.device_upstream = upstream
+        self.device_downstream = downstream
+        self.network_id = network_id
+        self.shape = upstream.shape
+        self._host = None
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def _host_state(self):
+        if self._host is None:
+            self._host = ChannelState(upstream=self.device_upstream.numpy(), downstream=self.device_downstream.numpy(),
+                                      network_id=self.network_id)
+        return self._host
+
+    @property
+    def upstream(self):
+        """Read accepted upstream discharges for an independent host evaluation."""
+        return self._host_state().upstream
+
+    @property
+    def downstream(self):
+        """Read accepted downstream discharges for an independent host evaluation."""
+        return self._host_state().downstream
+
+
 class SFRNetwork:
     """Fixed directed acyclic rectangular network at prescribed GWF heads.
 
@@ -910,7 +940,7 @@ class SFRPackage:
     storage_weight: float | None = None
     initial_stage: np.ndarray | None = None
     max_picard: int = 100
-    previous: ChannelState | None = None
+    previous: ChannelState | DeviceChannelState | None = None
     timestep: float | None = None
     rainfall: np.ndarray | None = None
     evaporation: np.ndarray | None = None
@@ -989,9 +1019,10 @@ class SFRPackage:
         if self.timestep is not None and (self.storage_weight is None or self.previous is None
                 or not math.isfinite(self.timestep) or self.timestep <= 0.):
             raise ValueError('SFR transient routing requires storage, a previous state and a positive timestep')
-        if self.previous is not None and (self.previous.upstream.shape != (n,)
-                or self.previous.network_id != self.network.fingerprint):
-            raise ValueError('SFR accepted state does not match the ordered network')
+        if self.previous is not None:
+            shape = self.previous.shape if isinstance(self.previous, DeviceChannelState) else self.previous.upstream.shape
+            if shape != (n,) or self.previous.network_id != self.network.fingerprint:
+                raise ValueError('SFR accepted state does not match the ordered network')
 
     def initial_state(self):
         """Initialize both endpoint discharges from the specified initial stages.
