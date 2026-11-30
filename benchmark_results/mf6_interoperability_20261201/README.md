@@ -2,6 +2,21 @@
 
 ## Long Island
 
+### Matched V-cycle and K-cycle runs
+
+All four runs used the same prepared Long Island model, original starting heads, transient forcing and 181-period schedule. Each wrote all 181 head records and satisfied the configured IMS-style head-change test at every accepted step. The solver was fixed at `3ad8fd6`, with mixed-fast precision, CUDA graphs and FGMRES restart 24 on the RTX 4070 Ti SUPER. The native reference and other benchmark simulations were paused during CUDA timing. [Machine-readable timings and closure measurements](long-island-cycle-comparison.json)
+
+| Outer head-change limit | Cycle | Post-construction | Iterations only | Full prepared | Newton | Krylov | Sparse recoveries | Peak GPU MiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.1 m | V | 205.17 s | 121.18 s | 246.36 s | 940 | 8,610 | 0 | 13,614 |
+| 0.1 m | K | 190.82 s | 112.43 s | 229.07 s | 930 | 4,521 | 0 | 13,688 |
+| 3 ft | V | 169.77 s | 83.48 s | 213.00 s | 738 | 5,595 | 0 | 13,588 |
+| 3 ft | K | 161.07 s | 78.75 s | 199.45 s | 729 | 2,947 | 0 | 13,656 |
+
+K-cycle reduced post-construction runtime by 7.0% at 0.1 m and 5.1% at 3 ft. The first steady period took 22 Newton and 372 Krylov iterations with V-cycle and 18 Newton and 164 Krylov iterations with K-cycle at both tolerances. The first 3 ft V-cycle attempt ended in a segmentation fault in the CUDA driver during Newton iteration 19. The table records the completed retry, which used a 64 MiB host stack limit and Python fault tracing. The cause of the driver fault is unconfirmed.
+
+### Earlier K-cycle measurements with concurrent native runs
+
 The prepared model has 11,388,300 structured cells, 3,724,166 active cells, 25 layers and 181 periods. Preparation of the supplied workspace took 550.28 s. Both DarcyWarp runs used the supplied initial heads and stress schedules, including head-dependent pumping. Each wrote all 181 double-precision head records. The published IMS file specifies an outer head-change limit of 3 ft. The sensitivity run uses 0.1 m (0.328084 ft). All head changes used to certify these runs were measured on full, unshifted groundwater Newton corrections. The largest accepted head change in the sensitivity run was 0.099114 m.
 
 | Outer head-change limit | Full prepared execution | Post-construction computation | Numerical iterations | Newton | Krylov | Sparse attempts | Peak GPU memory |
