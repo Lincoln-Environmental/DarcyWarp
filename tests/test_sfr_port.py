@@ -410,6 +410,15 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
 
     output = tmp_path / 'darcywarp'
     report = run_mf6_model(native, output, device=device, verbose=False, detailed_diagnostics=True)
+    if not storage and not tabular:
+        limit = 0.01
+        comparison = run_mf6_model(model_directory=native, output_directory=tmp_path / 'authored',
+                                   device=device, closure='mf6', outer_head_change_limit=limit, verbose=False)
+        for row in comparison['steps']:
+            checks = row['physical_acceptance']
+            assert checks['ims_closed'] and checks['accepted']
+            assert max(checks['ims_outer_head_change'], checks['ims_sfr_stage_change'],
+                       checks['ims_sfr_inflow_change_length']) <= limit
     heads = flopy.utils.HeadFile(output / 'darcywarp.hds', precision='double').get_alldata()
     np.testing.assert_allclose(heads, gwf.output.head().get_alldata(), atol=1.e-6, rtol=0.)
     stages = flopy.utils.HeadFile(native / 'sfr.stg', text='STAGE', precision='double').get_alldata()

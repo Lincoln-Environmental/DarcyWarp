@@ -1201,6 +1201,11 @@ class SFRRouter:
             )
         self.resident_state = None
         self.count = len(mapping)
+        width = np.asarray(geometry)[:, 1].copy()
+        tabulated = np.flatnonzero(np.diff(section_offsets) > 1)
+        width[tabulated] = (section_points[section_offsets[tabulated + 1] - 1, 0]
+                            - section_points[section_offsets[tabulated], 0])
+        self.outer_surface_area = width * np.asarray(geometry)[:, 0]
         offsets = np.zeros(self.count + 1, dtype=np.int32)
         np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
         edges = [edge for incoming in predecessors for edge in incoming]
@@ -1388,6 +1393,32 @@ class SFRRouter:
             wp.launch(kernel=_steady_group, dim=len(indices) // serial,
                       inputs=[indices, serial, *self.inputs], device=self.device,
                       outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
+
+    def ordered_outer_state(self, *, head):
+        """Route the current forcing at one groundwater iterate for the IMS package check.
+
+        :param head: Accepted groundwater head on the router device.
+        :return: Ordered stage depths, upstream flows and reach error flags.
+        """
+        self.evaluate(head=head)
+        endpoint = self.host_router or self
+        return (endpoint.depth.numpy().copy(), endpoint.upstream.numpy().copy(),
+                endpoint.errors.numpy().copy())
+
+    def outer_changes(self, *, previous, timestep):
+        """Compute the native SFR outer stage and normalized inflow changes.
+
+        :param previous: Ordered reach state at the preceding groundwater iterate.
+        :param timestep: Groundwater timestep in model units, or zero for steady state.
+        :return: Maximum stage and flow-equivalent length changes in model units.
+        """
+        endpoint = self.host_router or self
+        active = endpoint.modes.status.numpy() != 0
+        if np.any(previous[2][active]) or np.any(endpoint.errors.numpy()[active]):
+            return np.inf, np.inf
+        stage = np.abs(endpoint.depth.numpy()[active] - previous[0][active])
+        flow = np.abs(endpoint.upstream.numpy()[active] - previous[1][active])
+        return float(stage.max(initial=0.)), float((flow * timestep / self.outer_surface_area[active]).max(initial=0.))
 
     def recovery_route(self, *, reaches):
         """Recompute downstream reaches on the CPU using their current predecessor flows.

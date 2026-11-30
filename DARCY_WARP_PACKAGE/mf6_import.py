@@ -1855,7 +1855,16 @@ def _mf6_outer_dvclose(*, simulation):
         return None
     complexity = str(_data(ims, "complexity", "SIMPLE")).upper()
     defaults = {"SIMPLE": .001, "MODERATE": .01, "COMPLEX": .1}
-    return float(_data(ims, "outer_dvclose", _data(ims, "outer_hclose", defaults[complexity])))
+    authored = _data(ims, "outer_dvclose", _data(ims, "outer_hclose"))
+    if authored is None:
+        # FloPy can omit the deprecated OUTER_HCLOSE record when loading an archive.
+        source = Path(simulation.sim_path) / ims.filename
+        if source.is_file():
+            for line in source.read_text().splitlines():
+                fields = line.split("#", 1)[0].split()
+                if fields and fields[0].upper() in {"OUTER_HCLOSE", "OUTER_DVCLOSE"}:
+                    return float(fields[1].replace("D", "E").replace("d", "e"))
+    return float(defaults[complexity] if authored is None else authored)
 
 
 def _mf6_backtracking(*, simulation):
@@ -1870,7 +1879,7 @@ def _mf6_backtracking(*, simulation):
         return (int(_data(ims, "backtracking_number", 20)),
                 float(_data(ims, "backtracking_tolerance", 1.05)),
                 float(_data(ims, "backtracking_reduction_factor", 0.1)),
-                float(_data(ims, "outer_dvclose", 0.1)))
+                _mf6_outer_dvclose(simulation=simulation))
     return None
 
 

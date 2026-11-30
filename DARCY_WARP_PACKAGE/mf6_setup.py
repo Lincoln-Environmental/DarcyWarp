@@ -283,8 +283,7 @@ class PreparedSetup:
                       for name in _STATIC_ARRAYS}
         self.id = metadata['id']
         self.backtracking = _tuples(value=metadata['backtracking'])
-        self.outer_dvclose = metadata.get('outer_dvclose',
-            self.backtracking[3] if self.backtracking is not None else None)
+        self.outer_dvclose = metadata.get('outer_dvclose')
         self.ignore_inactive_boundaries = metadata['ignore_inactive_boundaries']
         self.model = ImportedModel(name=metadata['name'], shape=tuple(metadata['shape']), dx=metadata['dx'],
             dy=metadata['dy'], length_units=metadata['length_units'], time_units=metadata['time_units'],

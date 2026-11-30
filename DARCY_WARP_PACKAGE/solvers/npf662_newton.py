@@ -2128,10 +2128,17 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     reuse_current_inverse = False
     inverse_residual = np.inf
     ims_head_change = None
+    ims_stream_changes = None
+    ims_previous = None
+    if controls.ims_outer_dvclose is not None and workspace.has_sfr and not roundoff_acceptance:
+        ims_previous = wp.empty_like(workspace.head)
     unshifted_trial_limit = getattr(model, "_mf6_unshifted_trial_limit", None) or controls.ims_outer_dvclose
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
+        if ims_previous is not None:
+            # A small groundwater residual alone cannot certify the package changes.
+            polishing = False
         if polishing:
             previous_attempts = history[-1]['attempts'] if history and history[-1]['accepted'] else []
             last_search = previous_attempts[-1]['search'] if previous_attempts else {}
@@ -2144,6 +2151,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 break
             if progress_callback is not None:
                 progress_callback("Refining accepted heads", previous_correction_m=displacement)
+        if ims_previous is not None:
+            wp.copy(dest=ims_previous, src=workspace.head)
         shift = 0.
         full_step = False
         if initial_shift:
@@ -2602,18 +2611,25 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             progress_callback("Newton update", outer=outer+1, accepted=accepted,
                               krylov_total=total, head_rms=current["head_residual_rms"],
                               relative_imbalance=current["relative_cell_imbalance"])
-        if controls.ims_outer_dvclose is not None and accepted and not workspace.has_sfr and not roundoff_acceptance:
+        if controls.ims_outer_dvclose is not None and accepted and not roundoff_acceptance:
             # IMS checks the full nonlinear correction before under-relaxation.
             # A damped trial, recovery direction or artificial diagonal shift
             # can be small even while the physical Newton correction is large.
             last = attempts[-1]
             search = last['search']
             if (last['direction'] == 'newton' and search['alpha'] == 1.
-                    and search['mode'] in ('physical_descent', 'dual_descent')):
+                    and search['mode'] in ('physical_descent', 'dual_descent', 'transient_physical_descent')):
                 if shift == 0. and search['raw_max'] <= controls.ims_outer_dvclose:
-                    ims_head_change = search['raw_max']
-                    reason = 'ims_outer_dvclose'
-                    break
+                    if ims_previous is not None:
+                        prior = [router.ordered_outer_state(head=ims_previous) for router in workspace.sfr_routers]
+                        current = workspace.evaluate(trial=False, linearize=True, ordered=True)
+                        changes = [router.outer_changes(previous=state, timestep=reference.dt if workspace.transient else 0.)
+                                   for router, state in zip(workspace.sfr_routers, prior, strict=True)]
+                        ims_stream_changes = np.max(changes, axis=0)
+                    if ims_stream_changes is None or np.all(ims_stream_changes <= controls.ims_outer_dvclose):
+                        ims_head_change = search['raw_max']
+                        reason = 'ims_outer_dvclose'
+                        break
                 if shift > 0. and search['raw_max'] <= unshifted_trial_limit:
                     # Keep the transition to the physical Jacobian identical
                     # when comparing different outer stopping tolerances.
@@ -2707,8 +2723,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     certificate = workspace.final_certificate()
     nullspace_datum = []
     sfr_restraint_verified = True
-    if (certificate['ungrounded_free_rows'] or certificate['sfr_only_rows']) and device_accepted(
-            metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance):
+    if (certificate['ungrounded_free_rows'] or certificate['sfr_only_rows']) and (ims_head_change is not None or device_accepted(
+            metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
         datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
         try:
             workspace.check_sfr_restraint(case=case, head=datum_input, certificate=certificate)
@@ -2746,8 +2762,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
     strict_device_passed = device_passed
     ims_passed = bool(ims_head_change is not None and current['finite']
-                      and not certificate['sfr_only_rows'])
-    device_passed = device_passed or ims_passed
+                      and sfr_restraint_verified and not nullspace_datum)
+    device_passed = ims_passed if ims_previous is not None else device_passed or ims_passed
     safeguard = None
     if certificate['ungrounded_free_rows']:
         safeguard = 'balanced or dry ungrounded components'
@@ -2803,6 +2819,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             checks['independent_accepted'] &= all(audit['accepted'] for audit in verified)
         independent_seconds = perf_counter() - independent_started
         if ims_passed:
+            if streams:
+                accepted &= all(audit['accepted'] for audit in verified)
             accepted &= (checks['input_valid'] and checks['boundary_condition_valid']
                          and checks['physical_metrics_valid'] and checks['ungrounded_current_components'] == 0)
         else:
@@ -2817,6 +2835,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         checks.update(ims_outer_dvclose=controls.ims_outer_dvclose,
                       ims_outer_head_change=ims_head_change, ims_closed=ims_passed,
                       strict_device_accepted=strict_device_passed)
+    if ims_stream_changes is not None:
+        checks.update(ims_sfr_stage_change=float(ims_stream_changes[0]),
+                      ims_sfr_inflow_change_length=float(ims_stream_changes[1]))
     checks['production_accepted'] = production_accepted
     checks['accepted'] = accepted
     converged=bool(accepted and device_passed)

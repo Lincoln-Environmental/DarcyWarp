@@ -1534,7 +1534,7 @@ def test_authored_outer_closure_prepared(tmp_path, solver_device, override):
     make_simulation(workspace=workspace, convertible=True)
     ims = next(workspace.glob("*.ims"))
     lines = ims.read_text().splitlines()
-    ims.write_text("\n".join("  OUTER_DVCLOSE 0.2" if line.strip().upper().startswith("OUTER_DVCLOSE ") else line
+    ims.write_text("\n".join("  OUTER_HCLOSE 0.2" if line.strip().upper().startswith("OUTER_DVCLOSE ") else line
                              for line in lines) + "\n")
     setup = tmp_path / "model.dw"
     prepare_mf6_setup(model_directory=workspace, setup_file=setup)
