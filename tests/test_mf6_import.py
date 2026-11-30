@@ -1492,3 +1492,28 @@ def test_multilayer_convertible_newton_matches_native_mf6(tmp_path, solver_devic
           device=solver_device, use_darcywarp_heads=True, **tolerances)
     receipt = json.loads((output / "solution.json").read_text())
     assert receipt["gates_passed"] and receipt["cpu"]["independent_accepted"]
+
+
+def test_unknown_external_series_with_digits(tmp_path):
+    """Keep a missing named well rate from becoming a numerical extraction rate.
+
+    :param tmp_path: Isolated MF6 input directory.
+    :return: None.
+    """
+    simulation = make_simulation(workspace=tmp_path)
+    well = simulation.get_model().get_package("wel")
+    well.ts.initialize(filename="pumping.ts", time_series_namerecord="rate_4k",
+                       interpolation_methodrecord="STEPWISE", timeseries=[(0., -2.), (5., -1.)])
+    simulation.write_simulation(silent=True)
+    source = tmp_path / well.filename
+    text = source.read_text()
+    start = text.lower().index("begin period")
+    source.write_text(text[:start] + "BEGIN PERIOD 1\n  OPEN/CLOSE well_rates.txt\nEND PERIOD\n")
+    field = tmp_path / "well_rates.txt"
+    field.write_text("2 2 4 rate_5k\n")
+    with pytest.raises(UnsupportedMF6Model, match="undefined TS6 name 'rate_5k'"):
+        load_mf6_workspace(directory=tmp_path)
+    field.write_text("2 2 4 rate_4k\n")
+    loaded = load_mf6_workspace(directory=tmp_path)
+    records = loaded.get_model().get_package("wel").stress_period_data.get_data(key=0)
+    assert records.q.tolist() == ["rate_4k"]

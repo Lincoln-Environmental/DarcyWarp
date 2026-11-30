@@ -57,7 +57,9 @@ def load_mf6_workspace(*, directory):
     # constructing each package. DarcyWarp consumes structured NumPy records.
     options = dict(strict=True, verbosity_level=0, use_pandas=False)
     if normalized == original:
-        return flopy.mf6.MFSimulation.load(sim_ws=directory, **options)
+        simulation = flopy.mf6.MFSimulation.load(sim_ws=directory, **options)
+        _validate_loaded_list_series(simulation=simulation)
+        return simulation
     warnings.warn("Reading the MF6 solution group through a temporary name file with MXITER before IMS6.",
                   UserWarning, stacklevel=2)
     with TemporaryDirectory(prefix=".darcywarp-mf6-", dir=directory.parent) as temporary:
@@ -68,7 +70,29 @@ def load_mf6_workspace(*, directory):
                 (staged / path.name).symlink_to(path, target_is_directory=path.is_dir())
         simulation = flopy.mf6.MFSimulation.load(sim_ws=staged, **options)
         simulation.set_sim_path(path=directory)
+    _validate_loaded_list_series(simulation=simulation)
     return simulation
+
+
+def _validate_loaded_list_series(*, simulation):
+    """Reject undeclared names in on-disk TS6 boundary lists before numerical translation.
+
+    :param simulation: Loaded workspace with resolved package paths.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.mf6_timeseries import validate_list_rate_names
+
+    for model_name in simulation.model_names:
+        model = simulation.get_model(model_name)
+        if model.model_type.lower() != "gwf6" or model.get_package("dis") is None:
+            continue
+        for package in model.packagelist:
+            if package.package_type not in {"wel", "rch", "chd", "drn", "ghb", "riv"}:
+                continue
+            try:
+                validate_list_rate_names(package=package)
+            except ValueError as error:
+                raise UnsupportedMF6Model(str(error)) from error
 
 
 def _data(package, name, default=None):
