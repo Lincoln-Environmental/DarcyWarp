@@ -17,7 +17,7 @@ import numpy as np
 
 from DARCY_WARP_PACKAGE.mf6_import import (
     UnsupportedMF6Model, _data, _present, _schedules, _stress_period,
-    import_simulation, load_mf6_workspace, run_mf6_model,
+    import_simulation, load_mf6_workspace, run_mf6_model, _update_forcing,
 )
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import stable_rms, stable_sum
@@ -74,11 +74,11 @@ def package_option_reasons(*, model_file, packages):
     unsupported = {
         "NPF6": {"THICKSTRT", "VARIABLECV", "DEWATERED", "PERCHED", "REWET", "XT3D",
                  "ALTERNATIVE_CELL_AVERAGING", "HIGHEST_CELL_SATURATION", "TVK6"},
-        "STO6": {"STORAGECOEFFICIENT", "SS_CONFINED_ONLY",
+        "STO6": {"SS_CONFINED_ONLY",
                  "DEV_ORIGINAL_SPECIFIC_STORAGE", "TVS6"},
     }
-    boundary = {"CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6"}
-    boundary_options = {"TS6", "TAS6", "AUXMULTNAME", "AUXDEPTHNAME", "MOVER",
+    boundary = {"CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6", "EVT6", "EVTA6"}
+    boundary_options = {"TAS6", "AUXDEPTHNAME", "MOVER",
                         "FLOW_REDUCTION_LENGTH", "DEV_CUBIC_SCALING"}
     reasons = []
     for kind, filename, *unused in packages:
@@ -198,7 +198,7 @@ def inventory_case(*, workspace, source, source_root):
     if model_count != 1 or len(models) != 1:
         reasons.append("DarcyWarp requires a single GWF model without model exchanges")
     allowed = {"DIS6", "IC6", "STO6", "NPF6", "CHD6", "GHB6", "WEL6", "DRN6",
-               "RIV6", "RCH6", "RCHA6", "OC6", "OBS6"}
+               "RIV6", "RCH6", "RCHA6", "EVT6", "EVTA6", "OC6", "OBS6"}
     unsupported = sorted({entry[0].upper() for unused, path, packages in models
                           for entry in packages} - allowed)
     if unsupported:
@@ -514,11 +514,13 @@ def step_native_budget(*, budget, key, shape):
     :param shape: User-grid dimensions.
     """
     names = {value.decode().strip() for value in budget.get_unique_record_names()}
-    rate = {kind: np.zeros(shape) for kind in ("CHD", "GHB", "DRN", "RIV", "RCH", "WEL", "STORAGE")}
+    rate = {kind: np.zeros(shape) for kind in ("CHD", "GHB", "DRN", "RIV", "RCH", "WEL", "EVT", "STORAGE")}
     individual_counts = {}
-    for name in sorted(names & {"CHD", "GHB", "DRN", "RIV", "RCH", "RCHA", "WEL", "STO-SS", "STO-SY"}):
+    for name in sorted(names & {"CHD", "GHB", "DRN", "RIV", "RCH", "RCHA", "WEL", "EVT", "EVTA", "STO-SS", "STO-SY"}):
         records = budget.get_data(kstpkper=key, text=name)
         destination = "RCH" if name == "RCHA" else name
+        if name == "EVTA":
+            destination = "EVT"
         if name.startswith("STO-"):
             destination = "STORAGE"
         for values in records:
@@ -652,12 +654,14 @@ def step_flow_metrics(*, reference, fields, native_terms, native_flux, forcing,
     if fields.get('reducing_wel_outflow') is not None:
         well -= fields['reducing_wel_outflow']
     storage = fields.get("storage_rate", np.zeros_like(recharge))
+    evapotranspiration = fields.get('evt_outflow')
     terms = {
         "CHD": np.where(case.fixed != 0, divergence - case.source, 0.),
         "GHB": -fields["ghb_outflow"],
         "DRN": -fields["drn_outflow"],
         "RIV": -fields["riv_outflow"],
         "WEL": well,
+        "EVT": np.zeros_like(recharge) if evapotranspiration is None else -evapotranspiration,
         "RCH": recharge,
         "STORAGE": -storage,
     }
@@ -765,6 +769,9 @@ def qualify_transient(*, archive, target, metres_per_unit, head_gate_m,
     volume_darcywarp = 0.
     positions = None
     preceding_period = None
+    preceding_time = 0.
+    previous_forcing = None
+    previous_ghb = False
     with (flopy.utils.HeadFile(native / "reference.hds", precision="double") as native_heads,
           flopy.utils.HeadFile(darcywarp / "darcywarp.hds", precision="double") as warp_heads,
           flopy.utils.CellBudgetFile(native / "reference.cbc", precision="double") as native_budget,
@@ -779,12 +786,21 @@ def qualify_transient(*, archive, target, metres_per_unit, head_gate_m,
             time = step["totim"]
             head = warp_heads.get_data(kstpkper=index)
             native_head = native_heads.get_data(kstpkper=index)
-            if index[1] != preceding_period:
-                forcing = _stress_period(model=model, schedules=schedules, kper=index[1])
-                solver.build_from_layers(z_interfaces=model.interfaces, kx_field=model.kx, ky_field=model.ky,
-                                         kz_field=model.kz, active=model.active, initial_head=model.initial, **forcing)
+            new_period = index[1] != preceding_period
+            if new_period or model.time_series:
+                forcing = _stress_period(model=model, schedules=schedules, kper=index[1],
+                                         time_window=(preceding_time, time))
+                if new_period:
+                    solver.build_from_layers(z_interfaces=model.interfaces, kx_field=model.kx, ky_field=model.ky,
+                        kz_field=model.kz, active=model.active, initial_head=model.initial, **forcing)
+                    previous_ghb = forcing['ghb_conductance'] is not None
+                else:
+                    previous_ghb = _update_forcing(solver=solver, forcing=forcing,
+                                                   previous=previous_forcing, previous_ghb=previous_ghb)
+                previous_forcing = forcing
                 case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
                 preceding_period = index[1]
+            preceding_time = time
             if step["transient"]:
                 reference = NPF662TransientReference(case=case, previous=previous, dt=step["dt"],
                                                      ss=model.ss, sy=model.sy)
@@ -1106,7 +1122,7 @@ def stage_shared_start(*, archive, output, heads):
             begin = re.search(r"(?im)^[ \t]*begin[ \t]+griddata\b", header)
             path.write_text(header[:begin.start()] + "\nBEGIN GRIDDATA\n  STRT\n"
                             f"    OPEN/CLOSE {field.name} FACTOR 1\nEND GRIDDATA\n")
-        elif kind.upper() in {"STO6", "OC6", "CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6"}:
+        elif kind.upper() in {"STO6", "OC6", "CHD6", "GHB6", "WEL6", "RCH6", "RCHA6", "DRN6", "RIV6", "EVT6", "EVTA6"}:
             shift_period_blocks(path=path, skipped=skipped)
     timing = namefile_records(path=output / "mfsim.nam", block="TIMING")
     tdis = output / timing[0][1]

@@ -1,0 +1,11 @@
+{
+  "model": "1103_1104_1105_1106_MF6_SS_Unconfined_250",
+  "ims_dvclose": 1e-06,
+  "stages": {
+    "native": "interrupted by user request before convergence; last logged Backtracking 20, residual 878040, model residual 299234",
+    "native_heads": "not run",
+    "solution": "not run"
+  },
+  "partial_native_log": "benchmark_results/usgs_full_suite_20261128/native_tight_1e6/1103_1104_1105_1106_MF6_SS_Unconfined_250/native.log",
+  "partial_native_log_is_not_a_reference": true
+}

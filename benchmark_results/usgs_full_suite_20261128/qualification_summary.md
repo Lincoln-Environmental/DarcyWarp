@@ -29,8 +29,9 @@ Among fully accepted cases, median native runtime was 91.1 s, median DarcyWarp w
 
 The five line-search / Newton-limit / ungrounded-component groups are genuine solver failures; no gate was relaxed. The two native-head audits reject individual DRN exchange differences at high-conductance entries by about one saved-head ULP, just above the unchanged per-entry absolute gate. The detailed native-head receipts retain the offending entries.
 
-Prior tight-reference evidence records 23 head-comparison cases passing all existing gates against tighter MF6 endpoints; controlled 240-step comparisons also validated 1015 and 1308. Separate `dvclose=1e-6` runs are now in progress for 1025, 1103, 1109, 1205 and 1602. Case 1805 also reached a new endpoint and still needs tight-reference confirmation. Earlier tight attempts for 1109 and 1501 were manually stopped after poor MF6 contraction, so those head comparisons remain unresolved. No claim that every archived-reference mismatch is resolved is made here.
+Prior tight-reference evidence records 23 head-comparison cases passing all existing gates against tighter MF6 endpoints; controlled 240-step comparisons also validated 1015 and 1308. A separate MF6 6.6.2 run at `dvclose=1e-6` for 1025 completed in 899.4 s; its solution passed all unchanged gates with datum-aligned head RMSE 9.59e-7 m and maximum difference 9.78e-6 m. This confirms the archived loose endpoint caused that case’s official head mismatch. The tight comparison outputs are retained under `tight_references_1e6/1025_1026_1027_MF6_SS_Unconfined_250/`.
 
+The 1103 tight-reference run was stopped at user request before convergence. Its partial native log ends at Backtracking 20 (listed residual 878,040); it is not treated as a reference. Prior attempts at tighter settings for 1109 and 1501 also ended before convergence. Tight comparisons for 1103, 1109, 1205, 1602 and 1805 remain unresolved. Original archived-settings references and DarcyWarp results remain intact.
 ### DarcyWarp solver failures
 
 - `1018_1019_MF6_SS_Unconfined_250`: RuntimeError: DarcyWarp failed at period 1, step 1: line_search_failed
