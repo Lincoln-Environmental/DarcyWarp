@@ -28,3 +28,9 @@ The seven PDF figures separate steady and transient workloads. Previous full-wor
 The Long Island USGS release identifies the 2005–2019 transient scenario and its original MF6 version. The timing receipts record the actual executable and DarcyWarp revision used in this campaign. [USGS Long Island release](https://doi.org/10.5066/P907ORL5)
 
 The scripts in `working_tests` prepare and validate the persistent corpus, record synchronized execution, compare heads and package flows, and regenerate the CSV and figures. For an MF6-closure sensitivity run, `run_mf6_corpus_case.py` accepts `--closure mf6 --outer-tolerance-m 0.1`. The solver API uses `closure="mf6"` and accepts `outer_head_change_limit` in the model's native length units.
+
+## Middle Humboldt with the published nonlinear closure
+
+At `d2564f9`, the calibrated prepared model completed 661/661 timesteps with zero sparse recoveries. Both groundwater and full ordered stream routes used the source IMS outer limit of 0.01 ft (3.048 mm). Every timestep met the groundwater head, stream stage and transient inflow-change tests. The largest flow-equivalent change was 0.0099885 ft. The complete history differed from the saved tight MF6 reference by at most 0.94553 mm, with worst timestep RMS 0.003219 mm.
+
+The synchronized corpus harness measured 129.28 s full, 116.02 s post-construction and 78.43 s in numerical iterations. Separate compilation took 39.36 s. The run used mixed-fast CUDA, V-cycle, FGMRES restart 8, 6,424 Newton iterations and 32,904 Krylov iterations. The original 71.22 s full qualification used a different harness and a 128-iteration Krylov budget. The authored run used the imported 4,000-iteration budget and ordered stream comparisons at candidate endpoints. These measurements do not isolate the runtime effect of the outer tolerance. All-period original-settings native head and listing comparisons remain in progress.

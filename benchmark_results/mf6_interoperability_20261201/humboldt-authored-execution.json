@@ -1,0 +1,27 @@
+{
+  "case": "humboldt/tr_mf6_sim",
+  "revision": "d2564f904cce36f4a881e93e6689f47118d636f0",
+  "setup_id": "b0d6f08287554dbcab55b07a80d1cb61",
+  "cycle": "v",
+  "krylov_restart_override": null,
+  "closure": "mf6",
+  "outer_tolerance_m": null,
+  "status": "completed",
+  "executed_revision": "d2564f904cce36f4a881e93e6689f47118d636f0",
+  "solver_source_dirty": false,
+  "full_seconds": 129.27711476400145,
+  "iteration_seconds": 78.43178234092193,
+  "post_construction_seconds": 116.01602207303222,
+  "phases": {
+    "solver": 97.80649291799637,
+    "forcing": 18.158422805987357,
+    "dynamic_geometry": 0.0,
+    "previous_head": 0.05110634904849576
+  },
+  "accepted": 661,
+  "sampled_peak_mib": 1728,
+  "outer_iterations": 6424,
+  "krylov_iterations": 32904,
+  "sparse_recovery_attempts": 0,
+  "solve_seconds": 78.43178234092193
+}
