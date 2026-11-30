@@ -16,6 +16,27 @@
   "cuda_graphs": true,
   "native_reference_version": "6.6.2",
   "resumed_from": "benchmark_artifacts/middle_humboldt_production_checkpoints/period_150",
+  "starting_head_experiment": {
+    "retained_in_production": false,
+    "starting_head": "Previous accepted head plus the previous head increment scaled by the timestep ratio, beginning at period 152",
+    "storage_input": "Previous accepted head",
+    "accepted_steps": 25,
+    "baseline_solve_seconds": 4.1097828799975105,
+    "predicted_solve_seconds": 3.7240585410618223,
+    "baseline_warm_checkpoint_window_seconds": 8.297638510004617,
+    "predicted_warm_checkpoint_window_seconds": 7.981944348022807,
+    "baseline_outer_iterations": 215,
+    "predicted_outer_iterations": 219,
+    "baseline_krylov_iterations": 1344,
+    "predicted_krylov_iterations": 1127,
+    "baseline_route_evaluations": 265,
+    "predicted_route_evaluations": 251,
+    "predicted_sparse_recoveries": 0,
+    "predicted_stock_heads_mm": {
+      "maximum": 41.170476778876036,
+      "rms": 0.03999602799745031
+    }
+  },
   "diagnostic_snapshot": {
     "directory": "benchmark_artifacts/middle_humboldt_production_checkpoints/period_175",
     "version": 1,
