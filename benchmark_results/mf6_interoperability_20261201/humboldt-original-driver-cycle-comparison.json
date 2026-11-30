@@ -74,13 +74,41 @@
         "EVT": 0.009044653694657446
       },
       "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09
+    },
+    "mf6_outer_groundwater_v": {
+      "full_s": 70.96138302699546,
+      "numerical_iteration_s": 47.488580723977066,
+      "fgmres_s": 29.581243924141745,
+      "sfr_s": 6.397943806998489,
+      "sfr_evaluations": 10060,
+      "accepted": 661,
+      "newton": 6637,
+      "krylov": 34558,
+      "sparse_recoveries": 0,
+      "max_head_error_m": 0.000946200321946526,
+      "worst_timestep_rms_m": 1.8984992042121832e-06,
+      "max_net_storage_difference_m3_day": 0.16911435342320694,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.000781853985393654,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.0010483212197044275,
+        "SFR": 0.16894005932742712,
+        "EVT": 0.009054217701654408
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09,
+      "maximum_certifying_head_change_ft": 5.7750067325430225e-05,
+      "head_change_checks_passed": 661,
+      "head_criterion": "Maximum unrelaxed groundwater Newton correction on an accepted full step, in feet. Local and global flow checks and physical stream acceptance retained.",
+      "numerical_source": "Test-only delta against 4997033 in humboldt-mf6-groundwater-head-check.patch; existing SFR solver and CUDA kernels.",
+      "criterion_source": "MODFLOW 6 NumericalSolution.f90, sln_get_dxmax and sln_has_converged, before sln_underrelax."
     }
   },
-  "head_criterion": "DarcyWarp RMS equivalent-head residual in native model length units (feet).",
+  "head_criterion": "Default and loose_v use the RMS equivalent-head residual. mf6_outer_groundwater_v uses the maximum unrelaxed groundwater correction in feet.",
   "head_threshold_ft": {
     "default_v": 1e-06,
     "default_k": 1e-06,
-    "loose_v": 0.01
+    "loose_v": 0.01,
+    "mf6_outer_groundwater_v": 0.01
   },
   "relative_cell_imbalance_limit": 1e-07,
   "absolute_physical_rms_limit_model_units": 1e-12,

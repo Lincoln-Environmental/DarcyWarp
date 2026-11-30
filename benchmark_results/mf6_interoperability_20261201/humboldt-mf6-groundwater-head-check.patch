@@ -1,0 +1,77 @@
+--- a/DARCY_WARP_PACKAGE/solvers/npf662_newton.py
++++ b/DARCY_WARP_PACKAGE/solvers/npf662_newton.py
+@@ -897 +897 @@
+-    def evaluate(self,*,trial,linearize=False,search_current=None,ordered=False):
++    def evaluate(self,*,trial,linearize=False,search_current=None,ordered=False,outer_head_change=None):
+@@ -902,0 +903 @@
++        :param outer_head_change: Undamped correction for an outer convergence check.
+@@ -997 +998 @@
+-                                                 relative_tolerance=self.relative_tolerance):
++                                                 relative_tolerance=self.relative_tolerance, outer_head_change=outer_head_change):
+@@ -1339 +1340,9 @@
+-def device_accepted(*,metrics,physical_tolerance=1e-12,relative_tolerance=1e-8):
++def device_accepted(*,metrics,physical_tolerance=1e-12,relative_tolerance=1e-8,outer_head_change=None):
++    """Evaluate the original physical checks using the selected head criterion.
++
++    :param metrics: Groundwater and boundary residual reductions.
++    :param physical_tolerance: Existing absolute flow tolerance.
++    :param relative_tolerance: Existing relative flow tolerance.
++    :param outer_head_change: Full Newton correction for final IMS closure, or None for ordinary trial selection.
++    :return: Whether the applicable head and flow checks pass.
++    """
+@@ -1345 +1354,3 @@
+-    return metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=1e-6 and (
++    head_ok = (metrics['acceptance_head_residual_rms'] <= 1e-6 if outer_head_change is None
++               else 0. <= outer_head_change <= 0.01)
++    return metrics['finite'] and valid and head_ok and (
+@@ -2125,0 +2137 @@
++    certified_head_change = None
+@@ -2127,14 +2139 @@
+-        polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
+-                                    relative_tolerance=relative_tolerance)
+-        if polishing:
+-            previous_attempts = history[-1]['attempts'] if history and history[-1]['accepted'] else []
+-            last_search = previous_attempts[-1]['search'] if previous_attempts else {}
+-            displacement = last_search.get('alpha', 0.) * last_search.get('raw_max', 0.)
+-            # A small backward flow error can coexist with a finite head
+-            # correction in a weakly restrained patch. Confirm the endpoint
+-            # at half the 5 mm regional head comparison scale when possible.
+-            if workspace.backtracking is None or displacement <= 0.0025:
+-                reason = 'converged'
+-                break
+-            if progress_callback is not None:
+-                progress_callback("Refining accepted heads", previous_correction_m=displacement)
++        polishing = False  # The accepted outer correction below determines when to finish.
+@@ -2598,0 +2598,16 @@
++        if accepted and shift == 0. and attempts[-1]['direction'] == 'newton':
++            search = attempts[-1]['search']
++            change = search['raw_max']
++            if (search['alpha'] == 1. and search['mode'] in
++                    ('dual_descent', 'physical_descent', 'transient_physical_descent')
++                    and device_accepted(metrics=current, physical_tolerance=physical_tolerance,
++                                        relative_tolerance=relative_tolerance, outer_head_change=change)):
++                if 'local_balance_valid' not in current or current.get('parallel_stream_trial'):
++                    current = workspace.evaluate(trial=False, linearize=True, ordered=True,
++                                                 outer_head_change=change)
++                if current.get('local_balance_valid') and device_accepted(
++                        metrics=current, physical_tolerance=physical_tolerance,
++                        relative_tolerance=relative_tolerance, outer_head_change=change):
++                    certified_head_change = change
++                    reason = 'converged'
++                    break
+@@ -2687 +2702,2 @@
+-            metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance):
++            metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
++            outer_head_change=certified_head_change):
+@@ -2722 +2738,3 @@
+-    device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
++    device_passed = certified_head_change is not None and device_accepted(
++        metrics=current, physical_tolerance=physical_tolerance,
++        relative_tolerance=relative_tolerance, outer_head_change=certified_head_change)
+@@ -2783,0 +2802 @@
++    checks['ims_outer_max_head_change'] = certified_head_change
+--- a/DARCY_WARP_PACKAGE/solvers/npf662_3d.py
++++ b/DARCY_WARP_PACKAGE/solvers/npf662_3d.py
+@@ -317,0 +318,2 @@
++        thresholds.pop('head_equivalent_rms_m')
++        thresholds['ims_outer_max_head_change_model_units'] = 0.01
