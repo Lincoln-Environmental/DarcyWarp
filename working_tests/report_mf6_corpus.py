@@ -182,10 +182,10 @@ def collect(*, root, project):
             source_verified_clean=(not cuda["solver_source_dirty"])
             if "solver_source_dirty" in cuda
             else None,
-            cycle=cuda.get("cycle", "v") if cuda else None,
+            cycle=cuda.get("cycle"),
             krylov_restart_override=cuda.get("krylov_restart_override"),
             prepared=case["prepared"],
-            setup_id=case.get("setup_id"),
+            setup_id=cuda.get("setup_id", case.get("setup_id")),
             compilation_status=case["status"],
             compilation_seconds=case.get("compilation_seconds"),
             shape=case.get("shape"),
@@ -227,7 +227,7 @@ def collect(*, root, project):
             qualification=status,
             failure=reason,
         )
-        if key == "humboldt/tr_mf6_sim":
+        if run_key == "humboldt/tr_mf6_sim":
             receipt = read_record(
                 path=project
                 / "benchmark_results/sfr_mf662_audit/middle_humboldt_parallel_inlets_qualification.json"

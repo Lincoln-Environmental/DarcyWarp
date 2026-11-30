@@ -286,7 +286,9 @@ def run_cuda(
         stack.enter_context(patch.object(mf._CudaHeadHistory, "capture", retained_head))
         try:
             start = perf_counter()
-            options = {"npf_cycle_kind": cycle}
+            options = {}
+            if cycle is not None:
+                options["npf_cycle_kind"] = cycle
             if restart is not None:
                 options["krylov_restart"] = restart
             outer_limit = None
@@ -332,7 +334,8 @@ def run_cuda(
         revision=revision,
         executed_revision=executed_revision,
         solver_source_dirty=dirty_source,
-        cycle=cycle,
+        cycle=report["resolved_solver_controls"]["npf_kcycle_controls"]["cycle_kind"],
+        cycle_override=cycle,
         closure=closure,
         krylov_restart_override=restart,
         full_seconds=elapsed,
@@ -438,7 +441,7 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("case")
     parser.add_argument("engine", choices=("native", "cuda"))
-    parser.add_argument("--cycle", choices=("v", "k"), default="v")
+    parser.add_argument("--cycle", choices=("v", "k"), help="Override the imported production profile")
     parser.add_argument("--outer-tolerance-m", type=float)
     parser.add_argument("--closure", choices=("qualified", "mf6"), default="qualified")
     parser.add_argument("--restart", type=int)
