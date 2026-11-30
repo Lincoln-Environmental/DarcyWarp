@@ -1,0 +1,143 @@
+{
+  "status": "completed_checkpoint_free_speed_test",
+  "expected_steps": 661,
+  "accepted_steps": 661,
+  "solver_source_commit": "ae6197543fbba61f38beb67ac72a3899aed991aa",
+  "benchmark_driver": {
+    "directory": "benchmark_artifacts/middle_humboldt_full_cuda_no_checkpoint_20261130.wuJXlP",
+    "entry_point": "driver.py",
+    "log": "run.log"
+  },
+  "controls": {
+    "device": "cuda:0",
+    "precision": "mixed_fast",
+    "npf_cycle_kind": "v",
+    "max_cycles": 128,
+    "sfr_routing_backend": "device",
+    "acceptance_mode": "device",
+    "cuda_graphs": true
+  },
+  "methodology": {
+    "checkpoint_mode": "Removed checkpoint archive, checkpoint journal writes and per-checkpoint fsync calls",
+    "retained_outputs": [
+      "Complete HEAD history",
+      "Final JSON report",
+      "Solver progress log"
+    ],
+    "checkpointed_baseline": "benchmark_results/sfr_mf662_audit/middle_humboldt_complete_cuda.json",
+    "estimated_checkpoint_overhead_scope": "Difference between paired post-acceptance intervals over periods 1\u2013660. Intervals contain shared report and head preparation work and reflect ordinary timing variability."
+  },
+  "end_to_end": {
+    "with_checkpoints_seconds": 293.01,
+    "without_checkpoints_seconds": 271.72,
+    "observed_difference_seconds": 21.289999999999964,
+    "native_MF6_6_6_2_seconds": 2100.093,
+    "speedup_against_native": 7.728886353599292
+  },
+  "numerical_solve": {
+    "with_checkpoints_seconds": 135.26244460698217,
+    "without_checkpoints_seconds": 134.82819712808123,
+    "observed_difference_seconds": 0.43424747890094295
+  },
+  "acceptance_to_next_period": {
+    "with_checkpoints": {
+      "count": 660,
+      "total_seconds": 24.98000000000029,
+      "mean_seconds": 0.03784848484848529,
+      "first_translation_seconds": 25.34
+    },
+    "without_checkpoints": {
+      "count": 660,
+      "total_seconds": 4.3099999999998,
+      "mean_seconds": 0.006530303030302727,
+      "first_translation_seconds": 25.33
+    },
+    "observed_difference_seconds": 20.670000000000492
+  },
+  "comparison_to_checkpointed_heads_ft": {
+    "steps": 661,
+    "reference_steps": 661,
+    "count": 165247356,
+    "invalid_calculated_cells": 0,
+    "invalid_native_cells": 0,
+    "mismatched_shapes": 0,
+    "mismatched_times": 0,
+    "wetting_drying": {
+      "both_wet": 165247356,
+      "both_dry": 0,
+      "native_wet_darcywarp_dry": 0,
+      "native_dry_darcywarp_wet": 0,
+      "inactive": 393213036,
+      "vertical_pass_through": 0,
+      "invalid": 0,
+      "native_dry_sentinel": 0,
+      "darcywarp_dry_sentinel": 0,
+      "native_finite_dry": 0,
+      "darcywarp_finite_dry": 0
+    },
+    "maximum": 0.0003577935358407558,
+    "rms": 1.1177242196670501e-07,
+    "both_wet_heads": {
+      "maximum": 0.0003577935358407558,
+      "rms": 1.1177242196670501e-07,
+      "count": 165247356
+    }
+  },
+  "physical_acceptance": {
+    "physical_acceptance_steps": 661,
+    "equivalent_head_rms_max_ft": 6.951906554857984e-09,
+    "relative_cell_imbalance_max": 2.827869777403686e-09,
+    "absolute_gw_signed_imbalance_max_ft3_per_day": 0.3018765323693468,
+    "gw_sfr_exchange_error_max_ft3_per_day": 2.9103830456733704e-11,
+    "stream_network_residual_max_ft3_per_day": 1.0784936783636567e-06,
+    "stream_continuity_error_max_ft3_per_day": 5.9582816902548075e-08,
+    "stream_storage_max_ft3_per_day": 0.0,
+    "sparse_recovery_attempts": 0,
+    "krylov_iterations": 38673,
+    "newton_iterations": 6658,
+    "independent_cpu_audits": 0,
+    "sparse_stream_round_trips": 0
+  },
+  "full_head_history_bytes": 4467889368,
+  "final_report_bytes": 355695254,
+  "deferred_cuda_output_experiment": {
+    "periods": [
+      98,
+      110
+    ],
+    "source_checkpoint": "benchmark_artifacts/middle_humboldt_cudss_checkpoints/period_097",
+    "device": "cuda:0",
+    "precision": "mixed_fast",
+    "cycle": "v",
+    "routing": "device",
+    "writes_checkpoints": false,
+    "solver_still_requires_host_heads": true,
+    "direct_output": {
+      "steps": 13,
+      "total_solve_seconds": 2.020930129045155,
+      "wall_to_output_seconds": 29.292522497999016,
+      "warm_wall_after_first_acceptance_seconds": 3.76187981601106,
+      "head_output_seconds": 0.019677715958096087,
+      "final_cuda_download_seconds": 0.0,
+      "cuda_capture_enqueue_seconds": 0.0,
+      "cuda_history_bytes": 0
+    },
+    "cuda_buffered_output": {
+      "steps": 13,
+      "total_solve_seconds": 2.027628847048618,
+      "wall_to_output_seconds": 27.80000058398582,
+      "warm_wall_after_first_acceptance_seconds": 3.6862114500254393,
+      "head_output_seconds": 0.020788096997421235,
+      "final_cuda_download_seconds": 0.02953452296787873,
+      "cuda_capture_enqueue_seconds": 0.000626363093033433,
+      "cuda_history_bytes": 87866688
+    },
+    "head_parity_against_direct_output_ft": {
+      "compared_history_records_including_common_prefix": 110,
+      "maximum": 7.275957614183426e-12,
+      "rms": 5.5919883604533526e-14
+    },
+    "full_history_bytes_at_same_grid_and_precision": 4467683136,
+    "retained_in_production": false
+  }
+}

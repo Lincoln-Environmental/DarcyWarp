@@ -411,6 +411,15 @@ was 11.61 mm. This covers the bounded replay only.
   2.73 mm. The largest stream-network continuity residual was
   `1.00e-6 ft³/day`.
   [Complete regional CUDA run](../benchmark_results/sfr_mf662_audit/middle_humboldt_complete_cuda.json)
+  A matched speed test kept the full head history and final report and
+  disabled checkpoint writes. All 661 steps accepted in 271.72 s end to end,
+  with 134.83 s in the numerical solver. Removing checkpoints saved 21.29 s
+  end to end, including 20.67 s across 660 matched post-acceptance intervals.
+  Over 13 matched steps, retaining the head output on CUDA until the end
+  produced the same heads to roundoff. File writing took about 20 ms in
+  each mode. The added final transfer took 30 ms. The importer still used
+  a host head for each subsequent storage step in both modes.
+  [Checkpoint-free CUDA timing](../benchmark_results/sfr_mf662_audit/middle_humboldt_checkpoint_speed_test.json)
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
