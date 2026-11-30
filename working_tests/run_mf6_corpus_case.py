@@ -299,7 +299,9 @@ def run_cuda(
                 outer_limit = outer_tolerance_m / factor
             stopping = {}
             if closure == "mf6":
-                stopping = dict(closure=closure, outer_head_change_limit=outer_limit)
+                stopping = dict(closure=closure)
+                if outer_limit is not None:
+                    stopping["outer_head_change_limit"] = outer_limit
             report = mf.run_mf6_model(
                 model_directory=Path(case["prepared"]),
                 output_directory=folder,
@@ -363,6 +365,7 @@ def execute(
     restart=None,
     closure="qualified",
     outer_tolerance_m=None,
+    run_label=None,
 ):
     """Publish one completed run or a concrete failure without replacing prior results.
 
@@ -374,6 +377,7 @@ def execute(
     :param cycle: Production multigrid cycle.
     :param outer_tolerance_m: Optional outer head-change limit in metres.
     :param closure: Groundwater stopping policy for this run.
+    :param run_label: Optional suffix for a separately retained configuration.
     :param restart: Optional FGMRES basis length.
     :param original_numerics: Use the archived IMS controls for a native reference.
     :return: None.
@@ -386,6 +390,10 @@ def execute(
                 "An outer head-change override requires a DarcyWarp MF6-closure run"
             )
         output_key = f"{key}-outer-{outer_tolerance_m:g}m"
+    if run_label is not None:
+        if engine != "cuda" or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", run_label):
+            raise ValueError("A CUDA run label must contain lowercase letters, digits or hyphens")
+        output_key = f"{output_key}-{run_label}"
     receipt = root / "measurements" / engine / f"{output_key}.json"
     if receipt.exists():
         return
@@ -444,6 +452,7 @@ if __name__ == "__main__":
     parser.add_argument("--cycle", choices=("v", "k"), help="Override the imported production profile")
     parser.add_argument("--outer-tolerance-m", type=float)
     parser.add_argument("--closure", choices=("qualified", "mf6"), default="qualified")
+    parser.add_argument("--run-label", help="Suffix for a separate CUDA comparison")
     parser.add_argument("--restart", type=int)
     parser.add_argument("--native-original", action="store_true")
     parser.add_argument("--device", default="cuda:0")
@@ -460,4 +469,5 @@ if __name__ == "__main__":
         restart=args.restart,
         closure=args.closure,
         outer_tolerance_m=args.outer_tolerance_m,
+        run_label=args.run_label,
     )
