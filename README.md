@@ -179,7 +179,8 @@ if __name__ == "__main__":
 
 Recompile with `overwrite=True` when the MF6 inputs change. Checkpoints are
 tied to the setup used to produce them, so they can follow a moved setup
-file and cannot be resumed with a recompiled one. CUDA runs with device
+file and cannot be resumed with a recompiled one. Use a new output directory
+for each run you want to keep. CUDA runs with device
 SFR routing use resident heads and compact diagnostics by default. Set
 `checkpoint_interval` to save periodic restart checkpoints.
 

@@ -532,6 +532,7 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
 
     monkeypatch.setattr(mf6_import, 'load_mf6_workspace', reject_mf6_access)
     monkeypatch.setattr(mf6_import, '_stress_period', reject_mf6_access)
+    monkeypatch.setitem(sys.modules, 'flopy', None)
     prepared = run_mf6_model(model_directory=setup_file, output_directory=tmp_path / 'prepared_output',
                               reference_head_file=baseline['head_file'], device=solver_device, verbose=False)
     assert prepared['accepted_steps'] == 4
@@ -543,9 +544,16 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
         step['outer_iterations'] for step in baseline['steps']]
 
 
-@pytest.mark.parametrize("resident", (False, True))
-def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident):
-    """Continue inside a transient period after interrupting an output commit."""
+@pytest.mark.parametrize("resident, prepared", ((False, False), (True, False), (False, True), (True, True)))
+def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident, prepared):
+    """Continue inside a transient period after interrupting an output commit.
+
+    :param tmp_path: Independent input and output locations.
+    :param solver_device: Warp CPU or CUDA device.
+    :param monkeypatch: Interrupt a checkpoint write.
+    :param resident: Stage accepted groundwater and channel state on CUDA.
+    :param prepared: Replay an independent DarcyWarp setup that moves before restart.
+    """
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
 
     if resident and not str(solver_device).startswith("cuda"):
@@ -563,7 +571,13 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
     package.ts.initialize(time_series_namerecord="supply", interpolation_methodrecord="LINEAR",
                           timeseries=[(0., 1.), (2., 1.), (4., 2.), (5., 3.)])
     sim.write_simulation(silent=True)
-    uninterrupted = run_mf6_model(model_directory=workspace, output_directory=tmp_path / "full",
+    input_path = workspace
+    if prepared:
+        from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+        input_path = tmp_path / 'original.dw'
+        prepare_mf6_setup(model_directory=workspace, setup_file=input_path)
+    uninterrupted = run_mf6_model(model_directory=input_path, output_directory=tmp_path / "full",
                                   device=solver_device, verbose=False, **options)
     output = tmp_path / "resumed"
     save = RunCheckpoint.save
@@ -587,9 +601,11 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
         else:
             patch.setattr(RunCheckpoint, "save", interrupt_third_step)
         with pytest.raises(InterruptedError, match="test interruption"):
-            run_mf6_model(model_directory=workspace, output_directory=output,
+            run_mf6_model(model_directory=input_path, output_directory=output,
                           device=solver_device, verbose=False, **options)
-    resumed = run_mf6_model(model_directory=workspace, output_directory=output,
+    if prepared:
+        input_path = input_path.rename(tmp_path / 'relocated.dw')
+    resumed = run_mf6_model(model_directory=input_path, output_directory=output,
                             device=solver_device, verbose=False, resume=True, **options)
     assert resumed["recovered_step_count"] == 2
     assert resumed["accepted_steps"] == uninterrupted["accepted_steps"] == 4
