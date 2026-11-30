@@ -175,7 +175,6 @@ class NPF662Workspace:
         # Combined previous-state restraint diagonal shared by GHB-only and
         # DRN/RIV workspaces; singular boundary-dominated rows stay nonsingular.
         self.previous_ghb_operator = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
-        self.activation_head = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
         self.package_totals = None
         self.boundary_operator = self.trial_boundary_operator = None
         self.boundary_throughput = self.trial_boundary_throughput = None
@@ -411,9 +410,13 @@ class NPF662Workspace:
             drn_riv=session.drn_riv_revision, types=reference.cell_type_revision) if resident else {})
         self._native_state = reference if native else None
         self.transient = native or (reference is not None and hasattr(reference, 'previous'))
+        same_resident_head = (native and initial_head_device is not None
+                              and reference.previous_device is initial_head_device)
         self.storage_factor=0.
         if self.transient:
-            if native and reference.previous_device is not None:
+            if same_resident_head:
+                wp.copy(dest=self.storage_previous, src=self.head)
+            elif native and reference.previous_device is not None:
                 wp.launch(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
                           inputs=[reference.previous_device, self.prescribed, self.free, self.fixed],
                           outputs=[self.storage_previous])
@@ -445,7 +448,7 @@ class NPF662Workspace:
             wp.copy(dest=self.storage_previous, src=self.head)
         # Storage always uses the physical previous state. Boundary restraint
         # follows the initial active set, including a threshold recovery seed.
-        self.refresh_previous_operator(activation_head=self.head)
+        self.refresh_previous_operator(activation_head=None if same_resident_head else self.head)
         self.maximum.zero_()
         wp.launch(kernel=kernels.previous_storage_scale,dim=self.n,
             inputs=[self.principal,self.previous_operator_tangent,self.scale,self.maximum],device=self.device)
@@ -692,7 +695,7 @@ class NPF662Workspace:
                     if 'inflow' in updates:
                         destination.inflow.assign(package.inflow)
                     if surface is not None:
-                        destination.surface.forcing.assign(surface)
+                        destination.update_surface(forcing=surface)
                     if 'reach_status' in updates:
                         destination.modes.status.assign(package.reach_status)
                     if 'constant_stage' in updates:
@@ -789,24 +792,21 @@ class NPF662Workspace:
         :return: None.
         """
         if self.transient or self.ghb_conductance is not None or self.has_head_dependent_boundary:
-            if activation_head is None:
-                wp.copy(dest=self.activation_head, src=self.storage_previous)
-            else:
-                wp.copy(dest=self.activation_head, src=activation_head)
+            head = self.storage_previous if activation_head is None else activation_head
             activation_tangent = self.previous_storage_tangent
             if self.transient and activation_head is not None:
                 # This tangent is an approximate preconditioner coefficient.
                 # The physical previous state and previous storage derivative
                 # remain untouched. Trial buffers are scratch at refresh time.
                 wp.launch(kernel=kernels.storage_terms, dim=self.active_rows.size or self.n,
-                    inputs=[self.activation_head, self.storage_previous, self.bottom, self.thickness,
+                    inputs=[head, self.storage_previous, self.bottom, self.thickness,
                         self.types, self.storage_ss, self.storage_sy, self.free,
                         self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor,self.active_rows],
                     device=self.device)
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
             if self.has_sfr:
-                self._route_sfr(head=self.activation_head)
+                self._route_sfr(head=head)
                 self.sfr_activation_routed = True
             wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
@@ -814,7 +814,7 @@ class NPF662Workspace:
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                     self.riv_offsets, self.riv_entry_c, self.riv_entry_stage,
                     self.riv_entry_bottom, self.well_offsets, self.well_entries, self.evt, self.sfr_cells,
-                    self.activation_head, has_ghb, int(self.has_head_dependent_boundary),
+                    head, has_ghb, int(self.has_head_dependent_boundary),
                     self.previous_ghb_operator], device=self.device)
 
     def boundary_budget(self, *, sfr_endpoint_ready=False):
@@ -1294,7 +1294,6 @@ class NPF662Workspace:
         self.evt = self.evt_cells = self.evt_entry_rate = self.evt_totals = None
         self.sfr_cells = self.sfr_failed = self.sfr_totals = self._sfr_geometry = None
         self.sfr_routers = ()
-        self.activation_head = None
         self.ghb_conductance = self.ghb_head = self.ghb_totals = None
         self.ghb_operator = self.trial_ghb_operator = self.previous_ghb_operator = None
         self.drn_conductance = self.drn_elevation = None

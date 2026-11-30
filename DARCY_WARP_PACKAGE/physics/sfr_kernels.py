@@ -13,6 +13,8 @@ from DARCY_WARP_PACKAGE.physics.sfr_xsections import PackedSections, ReachHydrau
 
 
 KinematicResult = wp.types.vector(length=7, dtype=wp.float64)
+_CUDA_WARP_SIZE = 32
+_ROUTING_LEVELS_PER_LAUNCH = 64
 
 
 @wp.func
@@ -658,6 +660,51 @@ def _surface_reach_solution(
 
 
 @wp.func
+def _rectangular_surface_solution(
+    i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64), connected: bool,
+    upstream: wp.float64, forcing: wp.vec3d, unit_conversion: wp.float64,
+    tolerance: wp.float64, max_iterations: int, sections: PackedSections, modes: ReachModes,
+) -> SurfaceSolution:
+    """Solve a rectangular reach with zero evaporation and channel storage.
+
+    :param i: Reach index.
+    :param head: Head in the mapped aquifer cell.
+    :param geometry: Validated per-reach hydraulic properties.
+    :param connected: Whether the mapped cell exchanges flow.
+    :param upstream: Routed upstream discharge.
+    :param forcing: Surface rates with zero potential evaporation.
+    :param unit_conversion: Manning unit factor.
+    :param tolerance: Native depth tolerance.
+    :param max_iterations: Native iteration limit.
+    :param sections: Empty station intervals for rectangular sections.
+    :param modes: Reach status and fixed stages.
+    :return: Native hydraulic solution and realized surface-water rates.
+    """
+    zero = wp.float64(0.0)
+    reach = _reach_hydraulics(i, geometry, connected, unit_conversion, sections)
+    reach.first = 0
+    reach.last = 0
+    rainfall = forcing[0]
+    runoff = wp.max(forcing[1], -(upstream + rainfall))
+    lateral = rainfall + runoff
+    solution = SurfaceSolution()
+    solution.budget = wp.vec3d(rainfall, runoff, zero)
+    supply = upstream + lateral
+    if modes.status[i] < 0:
+        depth = wp.max(modes.stage[i] - reach.top, zero)
+        gain = _exchange(depth, head, reach)
+        if gain < -supply:
+            solution.hydraulic = KinematicResult(zero, zero, -supply, zero, zero, zero, zero)
+        else:
+            solution.hydraulic = KinematicResult(depth, supply + gain, gain, zero, zero, zero, zero)
+    else:
+        steady = solve_reach_steady(head, reach, supply, upstream + wp.float64(0.5) * lateral,
+                                   tolerance, max_iterations)
+        solution.hydraulic = KinematicResult(steady[0], steady[1], steady[2], zero, zero, steady[3], zero)
+    return solution
+
+
+@wp.func
 def _route_reach(
     i: int,
     geometry: wp.array2d(dtype=wp.float64),
@@ -678,6 +725,7 @@ def _route_reach(
     exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32),
     diagnostics: wp.array(dtype=wp.vec3d),
+    rectangular: bool,
 ):
     """Gather upstream discharge and write one reach's hydraulic solution.
 
@@ -700,6 +748,7 @@ def _route_reach(
     :param exchange: Output aquifer-to-stream flow.
     :param errors: Output convergence flags.
     :param diagnostics: Storage release, continuity residual and Courant number per reach.
+    :param rectangular: The entire batch uses rectangular reaches with steady routing and zero evaporation.
     :return: None.
     """
     if modes.status[i] == 0:
@@ -732,8 +781,12 @@ def _route_reach(
     head = geometry[i, 2]
     if cell >= 0:
         head = heads[cell]
-    solved = _surface_reach_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
-                                     unit_conversion, depth_tolerance, max_iterations, channel, sections, modes)
+    if rectangular:
+        solved = _rectangular_surface_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
+            unit_conversion, depth_tolerance, max_iterations, sections, modes)
+    else:
+        solved = _surface_reach_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
+            unit_conversion, depth_tolerance, max_iterations, channel, sections, modes)
     surface.budget[i] = solved.budget
     result = solved.hydraulic
     depths[i] = result[0]
@@ -792,7 +845,45 @@ def _steady_group(
     for index in range(start, start + serial):
         _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
                      surface, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes, depths, upstream,
-                     outflow, exchange, errors, diagnostics)
+                     outflow, exchange, errors, diagnostics, False)
+
+
+@wp.func_native("""
+#if defined(__CUDA_ARCH__)
+    __syncwarp();
+#endif
+""")
+def _route_level_barrier():
+    ...
+
+
+@wp.kernel(enable_backward=False)
+def _rectangular_levels(
+    reaches: wp.array(dtype=wp.int32), offsets: wp.array(dtype=wp.int32), first: int, stop: int,
+    geometry: wp.array2d(dtype=wp.float64), connections: ReachConnections,
+    heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
+    inflow: wp.array(dtype=wp.float64), surface: SurfaceWater,
+    unit_conversion: wp.float64, depth_tolerance: wp.float64, max_iterations: int, channel: ChannelData,
+    sections: PackedSections, modes: ReachModes,
+    depths: wp.array(dtype=wp.float64), upstream: wp.array(dtype=wp.float64),
+    outflow: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
+    errors: wp.array(dtype=wp.int32), diagnostics: wp.array(dtype=wp.vec3d),
+):
+    """Route consecutive narrow levels with exactly one CUDA warp.
+
+    :param reaches: Ordered indices in the network.
+    :param offsets: Offsets delimiting independent dependency levels.
+    :param first: First dependency level in this launch.
+    :param stop: Exclusive dependency level bound.
+    """
+    lane = wp.tid()
+    for level in range(first, stop):
+        index = offsets[level] + lane
+        if index < offsets[level + 1]:
+            _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
+                surface, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes,
+                depths, upstream, outflow, exchange, errors, diagnostics, True)
+        _route_level_barrier()
 
 
 @wp.kernel
@@ -1096,6 +1187,18 @@ class SFRRouter:
         self.device = wp.get_device(ident=device)
         self.graph_enabled = bool(use_graph and self.device.is_cuda)
         self.graph = None
+        self.graph_rectangular = None
+        self.routing_timestep = None
+        self.has_evaporation = bool(np.any(np.asarray(surface_forcing)[:, 2] != 0.))
+        self.rectangular_levels = None
+        if (self.device.is_cuda and len(levels) and len(section_points) == 0
+                and max(map(len, levels)) <= _CUDA_WARP_SIZE):
+            level_offsets = np.zeros(len(levels) + 1, dtype=np.int32)
+            np.cumsum([len(level) for level in levels], out=level_offsets[1:])
+            self.rectangular_levels = (
+                wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device),
+                wp.array(data=level_offsets, dtype=wp.int32, device=self.device),
+            )
         self.resident_state = None
         self.count = len(mapping)
         offsets = np.zeros(self.count + 1, dtype=np.int32)
@@ -1165,7 +1268,9 @@ class SFRRouter:
         :param timestep: Active routing step length, or None for steady routing.
         :return: None.
         """
-        self.channel.dt.fill_(value=0.0 if timestep is None else timestep)
+        if self.routing_timestep != timestep:
+            self.channel.dt.fill_(value=0.0 if timestep is None else timestep)
+            self.routing_timestep = timestep
         if previous is not None and previous is not self.resident_state:
             from DARCY_WARP_PACKAGE.physics.sfr import DeviceChannelState
 
@@ -1178,6 +1283,22 @@ class SFRRouter:
             self.resident_state = previous
         if self.host_router is not None:
             self.host_router.update_channel(previous=previous, timestep=timestep)
+
+    def update_surface(self, *, forcing):
+        """Install surface rates and refresh the rectangular kernel eligibility.
+
+        :param forcing: Rainfall, runoff and evaporation columns in reach order.
+        :return: None.
+        """
+        self.surface.forcing.assign(forcing)
+        self.has_evaporation = bool(np.any(forcing[:, 2] != 0.))
+
+    def _uses_rectangular_levels(self):
+        """Check whether every level can use the steady rectangular kernel.
+
+        :return: Whether the network fits the specialization on this timestep.
+        """
+        return self.rectangular_levels is not None and self.routing_timestep is None and not self.has_evaporation
 
     def accept_channel(self, *, state, timestep):
         """Advance the persistent previous-state buffers after public acceptance.
@@ -1238,6 +1359,15 @@ class SFRRouter:
         :param groups: Optional ordered groups for a downstream-only recovery probe.
         :return: None.
         """
+        if groups is None and self._uses_rectangular_levels():
+            indices, offsets = self.rectangular_levels
+            count = offsets.size - 1
+            for first in range(0, count, _ROUTING_LEVELS_PER_LAUNCH):
+                stop = min(first + _ROUTING_LEVELS_PER_LAUNCH, count)
+                wp.launch(kernel=_rectangular_levels, dim=_CUDA_WARP_SIZE, block_dim=_CUDA_WARP_SIZE,
+                    inputs=[indices, offsets, first, stop, *self.inputs], device=self.device,
+                    outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
+            return
         for indices, serial in self.groups if groups is None else groups:
             wp.launch(kernel=_steady_group, dim=len(indices) // serial,
                       inputs=[indices, serial, *self.inputs], device=self.device,
@@ -1279,11 +1409,13 @@ class SFRRouter:
         if not self.graph_enabled:
             self._launch()
             return
-        if self.graph is None:
-            wp.load_module(device=self.device)
+        rectangular = self._uses_rectangular_levels()
+        if self.graph is None or self.graph_rectangular != rectangular:
+            wp.load_module(device=self.device, block_dim=_CUDA_WARP_SIZE if rectangular else 256)
             with wp.ScopedCapture(device=self.device) as capture:
                 self._launch()
             self.graph = capture.graph
+            self.graph_rectangular = rectangular
         wp.capture_launch(graph=self.graph)
 
     def assemble(self, *, head, cells, failed):
