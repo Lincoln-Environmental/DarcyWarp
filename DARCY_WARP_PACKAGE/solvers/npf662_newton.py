@@ -300,20 +300,29 @@ class NPF662Workspace:
     def compatible(self,*,model,case,restart):
         has_drn = case.drn_conductance is not None or case.drn_entries is not None
         has_riv = case.riv_conductance is not None or case.riv_entries is not None
+        same_resident = (getattr(self, '_resident_session', None) is model._session
+                         and getattr(case, '_resident_session', None) is model._session)
         return not self.closed and self.device==model.device and self.shape==case.active.shape and self.restart==restart \
             and self.has_drn == has_drn and self.has_riv == has_riv \
             and self.has_reducing_wel == (case.reducing_wel_entries is not None) \
-            and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) and np.array_equal(
-            self.active_snapshot,case.active) and np.array_equal(self.fixed_snapshot,case.fixed)
+            and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) \
+            and (same_resident or (np.array_equal(self.active_snapshot,case.active)
+                                  and np.array_equal(self.fixed_snapshot,case.fixed)))
 
     def load(self,*,model,case,reference=None,initial_head_device=None):
         self._accepted_static_fields = None
         self.anchored_head_tolerance_m = getattr(case, '_anchored_cell_head_tolerance_m', None) or 1.e-6
         native = getattr(reference, 'device_storage_state', False)
         static_reused = native and getattr(self, '_native_state', None) is reference
-        conductance, boundary_head = validate_ghb_fields(conductance=case.ghb_conductance,
-            head=case.ghb_head, active=case.active, fixed=case.fixed)
-        if self.has_drn_riv:
+        session = model._session
+        resident = native and getattr(case, '_resident_session', None) is session
+        revisions = (getattr(self, '_resident_revisions', {})
+                     if static_reused and resident else {})
+        conductance, boundary_head = case.ghb_conductance, case.ghb_head
+        if not resident:
+            conductance, boundary_head = validate_ghb_fields(conductance=conductance,
+                head=boundary_head, active=case.active, fixed=case.fixed)
+        if self.has_drn_riv and revisions.get('drn_riv') != session.drn_riv_revision:
             self._load_boundary_entries(case=case)
         if self.has_reducing_wel:
             self._load_well_entries(entries=case.reducing_wel_entries,
@@ -322,11 +331,12 @@ class NPF662Workspace:
             self._load_evt_entries(entries=case.evt_entries, revision=model._session.evt_revision)
         if self.has_sfr:
             self._load_sfr_packages(case=case)
-        if self.anchor_revision != model._session.operator_revision:
+        anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
+        if self.anchor_revision != anchor_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
             self.component_anchor = (None if anchors is None else
                 wp.array(data=anchors.ravel(), dtype=wp.float64, device=self.device))
-            self.anchor_revision = model._session.operator_revision
+            self.anchor_revision = anchor_revision
         if conductance is not None and self.ghb_conductance is None:
             for name in ('ghb_conductance', 'ghb_head', 'ghb_operator', 'trial_ghb_operator'):
                 setattr(self, name, wp.zeros(shape=self.n, dtype=wp.float64, device=self.device))
@@ -337,44 +347,50 @@ class NPF662Workspace:
             self.flexible = None
             self.commit_graph = None
             self.commit_graph_failed = False
-        if self.ghb_conductance is not None:
+        if self.ghb_conductance is not None and revisions.get('ghb') != session.ghb_revision:
             if conductance is None:
                 self.ghb_conductance.zero_();self.ghb_head.zero_()
             else:
                 self.ghb_conductance.assign(conductance.ravel())
                 self.ghb_head.assign(boundary_head.ravel())
-        if case.source_gross is None:
-            self.source_gross = None
-        else:
-            gross = np.asarray(case.source_gross, dtype=np.float64)
-            if gross.shape != self.shape or not np.all(np.isfinite(gross)) or np.any(gross < np.abs(case.source)):
-                raise ValueError('Invalid gross physical source')
-            if self.source_gross is None:
-                self.source_gross = wp.array(gross.ravel(), dtype=wp.float64, device=self.device)
+        if revisions.get('source') != session.source_revision:
+            if case.source_gross is None:
+                self.source_gross = None
             else:
-                self.source_gross.assign(gross.ravel())
-        self.source.assign(case.source.ravel())
-        self.gross_source_adjustment = None
-        if not static_reused or not np.array_equal(self._prescribed_snapshot, case.values):
+                gross = np.asarray(case.source_gross, dtype=np.float64)
+                if gross.shape != self.shape or not np.all(np.isfinite(gross)) or np.any(gross < np.abs(case.source)):
+                    raise ValueError('Invalid gross physical source')
+                if self.source_gross is None:
+                    self.source_gross = wp.array(gross.ravel(), dtype=wp.float64, device=self.device)
+                else:
+                    self.source_gross.assign(gross.ravel())
+            self.source.assign(case.source.ravel())
+            self.gross_source_adjustment = None
+        prescribed_changed = (revisions.get('prescribed') != session.prescribed_revision if resident
+                              else not static_reused or not np.array_equal(self._prescribed_snapshot, case.values))
+        if prescribed_changed:
             self.prescribed.assign(case.values.ravel())
-            self._prescribed_snapshot = case.values.copy() if native else None
+            self._prescribed_snapshot = case.values.copy() if native and not resident else None
         if not static_reused:
             self.free.assign(((case.active!=0)&(case.fixed==0)).astype(np.int32).ravel())
             self.fixed.assign(case.fixed.astype(np.int32).ravel())
             self.bottom.assign(np.asarray(case.bottoms).ravel())
             self.thickness.assign(np.asarray(case.thicknesses).ravel())
-        if not static_reused or not np.array_equal(self._types_snapshot, case.cell_type):
+        types_changed = (revisions.get('types') != reference.cell_type_revision if resident
+                         else not static_reused or not np.array_equal(self._types_snapshot, case.cell_type))
+        if types_changed:
             self.types.assign(case.cell_types.astype(np.int32).ravel())
-            self._types_snapshot = np.asarray(case.cell_type).copy()
-        barriers = getattr(case, 'hfb_entries', None) or ()
-        static_connectivity = not np.any(case.cell_types != 0) and all(
-            characteristic != 0. for first, second, characteristic in barriers)
-        if static_connectivity and self._component_layout_static is not True:
-            self.component_labels.assign(self._static_component_labels)
-            self.component_weight.assign(self._static_component_weights)
-        elif not static_connectivity and self._component_layout_static is not False:
-            self.component_face_mask.fill_(-1)
-        self._component_layout_static = static_connectivity
+            self._types_snapshot = np.asarray(case.cell_type).copy() if not resident else None
+        if types_changed or revisions.get('faces') != session.face_revision:
+            barriers = getattr(case, 'hfb_entries', None) or ()
+            static_connectivity = not np.any(case.cell_types != 0) and all(
+                characteristic != 0. for first, second, characteristic in barriers)
+            if static_connectivity and self._component_layout_static is not True:
+                self.component_labels.assign(self._static_component_labels)
+                self.component_weight.assign(self._static_component_weights)
+            elif not static_connectivity and self._component_layout_static is not False:
+                self.component_face_mask.fill_(-1)
+            self._component_layout_static = static_connectivity
         if initial_head_device is None:
             self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
         else:
@@ -382,12 +398,17 @@ class NPF662Workspace:
                       inputs=[initial_head_device, self.prescribed, self.free, self.fixed], outputs=[self.head])
         # Production C0 comes from the Cartesian session, not the CPU oracle.
         faces=model._session.faces
-        self.faces_changed = not static_reused or any(not np.array_equal(old, new)
-            for old, new in zip(self._faces_snapshot, faces))
+        self.faces_changed = (revisions.get('faces') != session.face_revision if resident
+            else not static_reused or any(not np.array_equal(old, new)
+                for old, new in zip(self._faces_snapshot, faces)))
         if self.faces_changed:
             self.c0.assign(np.stack([faces[0].ravel(),faces[2].ravel(),faces[4].ravel()],axis=1))
             self.principal.assign(sum(faces).ravel())
-            self._faces_snapshot = tuple(face.copy() for face in faces) if native else None
+            self._faces_snapshot = tuple(face.copy() for face in faces) if native and not resident else None
+        self._resident_session = session if resident else None
+        self._resident_revisions = (dict(source=session.source_revision, faces=session.face_revision,
+            prescribed=session.prescribed_revision, ghb=session.ghb_revision,
+            drn_riv=session.drn_riv_revision, types=reference.cell_type_revision) if resident else {})
         self._native_state = reference if native else None
         self.transient = native or (reference is not None and hasattr(reference, 'previous'))
         self.storage_factor=0.
@@ -409,10 +430,10 @@ class NPF662Workspace:
                 self._storage_revision = reference.storage_revision if native else None
             self.storage_factor=case.dx*case.dy/reference.dt
             if native:
-                wp.launch(kernel=kernels.storage_terms,dim=self.n,
+                wp.launch(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                     inputs=[self.storage_previous,self.storage_previous,self.bottom,self.thickness,
                         self.types,self.storage_ss,self.storage_sy,self.free,self.storage_rate,
-                        self.previous_storage_tangent,self.storage_factor],device=self.device)
+                        self.previous_storage_tangent,self.storage_factor,self.active_rows],device=self.device)
                 reference.preconditioner_storage_device = self.previous_storage_tangent
             else:
                 self.previous_storage_tangent.assign(reference.preconditioner_storage.ravel())
@@ -467,6 +488,12 @@ class NPF662Workspace:
             levels=(None if riv_list is None else riv_list.second_level,
                     None if riv_list is None else riv_list.third_level),
             rate_name='riv_entry_rate')
+        cells = [entries.flat_cells for entries in (drn_list, riv_list) if entries is not None]
+        rows = np.unique(np.concatenate(cells)) if cells else np.empty(0, dtype=np.int32)
+        self.boundary_budget_rows = wp.array(data=rows.astype(np.int32, copy=False),
+                                             dtype=wp.int32, device=self.device)
+        self.drn_rate.zero_()
+        self.riv_rate.zero_()
 
     def _load_well_entries(self, *, entries, revision):
         """Update reusable device buffers when the well schedule changes.
@@ -649,17 +676,28 @@ class NPF662Workspace:
                     router.enable_host_routing(router=SFRRouter(device='cpu', use_graph=False, **inputs))
             elif previous is not package:
                 destinations = (router,) if router.host_router is None else (router, router.host_router)
-                surface = package.surface_forcing()
+                surface_changed = any(not np.array_equal(getattr(previous, name), getattr(package, name))
+                                      for name in ('rainfall', 'lateral', 'evaporation'))
+                surface = package.surface_forcing() if surface_changed else None
+                weights_changed = weights.size and not np.array_equal(previous.upstream_fraction, package.upstream_fraction)
+                geometry_changed = sections_changed or any(
+                    not np.array_equal(getattr(previous, name), getattr(package, name))
+                    for name in ('manning_values', 'bed_k_values'))
                 geometry = None
-                if (sections_changed or previous.manning_values is not None or package.manning_values is not None
-                        or previous.bed_k_values is not None or package.bed_k_values is not None):
+                if geometry_changed:
                     geometry = package.hydraulic_geometry()
+                updates = tuple(name for name in ('inflow', 'reach_status', 'constant_stage', 'diversion_values')
+                                if not np.array_equal(getattr(previous, name), getattr(package, name)))
                 for destination in destinations:
-                    destination.inflow.assign(package.inflow)
-                    destination.surface.forcing.assign(surface)
-                    destination.modes.status.assign(package.reach_status)
-                    destination.modes.stage.assign(package.constant_stage)
-                    if weights.size:
+                    if 'inflow' in updates:
+                        destination.inflow.assign(package.inflow)
+                    if surface is not None:
+                        destination.surface.forcing.assign(surface)
+                    if 'reach_status' in updates:
+                        destination.modes.status.assign(package.reach_status)
+                    if 'constant_stage' in updates:
+                        destination.modes.stage.assign(package.constant_stage)
+                    if weights_changed:
                         destination.connections.fractions.assign(weights)
                     if sections_changed:
                         if len(points):
@@ -667,7 +705,7 @@ class NPF662Workspace:
                         destination.sections.offsets.assign(offsets)
                     if geometry is not None:
                         destination.inputs[0].assign(geometry)
-                    if package.diversion_values.size:
+                    if 'diversion_values' in updates:
                         destination.connections.diversion_values.assign(package.diversion_values)
             router.host_routing_calls = router.host_endpoint_copies = 0
             router.update_channel(previous=package.previous, timestep=package.timestep)
@@ -760,10 +798,10 @@ class NPF662Workspace:
                 # This tangent is an approximate preconditioner coefficient.
                 # The physical previous state and previous storage derivative
                 # remain untouched. Trial buffers are scratch at refresh time.
-                wp.launch(kernel=kernels.storage_terms, dim=self.n,
+                wp.launch(kernel=kernels.storage_terms, dim=self.active_rows.size or self.n,
                     inputs=[self.activation_head, self.storage_previous, self.bottom, self.thickness,
                         self.types, self.storage_ss, self.storage_sy, self.free,
-                        self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor],
+                        self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor,self.active_rows],
                     device=self.device)
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
@@ -794,13 +832,13 @@ class NPF662Workspace:
                 inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals],device=self.device)
             inflow,outflow=self.ghb_totals.numpy()
             result.update(ghb_inflow=float(inflow),ghb_outflow=float(outflow),ghb_net=float(inflow-outflow))
-        if self.has_drn_riv:
+        if self.has_drn_riv and self.boundary_budget_rows.size:
             self.package_totals.zero_()
-            wp.launch(kernel=kernels.drn_riv_budget,dim=self.n,inputs=[self.head,
+            wp.launch(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
                 self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
                 self.riv_offsets,self.riv_entry_c,self.riv_entry_stage,self.riv_entry_bottom,
                 self.drn_entry_rate,self.riv_entry_rate,
-                self.drn_rate,self.riv_rate,self.package_totals],device=self.device)
+                self.drn_rate,self.riv_rate,self.package_totals,self.boundary_budget_rows],device=self.device)
             drn_in,drn_out,riv_in,riv_out=self.package_totals.numpy()
             result.update(drn_inflow=float(drn_in),drn_outflow=float(drn_out),drn_net=float(drn_in-drn_out),
                           riv_inflow=float(riv_in),riv_outflow=float(riv_out),riv_net=float(riv_in-riv_out))
@@ -864,8 +902,10 @@ class NPF662Workspace:
         dl=self.trial_dl if cache_trial else self.dl
         dr=self.trial_dr if cache_trial else self.dr
         if self.transient:
-            wp.launch(kernel=kernels.storage_terms,dim=self.n,inputs=[head,self.storage_previous,self.bottom,
-                self.thickness,self.types,self.storage_ss,self.storage_sy,self.free,storage,tangent,self.storage_factor],device=self.device)
+            wp.launch(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
+                inputs=[head,self.storage_previous,self.bottom,self.thickness,self.types,
+                        self.storage_ss,self.storage_sy,self.free,storage,tangent,
+                        self.storage_factor,self.active_rows],device=self.device)
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             wp.launch(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
@@ -1216,6 +1256,8 @@ class NPF662Workspace:
         self.transition_head = self.transition_original = self.transition_count = None
         self.commit_graph=None
         self._native_state = self._faces_snapshot = self._types_snapshot = None
+        self._resident_session = None
+        self.boundary_budget_rows = None
         self.principal = self.previous_storage_tangent = None
         self._accepted_static_fields = None
         self.device_components = None

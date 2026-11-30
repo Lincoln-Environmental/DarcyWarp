@@ -335,10 +335,11 @@ def prepare_next_step(*, workspace, sources, index, dt, area, activation_head=No
     sources.apply(workspace, index)
     workspace.gross_source_adjustment = None
     workspace.storage_factor = area/dt
-    wp.launch(kernel=kernels.storage_terms, dim=workspace.n,
+    wp.launch(kernel=kernels.storage_terms, dim=workspace.active_rows.size or workspace.n,
         inputs=[workspace.storage_previous, workspace.storage_previous, workspace.bottom, workspace.thickness,
             workspace.types, workspace.storage_ss, workspace.storage_sy, workspace.free,
-            workspace.storage_rate, workspace.previous_storage_tangent, workspace.storage_factor], device=workspace.device)
+            workspace.storage_rate, workspace.previous_storage_tangent, workspace.storage_factor,
+            workspace.active_rows], device=workspace.device)
     workspace.refresh_previous_operator(activation_head=activation_head)
     workspace.maximum.zero_()
     wp.launch(kernel=kernels.previous_storage_scale, dim=workspace.n,

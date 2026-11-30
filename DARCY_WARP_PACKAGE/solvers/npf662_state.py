@@ -24,32 +24,46 @@ class NPF662TransientState:
         self._audit = None
         self._audit_case = None
         self._audit_revisions = None
+        self.resident_session = getattr(case, '_resident_session', None)
+        self._types = self._resident_storage = self._component_key = None
+        self._prescribed_revision = self._ghb_revision = None
         self.structure_names = tuple(name for name in case.__dataclass_fields__
             if name not in ('source', 'source_gross', 'values', 'initial', 'kx', 'ky', 'kz', 'cell_type',
                 'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation', 'drn_mask',
                 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
                 'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages'))
-        self.structure = tuple(np.asarray(getattr(case, name)).copy() for name in self.structure_names)
-        self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
+        self.structure = self.material = ()
+        if self.resident_session is None:
+            self.structure = tuple(np.asarray(getattr(case, name)).copy() for name in self.structure_names)
+            self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
         self.operator_revision = model._session.operator_revision
+        self.face_revision = model._session.face_revision
         self.refresh_count = 0
         self.storage_revision = 0
+        self.cell_type_revision = 0
         self._storage_inputs = None
         self.refresh(model=model, case=case, previous=previous, dt=dt, ss=ss, sy=sy)
 
     def compatible(self, *, model, case):
+        if self.resident_session is not None:
+            return self.device == model.device and self.resident_session is getattr(case, '_resident_session', None)
+        if getattr(case, '_resident_session', None) is not None:
+            return False
         return self.device == model.device and self.shape == case.active.shape and all(
             np.array_equal(saved, np.asarray(getattr(case, name)))
             for name, saved in zip(self.structure_names, self.structure))
 
     def refresh(self, *, model, case, previous, dt, ss, sy):
-        changed = any(not np.array_equal(saved, getattr(case, name))
-            for saved, name in zip(self.material, ('kx', 'ky', 'kz')))
-        if changed and self.operator_revision == model._session.operator_revision:
+        session = model._session
+        resident = self.resident_session is session
+        changed = (self.face_revision != session.face_revision if resident else
+            any(not np.array_equal(saved, getattr(case, name))
+                for saved, name in zip(self.material, ('kx', 'ky', 'kz'))))
+        if changed and self.operator_revision == session.operator_revision:
             raise ValueError('Conductivity changed without refreshing physical faces; use update_K_fields')
-        if not self.refresh_count or changed:
+        if not self.refresh_count or changed or (resident and self._types is not case.cell_type):
             case.validate()
-        else:
+        elif not resident:
             # Geometry, masks and K have already been compared with owned
             # snapshots. Validate every live timestep field, without rebuilding
             # layered centres/volumes or scanning unchanged physical fields.
@@ -69,16 +83,26 @@ class NPF662TransientState:
                 raise ValueError('Convertible CHD head below cell bottom is invalid for MF6 6.6.2')
         if np.ndim(dt) != 0 or not np.isfinite(dt) or dt <= 0.:
             raise ValueError('Positive finite transient dt required')
-        validate_ghb_fields(conductance=case.ghb_conductance,head=case.ghb_head,
-            active=case.active,fixed=case.fixed)
-        from DARCY_WARP_PACKAGE.physics.drn_riv_3d import validate_drn_fields, validate_riv_fields
-        validate_drn_fields(conductance=case.drn_conductance, elevation=case.drn_elevation,
-            mask=case.drn_mask, active=case.active, fixed=case.fixed)
-        validate_riv_fields(conductance=case.riv_conductance, stage=case.riv_stage,
-            bottom=case.riv_bottom, mask=case.riv_mask, active=case.active, fixed=case.fixed)
-        if case.ghb_conductance is not None and np.any((np.asarray(case.ghb_conductance)>0.)
-                &(case.cell_types!=0)&(np.asarray(case.ghb_head)<case.bottoms)):
-            raise ValueError('Convertible GHB head below cell bottom is invalid for MF6 6.6.2')
+        if not resident:
+            validate_ghb_fields(conductance=case.ghb_conductance,head=case.ghb_head,
+                active=case.active,fixed=case.fixed)
+            from DARCY_WARP_PACKAGE.physics.drn_riv_3d import validate_drn_fields, validate_riv_fields
+            validate_drn_fields(conductance=case.drn_conductance, elevation=case.drn_elevation,
+                mask=case.drn_mask, active=case.active, fixed=case.fixed)
+            validate_riv_fields(conductance=case.riv_conductance, stage=case.riv_stage,
+                bottom=case.riv_bottom, mask=case.riv_mask, active=case.active, fixed=case.fixed)
+        if not resident or self._ghb_revision != session.ghb_revision:
+            if case.ghb_conductance is not None and np.any((np.asarray(case.ghb_conductance)>0.)
+                    &(case.cell_types!=0)&(np.asarray(case.ghb_head)<case.bottoms)):
+                raise ValueError('Convertible GHB head below cell bottom is invalid for MF6 6.6.2')
+            self._ghb_revision = session.ghb_revision
+        if resident and self._prescribed_revision != session.prescribed_revision:
+            if np.any((case.fixed != 0)&(case.cell_types != 0)&(case.values < case.bottoms)):
+                raise ValueError('Convertible CHD head below cell bottom is invalid for MF6 6.6.2')
+            self._prescribed_revision = session.prescribed_revision
+        if resident and self._types is not case.cell_type:
+            self.cell_type_revision += 1
+        self._types = case.cell_type
         self.case = case
         self._session = model._session
         self._model = model
@@ -88,8 +112,10 @@ class NPF662TransientState:
             self.free = (case.active != 0)&(case.fixed == 0)
         self.dt = float(dt)
         storage_inputs = (np.asarray(ss, dtype=float), np.asarray(sy, dtype=float))
-        if self._storage_inputs is None or any(not np.array_equal(value, saved)
-                for value, saved in zip(storage_inputs, self._storage_inputs, strict=True)):
+        same_storage = (resident and self._resident_storage is not None
+                        and self._resident_storage[0] is ss and self._resident_storage[1] is sy)
+        if not same_storage and (self._storage_inputs is None or any(not np.array_equal(value, saved)
+                for value, saved in zip(storage_inputs, self._storage_inputs, strict=True))):
             ss_owned, sy_owned = (value.copy() for value in storage_inputs)
             if any(np.any(~np.isfinite(value)) or np.any(value < 0.) for value in (ss_owned, sy_owned)):
                 raise ValueError('Finite nonnegative Ss and Sy required')
@@ -101,6 +127,7 @@ class NPF662TransientState:
             self.sy_scalar = float(sy_owned) if sy_owned.ndim == 0 else None
             self._storage_inputs = (ss_owned, sy_owned)
             self.storage_revision += 1
+        self._resident_storage = (ss, sy) if resident else None
         self.previous_device = previous if isinstance(previous, wp.array) else None
         if self.previous_device is not None:
             if (previous.shape != (case.active.size,) or previous.dtype != wp.float64
@@ -112,15 +139,25 @@ class NPF662TransientState:
         # Filled by the persistent device storage kernel during workspace load.
         self.preconditioner_storage_device = None
         self._preconditioner_storage = None
-        if changed:
+        if changed and not resident:
             self.material = tuple(np.asarray(getattr(case, name)).copy() for name in ('kx', 'ky', 'kz'))
-        self.operator_revision = model._session.operator_revision
+        self.operator_revision = session.operator_revision
+        self.face_revision = session.face_revision
         self._audit = None
         # Own the equation at the solve boundary, before any later model
         # update can replace or mutate its host fields. Lazy reference assembly
         # must never reconstruct historical inputs from the live model.
-        from copy import deepcopy
-        self._audit_case = deepcopy(case)
+        if resident:
+            # Session setters replace static fields and sparse packages. Only
+            # these numerical fields can be overwritten in place by a setter.
+            rewritten = ('values', 'source', 'ghb_conductance', 'ghb_head')
+            snapshots = {name: getattr(case, name).copy() for name in rewritten
+                         if getattr(case, name) is not None}
+            self._audit_case = replace(case, **snapshots)
+            self._audit_case._anchored_cell_head_tolerance_m = case._anchored_cell_head_tolerance_m
+        else:
+            from copy import deepcopy
+            self._audit_case = deepcopy(case)
         self._audit_revisions = self._input_revisions()
         self._activation_watch = None
         self._entry_lists_revision = None
@@ -173,12 +210,19 @@ class NPF662TransientState:
         return self._audit
 
     def check_components(self):
+        # A full local restraint certificate stays valid while storage,
+        # cell types, geometry and GHB conductance retain their revisions.
+        key = (self.storage_revision, self.cell_type_revision, self._ghb_revision)
+        if self.resident_session is not None and self._component_key == key:
+            return
         storage_potential=(self.case.thicknesses>0.)&(
             (self.ss>0.)|((self.sy>0.)&(self.case.cell_types!=0)))
         potential = (self.case.fixed != 0)|storage_potential
         if self.case.ghb_conductance is not None:
             potential |= self.case.ghb_conductance > 0.
         if np.all(potential[self.case.active != 0]):
+            if self.resident_session is not None:
+                self._component_key = key
             return
         self.independent().check_components()
 

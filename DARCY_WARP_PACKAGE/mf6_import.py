@@ -976,6 +976,33 @@ def _evt_segment_fractions(*, record, segments, series_values):
         f'EVT: NSEG={segments} requires {count} paired PXDP and PETM fields, found {sorted(indexed)}')
 
 
+def _numeric_list_entries(*, records, kind, active, fixed):
+    """Translate numeric free-cell lists in bulk while preserving entry order.
+
+    :param records: FloPy period records without auxiliary multipliers or TS6.
+    :param kind: WEL, DRN or RIV package type.
+    :param active: Active cell mask.
+    :param fixed: Prescribed-head cell mask.
+    :return: Translated records, or None to use per-entry diagnostics.
+    """
+    if not len(records):
+        return []
+    columns = {'wel': ('q',), 'drn': ('cond', 'elev'), 'riv': ('cond', 'stage', 'rbot')}[kind]
+    try:
+        cells = np.asarray(records['cellid'].tolist())
+        values = np.column_stack([np.asarray(records[name], dtype=np.float64) for name in columns])
+    except (TypeError, ValueError):
+        return None
+    if (cells.shape != (len(records), 3) or cells.dtype.kind not in 'iu'
+            or np.any(cells < 0) or np.any(cells >= active.shape)
+            or not np.isfinite(values).all() or (kind != 'wel' and np.any(values[:, 0] < 0.))):
+        return None
+    indices = tuple(cells.T)
+    if not np.all(active[indices]) or np.any(fixed[indices]):
+        return None
+    return [(tuple(cell), *row) for cell, row in zip(cells.tolist(), values.tolist(), strict=True)]
+
+
 def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                    diagnostics=None, time_window=None):
     """Translate all packages for one stress period.
@@ -1007,8 +1034,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                             _entry_multiplier(record=record, name=multiplier_name, series_values=series_values))
 
     rhs = np.zeros(model.shape)
-    ghb_cond = np.zeros(model.shape)
-    ghb_weighted = np.zeros(model.shape)
+    ghb_cond = ghb_weighted = None
     wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
     hfb = []
     hfb_present = False
@@ -1041,6 +1067,12 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         multiplier_name = _data(package, 'auxmultname')
         series_values = time_values.get(package.package_name)
         reduction = _data(package, "auto_flow_reduce") if kind == "wel" else None
+        if (kind in ('wel', 'drn', 'riv') and reduction is None and multiplier_name is None
+                and series_values is None):
+            entries = _numeric_list_entries(records=rows[kper], kind=kind, active=model.active, fixed=fixed)
+            if entries is not None:
+                {'wel': wel, 'drn': drn, 'riv': riv}[kind].extend(entries)
+                continue
         if reduction is not None:
             reduction = _number(reduction, "WEL AUTO_FLOW_REDUCE")
             # MF6 6.6.2 wel_source_options defaults/clamps an explicit fraction.
@@ -1093,6 +1125,9 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             if cond < 0:
                 raise UnsupportedMF6Model(f"{kind.upper()}: negative conductance")
             if kind == "ghb":
+                if ghb_cond is None:
+                    ghb_cond = np.zeros(model.shape)
+                    ghb_weighted = np.zeros(model.shape)
                 ghb_cond[cell] += cond
                 ghb_weighted[cell] += cond * _number(record["bhead"], "GHB head", series_values=series_values)
             elif kind == "drn":
@@ -1111,9 +1146,9 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         )
     # Parallel GHB entries are algebraically equivalent to one conductance-
     # weighted boundary per cell. Individual GHB fluxes are not exported here.
-    ghb_head = np.divide(ghb_weighted, ghb_cond, out=np.zeros(model.shape),
-                         where=ghb_cond > 0)
-    has_ghb = np.any(ghb_cond > 0)
+    has_ghb = ghb_cond is not None and np.any(ghb_cond > 0)
+    ghb_head = (np.divide(ghb_weighted, ghb_cond, out=np.zeros(model.shape), where=ghb_cond > 0)
+                if has_ghb else None)
     forcing = dict(bc_mask=fixed, bc_values=values, rhs=rhs,
                 ghb_conductance=ghb_cond if has_ghb else None,
                 ghb_head=ghb_head if has_ghb else None,
@@ -1158,15 +1193,17 @@ def _schedules(model):
     return result
 
 
-def _update_forcing(*, solver, forcing, previous_ghb):
+def _update_forcing(*, solver, forcing, previous, previous_ghb):
     """Update stresses in place when the prescribed-head mask stays fixed.
 
     :param solver: Built layered groundwater model.
     :param forcing: Current timestep or stress-period boundary inputs.
+    :param previous: Last translated inputs applied to this solver.
     :param previous_ghb: Whether the previous forcing enabled any GHB entries.
     :return: Whether the new forcing enables any GHB entries.
     """
-    solver.update_boundary_values(bc_values=forcing['bc_values'])
+    if forcing['bc_mask'].any() and not np.array_equal(forcing['bc_values'], previous['bc_values']):
+        solver.update_boundary_values(bc_values=forcing['bc_values'])
     solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=forcing['wel_entries'])
     solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
     has_ghb = forcing['ghb_conductance'] is not None
@@ -1174,8 +1211,10 @@ def _update_forcing(*, solver, forcing, previous_ghb):
         solver.update_ghb(ghb_conductance=forcing['ghb_conductance'], ghb_head=forcing['ghb_head'])
     elif previous_ghb:
         solver.update_ghb(ghb_conductance=0., ghb_head=0.)
-    solver.update_drn_entries(entries=forcing['drn_entries'])
-    solver.update_riv_entries(entries=forcing['riv_entries'])
+    if forcing['drn_entries'] != previous['drn_entries']:
+        solver.update_drn_entries(entries=forcing['drn_entries'])
+    if forcing['riv_entries'] != previous['riv_entries']:
+        solver.update_riv_entries(entries=forcing['riv_entries'])
     solver.update_evt_entries(entries=forcing['evt_entries'])
     if 'hfb_entries' in forcing:
         solver.update_hfb_entries(entries=forcing['hfb_entries'])
@@ -1782,6 +1821,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     nz, ny, nx = model.shape
     previous = model.initial.copy()
     current_mask = None
+    previous_forcing = None
     previous_ghb = False
     elapsed = 0.0
     import_seconds = perf_counter() - started
@@ -1868,12 +1908,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
                         active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
+                    if resident_history:
+                        # The importer owns these inputs and replaces the session
+                        # if CHD topology changes. Dynamic updates use its setters.
+                        solver._importer_owned_session = solver._session
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None
                     current_mask = forcing["bc_mask"].copy()
                 else:
-                    _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
+                    _update_forcing(solver=solver, forcing=forcing, previous=previous_forcing,
+                                    previous_ghb=previous_ghb)
+                previous_forcing = forcing
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
                 assembly_seconds = solver._layered_operator_assembly_seconds if rebuild else 0.
@@ -1890,7 +1936,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         forcing = _stress_period(model=model, schedules=schedules, kper=kper,
                             ignore_inactive_boundaries=ignore_inactive_boundaries,
                             time_window=(elapsed, elapsed + float(dt)))
-                        previous_ghb = _update_forcing(solver=solver, forcing=forcing, previous_ghb=previous_ghb)
+                        previous_ghb = _update_forcing(solver=solver, forcing=forcing,
+                            previous=previous_forcing, previous_ghb=previous_ghb)
+                        previous_forcing = forcing
                     previous_device = None if history is None else history.latest
                     if previous_device is None:
                         solver.update_initial_head(initial_head=previous)
@@ -1952,6 +2000,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         timing['sfr_routing_transfers'] = info['sfr_routing_transfers']
                     if 'component_connectivity' in info:
                         timing['component_connectivity'] = info['component_connectivity']
+                    if 'krylov_scalar_readbacks' in info:
+                        timing['krylov_scalar_readbacks'] = info['krylov_scalar_readbacks']
+                        timing['fgmres_graph_solves'] = info['fgmres_graph_solves']
+                        timing['compact_krylov_solves'] = info['compact_krylov_solves']
+                    if 'nonlinear_residual_evaluations' in info:
+                        timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,

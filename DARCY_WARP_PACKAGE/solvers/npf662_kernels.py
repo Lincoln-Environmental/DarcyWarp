@@ -62,8 +62,12 @@ def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.floa
 def storage_terms(head:wp.array(dtype=wp.float64),previous:wp.array(dtype=wp.float64),
     bottom:wp.array(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),
     ss:wp.array(dtype=wp.float64),sy:wp.array(dtype=wp.float64),free:wp.array(dtype=wp.int32),
-    rate:wp.array(dtype=wp.float64),tangent:wp.array(dtype=wp.float64),factor:wp.float64):
-    i=wp.tid()
+    rate:wp.array(dtype=wp.float64),tangent:wp.array(dtype=wp.float64),factor:wp.float64,
+    rows:wp.array(dtype=wp.int32)):
+    slot=wp.tid()
+    i=slot
+    if rows.shape[0]>0:
+        i=rows[slot]
     rate[i]=wp.float64(0.);tangent[i]=wp.float64(0.)
     if free[i]==0:return
     pair=saturation_pair(head[i],bottom[i],thickness[i],types[i])
@@ -1048,7 +1052,7 @@ def drn_riv_budget(head: wp.array(dtype=wp.float64),
     riv_stage: wp.array(dtype=wp.float64), riv_bottom: wp.array(dtype=wp.float64),
     drn_entry_rate: wp.array(dtype=wp.float64), riv_entry_rate: wp.array(dtype=wp.float64),
     drn_rate: wp.array(dtype=wp.float64), riv_rate: wp.array(dtype=wp.float64),
-    totals: wp.array(dtype=wp.float64)):
+    totals: wp.array(dtype=wp.float64), rows: wp.array(dtype=wp.int32)):
     """Evaluate accepted entry rates, cell sums and gross exchange totals.
 
     Every entry keeps its own discharge so multiple reaches or drains in one
@@ -1067,9 +1071,11 @@ def drn_riv_budget(head: wp.array(dtype=wp.float64),
     :param drn_rate: Per-cell drain discharge output, positive out of aquifer.
     :param riv_rate: Per-cell river discharge output, positive out of aquifer.
     :param totals: Gross inflow/outflow totals, accumulated in place.
+    :param rows: Sorted union of cells with a drain or river entry.
     :return: None; outputs are written in place.
     """
-    i = wp.tid()
+    slot = wp.tid()
+    i = rows[slot]
     drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
         drn_elevation, 0, i, drn_entry_rate)
     river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,

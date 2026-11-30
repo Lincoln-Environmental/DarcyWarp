@@ -226,6 +226,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if progress_callback is not None:
         progress_callback("Preparing NPF physical inputs")
     case=case_from_model(model=model,top=0. if top_elevation is None else top_elevation,cell_type=types)
+    if _resident_head and getattr(model, '_importer_owned_session', None) is model._session:
+        case._resident_session = model._session
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
     if anchored_head_tolerance is not None:

@@ -63,6 +63,10 @@ class ThreeDOperatorSession:
         self.evt_revision = 0
         self.operator_revision = 0
         self.topology_revision = 0
+        self.prescribed_revision = 0
+        self.face_revision = 0
+        self.ghb_revision = 0
+        self.drn_riv_revision = 0
         self.dx = float(dx)
         self.dy = float(dy)
         self.z_interfaces = None if z_interfaces is None else np.asarray(z_interfaces,dtype=float).copy()
@@ -218,6 +222,7 @@ class ThreeDOperatorSession:
             raise ValueError("bc_values must contain finite values.")
         self._validate_prescribed_heads(value)
         self.bc_values[...] = value
+        self.prescribed_revision += 1
         self.operator_revision += 1
         self.revision += 1
 
@@ -235,6 +240,7 @@ class ThreeDOperatorSession:
         else:
             self.ghb_conductance[...] = conductance
             self.ghb_head[...] = head
+        self.ghb_revision += 1
         self.operator_revision += 1
         self.topology_revision += int(topology_changed)
         self.revision += 1
@@ -323,6 +329,7 @@ class ThreeDOperatorSession:
         current = np.zeros(self.active.size, dtype=bool) if conductance is None else (conductance > 0.).ravel()
         self.drn_conductance, self.drn_elevation = conductance, elevation
         self.drn_entries = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -348,6 +355,7 @@ class ThreeDOperatorSession:
         current = np.zeros(self.active.size, dtype=bool) if conductance is None else (conductance > 0.).ravel()
         self.riv_conductance, self.riv_stage, self.riv_bottom = conductance, stage, bottom
         self.riv_entries = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -373,6 +381,7 @@ class ThreeDOperatorSession:
             current[validated.flat_cells] = True
         self.drn_entries = validated
         self.drn_conductance = self.drn_elevation = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -398,6 +407,7 @@ class ThreeDOperatorSession:
             current[validated.flat_cells] = True
         self.riv_entries = validated
         self.riv_conductance = self.riv_stage = self.riv_bottom = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -414,6 +424,7 @@ class ThreeDOperatorSession:
                                for old, value in zip(self.faces, values))
         for old, value in zip(self.faces, values):
             old[...] = value
+        self.face_revision += 1
         self.operator_revision += 1
         self.topology_revision += int(topology_changed)
         if topology_changed:
