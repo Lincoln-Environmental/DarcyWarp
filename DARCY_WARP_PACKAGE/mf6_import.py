@@ -1844,6 +1844,20 @@ def _checkpoint_position(*, model, steps):
     return len(model.periods), 0
 
 
+def _mf6_outer_dvclose(*, simulation):
+    """Read the IMS outer limit in native model length units.
+
+    :param simulation: Loaded single-solution MF6 simulation.
+    :return: Authored head-change threshold or the MF6 complexity default.
+    """
+    ims = simulation.get_package("ims")
+    if ims is None:
+        return None
+    complexity = str(_data(ims, "complexity", "SIMPLE")).upper()
+    defaults = {"SIMPLE": .001, "MODERATE": .01, "COMPLEX": .1}
+    return float(_data(ims, "outer_dvclose", _data(ims, "outer_hclose", defaults[complexity])))
+
+
 def _mf6_backtracking(*, simulation):
     """Resolve native-backed Newton controls from the input solution package.
 
@@ -1866,7 +1880,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
-                  checkpoint_interval=None, detailed_diagnostics=None):
+                  checkpoint_interval=None, detailed_diagnostics=None, closure="qualified"):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -1894,6 +1908,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         to enabled on CUDA with device routing.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
+    :param closure: 'qualified' uses the tight physical criteria. 'mf6' also
+        accepts a complete unshifted groundwater Newton correction within
+        OUTER_DVCLOSE. SFR continues to use the coupled physical checks.
     :param checkpoint_interval: Resident checkpoint interval in accepted steps.
         None disables resident checkpoints. The direct path checkpoints each step.
     :param detailed_diagnostics: Include per-reach output. Defaults to compact
@@ -1920,6 +1937,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         raise FileNotFoundError(source)
     if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
+    if closure not in ("qualified", "mf6"):
+        raise ValueError("closure must be qualified or mf6")
     options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
@@ -1952,6 +1971,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         progress("Opening DarcyWarp setup", path=source)
         prepared = PreparedSetup(path=source)
         model, backtracking = prepared.model, prepared.backtracking
+        outer_dvclose = prepared.outer_dvclose
         if ignore_inactive_boundaries is not None and ignore_inactive_boundaries != prepared.ignore_inactive_boundaries:
             raise ValueError('Recompile the DarcyWarp setup to change ignore_inactive_boundaries')
         ignore_inactive_boundaries = prepared.ignore_inactive_boundaries
@@ -1961,6 +1981,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         progress("Translating static grid and properties")
         model = import_simulation(simulation)
         backtracking = _mf6_backtracking(simulation=simulation)
+        outer_dvclose = _mf6_outer_dvclose(simulation=simulation) if closure == "mf6" else None
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
@@ -1989,6 +2010,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                               precision=precision, solver_options=options)
     leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                            if transient), 0)
+    if closure == "mf6":
+        if outer_dvclose is None:
+            raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
+        options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
     steady_newton = options["npf_newton_controls"]
     if leading_steady and convertible.any() and not explicit_newton:
         shift, _ = _steady_continuation_scale(model=model)
@@ -1997,6 +2022,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         # retains its own initial head, shift and nonlinear controls.
         steady_newton = replace(steady_newton, steady_initial_shift=shift)
     resolved = _serialisable_controls(options)
+    resolved["closure"] = closure
     resolved["mf6_newton_under_relaxation"] = model.newton_under_relaxation
     progress("Benchmark profile", file=profile, precision=precision)
     progress("Resolved solver controls", krylov=options.get("npf_krylov_method"),
@@ -2039,6 +2065,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     resident_storage_steps = 0
     mode = "r+b" if resume else "x+b"
     input_steps = nullcontext() if prepared is None else prepared.for_run(routing_backend=sfr_routing_backend)
+    if closure == "mf6":
+        checkpoint.identity.update(closure=closure, outer_dvclose=outer_dvclose)
     with input_steps as prepared_steps, partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
         restored_states = None
         start_period = start_step = 0

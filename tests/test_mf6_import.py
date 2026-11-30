@@ -1517,3 +1517,32 @@ def test_unknown_external_series_with_digits(tmp_path):
     loaded = load_mf6_workspace(directory=tmp_path)
     records = loaded.get_model().get_package("wel").stress_period_data.get_data(key=0)
     assert records.q.tolist() == ["rate_4k"]
+
+
+def test_authored_outer_closure_prepared(tmp_path, solver_device):
+    """Carry the model's head-change criterion through compilation and execution.
+
+    :param tmp_path: Temporary model directory.
+    :param solver_device: CPU or CUDA backend.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
+
+    workspace = tmp_path / "workspace"
+    make_simulation(workspace=workspace, convertible=True)
+    ims = next(workspace.glob("*.ims"))
+    lines = ims.read_text().splitlines()
+    ims.write_text("\n".join("  OUTER_DVCLOSE 0.2" if line.strip().upper().startswith("OUTER_DVCLOSE ") else line
+                             for line in lines) + "\n")
+    setup = tmp_path / "model.dw"
+    prepare_mf6_setup(model_directory=workspace, setup_file=setup)
+    assert PreparedSetup(path=setup).outer_dvclose == .2
+    report = run_mf6_model(model_directory=setup, output_directory=tmp_path/"output",
+                           device=solver_device, closure="mf6", verbose=False)
+    endpoints = [row["physical_acceptance"] for row in report["steps"]]
+    assert len(endpoints) == 4
+    assert all(row["accepted"] and row["ims_outer_dvclose"] == .2 for row in endpoints)
+    assert any(row["ims_closed"] for row in endpoints)
+    for row in endpoints:
+        if row["ims_closed"]:
+            assert row["ims_outer_head_change"] <= .2

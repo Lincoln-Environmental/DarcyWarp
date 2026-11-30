@@ -168,12 +168,13 @@ def _write_forcing(*, values, forcing):
     return dict(groundwater=groundwater, channels=channels)
 
 
-def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_boundaries):
+def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_boundaries, outer_dvclose=None):
     """Compile model geometry and forcing over the original MF6 timeline.
 
     :param database: New setup database.
     :param model: Validated MF6 model.
     :param schedules: Translated package schedules.
+    :param outer_dvclose: IMS nonlinear head-change tolerance in model length units.
     :param backtracking: Native IMS backtracking controls, if specified.
     :param ignore_inactive_boundaries: Explicit import-time repair for invalid list entries.
     :return: Number of compiled timesteps.
@@ -202,7 +203,7 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
                     length_units=model.length_units, time_units=model.time_units,
                     newton_under_relaxation=model.newton_under_relaxation,
                     periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
-                    arrays=static, packages=packages, channels=channels, backtracking=backtracking,
+                    arrays=static, packages=packages, channels=channels, backtracking=backtracking, outer_dvclose=outer_dvclose,
                     ignore_inactive_boundaries=ignore_inactive_boundaries)
     database.execute('INSERT INTO setup VALUES (?)', (_json_bytes(value=metadata),))
     elapsed = 0.
@@ -241,7 +242,7 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     :param ignore_inactive_boundaries: Explicitly omit invalid excluded-cell list entries.
     :return: Setup path, compilation wall time, stored timesteps and file size.
     """
-    from DARCY_WARP_PACKAGE.mf6_import import _mf6_backtracking, _schedules, import_simulation, load_mf6_workspace
+    from DARCY_WARP_PACKAGE.mf6_import import _mf6_backtracking, _mf6_outer_dvclose, _schedules, import_simulation, load_mf6_workspace
 
     started = perf_counter()
     path = Path(setup_file).expanduser().resolve()
@@ -258,7 +259,8 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
         staged = Path(staging) / path.name
         with closing(sqlite3.connect(staged)) as database:
             count = _write_setup(database=database, model=model, schedules=schedules,
-                                 backtracking=backtracking, ignore_inactive_boundaries=ignore_inactive_boundaries)
+                                 backtracking=backtracking, outer_dvclose=_mf6_outer_dvclose(simulation=simulation),
+                                 ignore_inactive_boundaries=ignore_inactive_boundaries)
         if overwrite:
             staged.replace(path)
         else:
@@ -281,6 +283,8 @@ class PreparedSetup:
                       for name in _STATIC_ARRAYS}
         self.id = metadata['id']
         self.backtracking = _tuples(value=metadata['backtracking'])
+        self.outer_dvclose = metadata.get('outer_dvclose',
+            self.backtracking[3] if self.backtracking is not None else None)
         self.ignore_inactive_boundaries = metadata['ignore_inactive_boundaries']
         self.model = ImportedModel(name=metadata['name'], shape=tuple(metadata['shape']), dx=metadata['dx'],
             dy=metadata['dy'], length_units=metadata['length_units'], time_units=metadata['time_units'],

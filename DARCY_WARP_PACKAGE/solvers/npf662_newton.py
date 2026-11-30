@@ -20,6 +20,7 @@ from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
 class NPF662NewtonControls:
     """Control numerical directions and line searches for NPF.
 
+    :param ims_outer_dvclose: Optional IMS outer head-change limit in native model units.
     :param steady_initial_shift: Initial correction-diagonal shift in
         conductance units for steady convertible continuation in any number
         of layers. Zero disables it; transient storage is not regularised.
@@ -32,6 +33,7 @@ class NPF662NewtonControls:
         before Krylov on CUDA solves. A rejected direction leaves
         the usual Newton directions available.
     """
+    ims_outer_dvclose: float | None = None
     inner_forcing: float = .01
     newton_budget_fraction: float = .75
     line_search_steps: int = 20
@@ -54,6 +56,8 @@ class NPF662NewtonControls:
     sfr_cudss_first: bool = False
 
     def validate(self):
+        if self.ims_outer_dvclose is not None and (not np.isfinite(self.ims_outer_dvclose) or self.ims_outer_dvclose <= 0.):
+            raise ValueError("IMS outer head-change limit must be positive and finite")
         if not isinstance(self.line_search_steps, (int, np.integer)):
             raise ValueError('line_search_steps must be a positive integer')
         positive_integer(value=self.line_search_steps, name='line_search_steps')
@@ -2123,6 +2127,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         observer.begin(workspace=workspace, reference=reference, controls=controls, metrics=current)
     reuse_current_inverse = False
     inverse_residual = np.inf
+    ims_head_change = None
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
@@ -2596,6 +2601,23 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             progress_callback("Newton update", outer=outer+1, accepted=accepted,
                               krylov_total=total, head_rms=current["head_residual_rms"],
                               relative_imbalance=current["relative_cell_imbalance"])
+        if controls.ims_outer_dvclose is not None and accepted and not workspace.has_sfr and not roundoff_acceptance:
+            # IMS checks the full nonlinear correction before under-relaxation.
+            # A damped trial, recovery direction or artificial diagonal shift
+            # can be small even while the physical Newton correction is large.
+            last = attempts[-1]
+            search = last['search']
+            if (last['direction'] == 'newton' and search['alpha'] == 1.
+                    and search['mode'] in ('physical_descent', 'dual_descent')
+                    and search['raw_max'] <= controls.ims_outer_dvclose):
+                if shift == 0.:
+                    ims_head_change = search['raw_max']
+                    reason = 'ims_outer_dvclose'
+                    break
+                # Verify the next correction against the unshifted equation.
+                physical_balance_unscaled = True
+                workspace.scale.fill_(1.)
+                current = workspace.evaluate(trial=False, linearize=True)
         if observer is not None and accepted:
             observer.accepted(workspace=workspace, conductance_scale=conductance_scale,
                               history=history, linear_history=linear_history,
@@ -2653,7 +2675,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     continue
                 reason = 'linear_stagnation' if linear_stalled else 'line_search_failed'
             break
-    restored_recovery_checkpoint = (recovery_checkpoint is not None
+    restored_recovery_checkpoint = (ims_head_change is None and recovery_checkpoint is not None
         and checkpoint_rms < current['physical_rms']
         and not device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                 relative_tolerance=relative_tolerance))
@@ -2668,7 +2690,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
     # Rejected trials have separate flux, derivative and storage buffers.
-    sfr_endpoint_ready = not controls.reuse_trial_state or bool(current.get('parallel_stream_trial'))
+    sfr_endpoint_ready = ims_head_change is not None or not controls.reuse_trial_state or bool(current.get('parallel_stream_trial'))
     if sfr_endpoint_ready:
         current = workspace.evaluate(trial=False, linearize=True, ordered=True)
     if wp.get_device(ident=model.device).is_cuda:wp.synchronize_device(device=model.device)
@@ -2720,6 +2742,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 sfr_endpoint_ready = True
                 certificate = workspace.final_certificate()
     device_passed=device_accepted(metrics=current,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance)
+    strict_device_passed = device_passed
+    ims_passed = bool(ims_head_change is not None and current['finite']
+                      and not certificate['sfr_only_rows'])
+    device_passed = device_passed or ims_passed
     safeguard = None
     if certificate['ungrounded_free_rows']:
         safeguard = 'balanced or dry ungrounded components'
@@ -2774,13 +2800,21 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             checks['sfr_independent_verification'] = verified
             checks['independent_accepted'] &= all(audit['accepted'] for audit in verified)
         independent_seconds = perf_counter() - independent_started
-        accepted &= checks['independent_accepted']
+        if ims_passed:
+            accepted &= (checks['input_valid'] and checks['boundary_condition_valid']
+                         and checks['physical_metrics_valid'] and checks['ungrounded_current_components'] == 0)
+        else:
+            accepted &= checks['independent_accepted']
     else:
         checks=dict(**current,**certificate,ungrounded_current_components=0,
             accepted=accepted,acceptance_source='device physical reductions and hydraulic grounding certificate')
     if audits:
         checks['sfr_physical_acceptance'] = audits
         checks['sfr_groundwater_exchange_error'] = exchange_error
+    if controls.ims_outer_dvclose is not None:
+        checks.update(ims_outer_dvclose=controls.ims_outer_dvclose,
+                      ims_outer_head_change=ims_head_change, ims_closed=ims_passed,
+                      strict_device_accepted=strict_device_passed)
     checks['production_accepted'] = production_accepted
     checks['accepted'] = accepted
     converged=bool(accepted and device_passed)
