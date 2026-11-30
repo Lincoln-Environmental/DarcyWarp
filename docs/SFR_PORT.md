@@ -397,6 +397,11 @@ was 11.61 mm. This covers the bounded replay only.
   cuDSS first and retains SuperLU as a fallback. The continuation uses
   `--krylov-budget 128` and the established physical acceptance criteria.
   [Regional continuation receipt](../benchmark_results/sfr_mf662_audit/middle_humboldt_continuation.json)
+  A separate restartable production checkpoint reaches period 175. Periods
+  151–175 took 4.11 s of CUDA numerical solve time with V-cycle and no sparse
+  recovery. The largest head difference in those periods was 41.17 mm in a
+  cell that both models reported below the cell bottom.
+  [Period-175 checkpoint and parity](../benchmark_results/sfr_mf662_audit/middle_humboldt_through_period_175.json)
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
