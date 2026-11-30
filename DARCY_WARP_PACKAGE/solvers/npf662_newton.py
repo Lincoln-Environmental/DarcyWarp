@@ -711,24 +711,32 @@ class NPF662Workspace:
                     if 'diversion_values' in updates:
                         destination.connections.diversion_values.assign(package.diversion_values)
             router.host_routing_calls = router.host_endpoint_copies = 0
+            router.ordered_calls = router.parallel_calls = 0
+            if router.parallel_inlets is not None:
+                router.parallel_inlets.fallbacks.zero_()
             router.update_channel(previous=package.previous, timestep=package.timestep)
             routers.append(router)
             current[key] = (package, router)
         self._sfr_geometry = current
         self.sfr_routers = tuple(routers)
 
-    def _route_sfr(self, *, head, trial=False):
+    def _route_sfr(self, *, head, trial=False, parallel=False):
         """Recompute network exchange at a groundwater trial or endpoint.
 
         :param head: Current device-resident groundwater heads.
         :param trial: Write groundwater contributions into the trial buffer.
+        :param parallel: Permit inexact intermediate inlet corrections on eligible networks.
         :return: None.
         """
         cells = self.trial_sfr_cells if trial else self.sfr_cells
         cells.zero_()
         self.sfr_failed.zero_()
         for router in self.sfr_routers:
-            router.assemble(head=head, cells=cells, failed=self.sfr_failed)
+            router.parallel_trial = parallel and router.host_router is None
+            try:
+                router.assemble(head=head, cells=cells, failed=self.sfr_failed)
+            finally:
+                router.parallel_trial = False
 
     def check_sfr_endpoint(self, *, absolute, relative):
         """Verify the resident reach endpoint and accepted groundwater exchange.
@@ -806,7 +814,7 @@ class NPF662Workspace:
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
             if self.has_sfr:
-                self._route_sfr(head=head)
+                self._route_sfr(head=head, parallel=self.transient)
                 self.sfr_activation_routed = True
             wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
@@ -862,7 +870,7 @@ class NPF662Workspace:
             fresh = sfr_endpoint_ready or self._matches_routed_heads(head=self.head)
             self.sfr_totals.zero_()
             for router in self.sfr_routers:
-                if not fresh:
+                if not fresh or not router.last_route_ordered:
                     router.evaluate(head=self.head)
                 wp.launch(kernel=sum_exchange, dim=router.count, device=self.device,
                           inputs=[router.exchange, self.sfr_totals])
@@ -886,11 +894,13 @@ class NPF662Workspace:
         inflow, outflow = totals.numpy()
         return dict(chd_inflow=float(inflow), chd_outflow=float(outflow))
 
-    def evaluate(self,*,trial,linearize=False,search_current=None):
+    def evaluate(self,*,trial,linearize=False,search_current=None,ordered=False):
         """Assemble the physical equation at the current or proposed head.
 
         :param trial: Evaluate the trial head and keep accepted buffers intact.
         :param linearize: Compute derivatives for the selected head.
+        :param search_current: Accepted residual scales for the trial merit.
+        :param ordered: Require an ordered physical stream sweep for endpoint certification.
         :return: Physical and scaled residual metrics.
         """
         head=self.trial if trial else self.head
@@ -920,8 +930,8 @@ class NPF662Workspace:
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
         if self.has_sfr:
-            if trial or not self._matches_sfr_activation(head=head):
-                self._route_sfr(head=head, trial=trial)
+            if trial or ordered or not self._matches_sfr_activation(head=head):
+                self._route_sfr(head=head, trial=trial, parallel=self.transient and not ordered)
             self.sfr_activation_routed = False
         row_count = self.n
         if self.has_head_dependent_boundary:
@@ -975,6 +985,11 @@ class NPF662Workspace:
             equation_throughput=float(m[3]),
             residual_l1=float(m[1]),signed_imbalance=float(m[8]),boundary_inflow=float(m[4]),boundary_outflow=float(m[5]),
             scaled_l2=float(np.sqrt(m[7])),finite=bool(m[6]==0 and np.all(np.isfinite(m[[0,1,3,4,5,7,8]]))))
+        parallel_trial = (not ordered and self.transient and any(
+            router.parallel_inlets is not None and router.host_router is None and router._uses_rectangular_levels()
+            for router in self.sfr_routers))
+        if parallel_trial:
+            result['parallel_stream_trial'] = True
         roundoff_candidate = (self.roundoff_acceptance and result['finite'] and
             result['acceptance_head_residual_rms'] <= 1e-12 and
             (result['physical_rms'] <= 1e-12 or result['relative_cell_imbalance'] <= 1e-8))
@@ -1037,6 +1052,9 @@ class NPF662Workspace:
                     inputs=[self.roundoff_partials,self.maximum],device=self.device)
                 ratio=float(self.maximum.numpy()[0])
                 result.update(roundoff_bound_ratio_max=ratio,roundoff_accepted=bool(np.isfinite(ratio) and ratio<=1.))
+        if parallel_trial and device_accepted(metrics=result, physical_tolerance=self.physical_tolerance,
+                                               relative_tolerance=self.relative_tolerance):
+            return self.evaluate(trial=trial, linearize=linearize, search_current=search_current, ordered=True)
         if search_current is not None:
             start = kernels.PHYSICAL_METRIC_COUNT
             result['_search'] = tuple(map(float, m[start:start + 3]))
@@ -2650,9 +2668,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
     # Rejected trials have separate flux, derivative and storage buffers.
-    sfr_endpoint_ready = not controls.reuse_trial_state
+    sfr_endpoint_ready = not controls.reuse_trial_state or bool(current.get('parallel_stream_trial'))
     if sfr_endpoint_ready:
-        current = workspace.evaluate(trial=False, linearize=True)
+        current = workspace.evaluate(trial=False, linearize=True, ordered=True)
     if wp.get_device(ident=model.device).is_cuda:wp.synchronize_device(device=model.device)
     iteration_finished = perf_counter()
     seconds = iteration_finished - start
@@ -2862,6 +2880,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         outflow = ghb_budget['sfr_outflow']
         result['sfr_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
     if workspace.has_sfr:
+        fallbacks = sum(int(r.parallel_inlets.fallbacks.numpy()[0]) for r in workspace.sfr_routers
+                        if r.parallel_calls and r.parallel_inlets is not None)
+        result['sfr_routing_work'] = dict(
+            ordered_sweeps=sum(r.ordered_calls for r in workspace.sfr_routers) + fallbacks,
+            parallel_evaluations=sum(r.parallel_calls for r in workspace.sfr_routers),
+            ordered_fallbacks=fallbacks)
         result['sfr_routing_transfers'] = dict(
             sparse_device_to_host=sum(router.host_routing_calls for router in workspace.sfr_routers),
             sparse_host_to_device=sum(3 * router.host_routing_calls + router.host_endpoint_copies

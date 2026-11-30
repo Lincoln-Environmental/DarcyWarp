@@ -1213,7 +1213,7 @@ class SFRRouter:
         self.surface.forcing = wp.array(data=surface_forcing, dtype=wp.vec3d, device=self.device)
         self.surface.budget = wp.empty_like(self.surface.forcing)
         self.depth = wp.empty(shape=self.count, dtype=wp.float64, device=self.device)
-        self.upstream = wp.empty_like(self.depth)
+        self.upstream = wp.zeros_like(self.depth)
         self.outflow = wp.empty_like(self.depth)
         self.exchange = wp.empty_like(self.depth)
         self.errors = wp.empty(shape=self.count, dtype=wp.int32, device=self.device)
@@ -1250,12 +1250,22 @@ class SFRRouter:
                        self.connections,
                        self.head, wp.array(data=cells, dtype=wp.int32, device=self.device), self.inflow,
                        self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, self.sections, self.modes]
+        self.parallel_inlets = None
+        self.parallel_trial = False
+        self.last_route_ordered = True
+        self.ordered_calls = self.parallel_calls = 0
         # Warp CPU routes execute synchronously. A narrow DAG benefits from
         # traversing the ordered reaches in one compiled call.
         if self.device.is_cpu and len(levels) > 1 and max(map(len, levels)) <= _CUDA_WARP_SIZE:
             ordered = wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device)
             self.groups = [(ordered, self.count)]
             return
+        if self.graph_enabled and self.rectangular_levels is not None and len(levels) >= 64:
+            from .sfr_parallel import ParallelInlets, doubled_paths
+
+            factors = doubled_paths(predecessors=predecessors, path_limit=32 * self.count)
+            if factors:
+                self.parallel_inlets = ParallelInlets(router=self, factors=factors)
         self.groups = []
         first = 0
         while first < len(levels):
@@ -1403,7 +1413,9 @@ class SFRRouter:
         """
         wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
                   outputs=[self.head], device=self.device)
+        self.last_route_ordered = True
         if self.host_router is not None:
+            self.ordered_calls += 1
             host = self.host_router
             wp.copy(dest=host.head, src=self.head)
             wp.synchronize_stream(wp.get_stream(device=self.device))
@@ -1412,6 +1424,17 @@ class SFRRouter:
                 wp.copy(dest=target, src=source)
             self.host_routing_calls += 1
             return
+        if self.parallel_trial and self.parallel_inlets is not None and self._uses_rectangular_levels():
+            try:
+                self.parallel_inlets.route()
+                self.parallel_calls += 1
+                self.last_route_ordered = False
+                return
+            except RuntimeError:
+                if self.parallel_inlets.graph is not None:
+                    raise
+                self.parallel_inlets = None
+        self.ordered_calls += 1
         if not self.graph_enabled:
             self._launch()
             return

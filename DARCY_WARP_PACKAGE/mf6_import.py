@@ -2061,6 +2061,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                   independent_audit_performed=info.get('independent_audit_performed'))
                     if 'sfr_routing_transfers' in info:
                         timing['sfr_routing_transfers'] = info['sfr_routing_transfers']
+                        timing['sfr_routing_work'] = info['sfr_routing_work']
                     if 'component_connectivity' in info:
                         timing['component_connectivity'] = info['component_connectivity']
                     if 'krylov_scalar_readbacks' in info:
