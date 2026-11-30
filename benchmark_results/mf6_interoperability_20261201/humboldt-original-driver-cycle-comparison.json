@@ -52,6 +52,39 @@
         "EVT": 0.009054163691555777
       },
       "max_sfr_continuity_residual_m3_day": 1.6845190674662592e-09
+    },
+    "loose_v": {
+      "full_s": 71.11916390900296,
+      "numerical_iteration_s": 47.425256775008165,
+      "fgmres_s": 29.521462787008204,
+      "sfr_s": 6.379100157953786,
+      "sfr_evaluations": 10058,
+      "accepted": 661,
+      "newton": 6636,
+      "krylov": 34489,
+      "sparse_recoveries": 0,
+      "max_head_error_m": 0.0009461865674202272,
+      "worst_timestep_rms_m": 1.8984765699420346e-06,
+      "max_net_storage_difference_m3_day": 0.1691139135362708,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.0007818632683793565,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.0010482668403961359,
+        "SFR": 0.1689396533022911,
+        "EVT": 0.009044653694657446
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09
     }
-  }
+  },
+  "head_criterion": "DarcyWarp RMS equivalent-head residual in native model length units (feet).",
+  "head_threshold_ft": {
+    "default_v": 1e-06,
+    "default_k": 1e-06,
+    "loose_v": 0.01
+  },
+  "relative_cell_imbalance_limit": 1e-07,
+  "absolute_physical_rms_limit_model_units": 1e-12,
+  "loose_v_original_head_and_flow_gates_met_at_returned_endpoints": 661,
+  "loose_v_max_accepted_rms_equivalent_head_ft": 3.995712783708836e-09,
+  "loose_v_source": "Isolated copy of the baseline plus humboldt-rms-cutoff-only.patch. CUDA kernels and routing unchanged."
 }
