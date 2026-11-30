@@ -1,0 +1,153 @@
+{
+  "baseline_dev": "beb78219",
+  "qualified_dev": "b98a1f6",
+  "hardware": "NVIDIA GeForce RTX 4070 Ti SUPER, Warp 1.17.0, CUDA 12.9 toolkit",
+  "run_configuration": {
+    "model": "Original Middle Humboldt MF6 inputs, starting from original initial conditions",
+    "source_units": "feet and days; MF6 files retain source units, parity below is converted to SI",
+    "device": "cuda:0",
+    "precision": "mixed_fast",
+    "cycle": "v",
+    "cuda_graphs": true,
+    "resident_history": true,
+    "accepted_steps": 661,
+    "output_steps": 661,
+    "checkpoint_interval": null,
+    "detailed_diagnostics": false,
+    "kernel_cache": "warm for full timing"
+  },
+  "complete_run": {
+    "baseline": {
+      "source": "middle_humboldt_resident_full_cuda.json and its accepted reports; full receipt at fb0a3a4",
+      "wall_seconds": 250.64,
+      "numerical_solve_seconds": 134.58,
+      "public_solve_seconds": 178.28,
+      "workspace_setup_seconds": 15.81,
+      "reference_setup_seconds": 19.74,
+      "forcing_update_seconds": 17.63,
+      "head_output_seconds": 2.38,
+      "sfr_routing_seconds": null,
+      "head_device_buffer_bytes": 4467683136,
+      "report_file_bytes": 355694909,
+      "newton_iterations": 6659,
+      "krylov_iterations": 38679,
+      "sparse_recovery_attempts": 0
+    },
+    "qualified": {
+      "wall_seconds": 187.22,
+      "numerical_solve_seconds": 114.93,
+      "public_solve_seconds": 128.17,
+      "workspace_setup_seconds": 5.92,
+      "reference_setup_seconds": 3.95,
+      "forcing_update_seconds": 13.54,
+      "head_output_seconds": 1.70,
+      "sfr_routing_seconds": 63.31,
+      "sfr_evaluations": 9417,
+      "sfr_host_dispatch_seconds": 0.20,
+      "head_device_buffer_bytes": 60830784,
+      "head_output_bytes": 4467889368,
+      "report_file_bytes": 6972489,
+      "head_output_transfers": 166,
+      "sampled_peak_whole_device_memory_MiB": 1989,
+      "sampled_mean_whole_device_gpu_utilization_percent": 66.75,
+      "sample_interval_ms": 250,
+      "newton_iterations": 6659,
+      "krylov_iterations": 38688,
+      "krylov_scalar_readbacks": 6659,
+      "sparse_recovery_attempts": 0,
+      "all_steps_passed_original_physical_acceptance": true,
+      "max_relative_cell_imbalance": 2.8278e-9
+    },
+    "wall_reduction_percent": 25.30,
+    "intermediate_before_wide_bracket": {
+      "wall_seconds": 193.67,
+      "numerical_solve_seconds": 124.93,
+      "sfr_routing_seconds": 74.94
+    }
+  },
+  "checkpoint_98_to_110": {
+    "baseline_numerical_seconds": 2.076,
+    "integrated_numerical_seconds_before_wide_bracket": 1.880,
+    "qualified_numerical_seconds": 1.762,
+    "newton_iterations_both": 111,
+    "krylov_iterations_both": 611,
+    "qualified_fgmres_scalar_readbacks": 111,
+    "sparse_recovery_attempts_both": 0,
+    "max_head_difference_m": 5.54e-13,
+    "max_net_storage_difference_m3_day": 9.13e-9,
+    "max_sfr_reach_exchange_difference_m3_day": 1.24e-9,
+    "max_sfr_reach_outlet_difference_m3_day": 1.90e-9,
+    "max_sfr_stage_difference_m": 2.77e-13,
+    "initial_condition_control": "A separate five-step window from original heads and all 661 steps of the final run passed physical acceptance."
+  },
+  "nsight_periods_99_to_110": {
+    "baseline_source": "middle_humboldt_resident_transfers.json unchanged_boundary_indices profile",
+    "baseline_host_to_device_copies": 128,
+    "baseline_host_to_device_bytes": 89256196,
+    "qualified_host_to_device_copies": 157,
+    "qualified_host_to_device_bytes": 88087116,
+    "baseline_device_to_host_copies": 1387,
+    "baseline_device_to_host_bytes": 62840,
+    "qualified_device_to_host_copies": 625,
+    "qualified_device_to_host_bytes": 81338744,
+    "qualified_head_copies": 3,
+    "qualified_head_bytes": 81107712,
+    "baseline_scalar_readbacks": 1387,
+    "qualified_scalar_readbacks": 622,
+    "qualified_scalar_readback_bytes": 231032,
+    "baseline_direct_kernel_launches": 5865,
+    "qualified_direct_kernel_launches": 2342,
+    "baseline_graph_launches": 1450,
+    "qualified_graph_launches": 438,
+    "qualified_gpu_activity_span_seconds": 2.506,
+    "qualified_gpu_active_seconds": 1.642,
+    "qualified_sfr_routing_kernel_seconds": 0.863,
+    "qualified_sfr_routing_kernel_registers_per_thread": 255,
+    "notes": "Scalar-sized reads include packed FGMRES histories up to 4096 bytes. The old profile deferred head downloads beyond the trace. Only the new trace collected CUDA graph nodes, so total kernel activity and device-to-device copy counts cannot be compared directly."
+  },
+  "full_parity_against_accepted_darcywarp": {
+    "head_samples": 165247356,
+    "max_head_difference_m": 6.109e-6,
+    "rms_head_difference_m": 2.983e-9,
+    "max_cell_sto_rate_difference_m3_day": 1.972e-5,
+    "max_net_sto_rate_difference_m3_day": 1.458e-4,
+    "max_scalar_package_budget_difference_m3_day": 5.120e-5,
+    "max_difference_package": "SFR net exchange",
+    "storage_method": "Independently recomputed NPF/STO storage rates from the pair of accepted head histories."
+  },
+  "stock_mf6_6_6_2_parity": {
+    "max_head_difference_m": 0.07779545,
+    "rms_head_difference_m": 3.18556e-5,
+    "max_both_wet_head_difference_m": 0.00273353,
+    "native_wet_darcywarp_dry_samples": 2,
+    "native_dry_darcywarp_wet_samples": 906,
+    "engineering_maximum_target_m": 0.005,
+    "engineering_maximum_passed": false,
+    "existing_tighter_reference": {
+      "source": "middle_humboldt_tighter_head_diagnostics.json",
+      "scope": "Earlier independent ten-step pilot",
+      "max_head_difference_m": 0.000243,
+      "rms_head_difference_m": 3.393e-7
+    }
+  },
+  "regression": {
+    "cpu_passed": 174,
+    "cpu_skipped": 14,
+    "cuda_passed": 181,
+    "cuda_skipped": 7,
+    "includes": "Groundwater, MF6 import and resume, SFR routing and history, and mixed-fast CUDA with graph replay disabled.",
+    "representative_case_public_seconds_before_after": {
+      "dense_confined_steady": [0.21847, 0.17161],
+      "dense_convertible_transient": [0.04993, 0.04081],
+      "sparse_convertible_steady": [0.25463, 0.19746],
+      "sparse_confined_transient": [0.11134, 0.08874]
+    },
+    "representative_case_notes": "Four distinct measured forcings per case on a 3 by 96 by 144 layered model after a warm-up solve; all iteration counts matched and the largest head difference was 5.28e-13 m."
+  },
+  "remaining_scope": {
+    "complete_run_below_120_seconds": false,
+    "newton": "Device correction cap and first-trial merit share the physical residual readback. Backtracking, final acceptance orchestration, and exceptional recovery still use the host.",
+    "sfr": "The tested chain schedule reduced groups from 382 to 8 but increased warm solve time to 2.040 seconds. It was removed. No new hydraulic warm-start was retained.",
+    "60_second_feasibility": "No 60-second run was measured. The qualified run spent 63.31 seconds inside SFR routing and 42.30 seconds in import and forcing translation. Approaching 60 seconds requires substantial improvements in both areas as well as the remaining groundwater work."
+  }
+}
