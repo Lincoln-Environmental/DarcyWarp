@@ -2017,6 +2017,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                               precision=precision, solver_options=options)
     leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                            if transient), 0)
+    authored_outer_dvclose = outer_dvclose
     if closure == "mf6":
         if outer_head_change_limit is not None:
             outer_dvclose = float(outer_head_change_limit)
@@ -2032,6 +2033,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         steady_newton = replace(steady_newton, steady_initial_shift=shift)
     resolved = _serialisable_controls(options)
     resolved["closure"] = closure
+    if closure == "mf6":
+        resolved["authored_outer_dvclose"] = authored_outer_dvclose
     resolved["mf6_newton_under_relaxation"] = model.newton_under_relaxation
     progress("Benchmark profile", file=profile, precision=precision)
     progress("Resolved solver controls", krylov=options.get("npf_krylov_method"),
@@ -2103,6 +2106,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                implementation="fast", solver="kcycle") as solver:
             solver._mf6_newton_under_relaxation = model.newton_under_relaxation
             solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
+            if closure == "mf6":
+                solver._mf6_unshifted_trial_limit = authored_outer_dvclose
             if backtracking is not None:
                 solver._mf6_backtracking = backtracking
             model_assignment_seconds += perf_counter() - model_started

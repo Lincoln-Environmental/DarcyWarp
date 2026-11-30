@@ -2128,6 +2128,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     reuse_current_inverse = False
     inverse_residual = np.inf
     ims_head_change = None
+    unshifted_trial_limit = getattr(model, "_mf6_unshifted_trial_limit", None) or controls.ims_outer_dvclose
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
@@ -2608,16 +2609,17 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             last = attempts[-1]
             search = last['search']
             if (last['direction'] == 'newton' and search['alpha'] == 1.
-                    and search['mode'] in ('physical_descent', 'dual_descent')
-                    and search['raw_max'] <= controls.ims_outer_dvclose):
-                if shift == 0.:
+                    and search['mode'] in ('physical_descent', 'dual_descent')):
+                if shift == 0. and search['raw_max'] <= controls.ims_outer_dvclose:
                     ims_head_change = search['raw_max']
                     reason = 'ims_outer_dvclose'
                     break
-                # Verify the next correction against the unshifted equation.
-                physical_balance_unscaled = True
-                workspace.scale.fill_(1.)
-                current = workspace.evaluate(trial=False, linearize=True)
+                if shift > 0. and search['raw_max'] <= unshifted_trial_limit:
+                    # Keep the transition to the physical Jacobian identical
+                    # when comparing different outer stopping tolerances.
+                    physical_balance_unscaled = True
+                    workspace.scale.fill_(1.)
+                    current = workspace.evaluate(trial=False, linearize=True)
         if observer is not None and accepted:
             observer.accepted(workspace=workspace, conductance_scale=conductance_scale,
                               history=history, linear_history=linear_history,
