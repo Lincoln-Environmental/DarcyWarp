@@ -1,0 +1,57 @@
+{
+  "solver_revision": "49970334b95b02625cd6469fb782c0032d01dd4c",
+  "setup_id": "6943dad0d2da4856afd9b40873de0c13",
+  "max_cycles": 128,
+  "krylov_restart": 8,
+  "precision": "mixed_fast",
+  "resident_history": true,
+  "head_output_interval": 1,
+  "timing_scope": "Original qualification driver, complete prepared execution with SFR events and GPU sampling.",
+  "native_reference": "Saved tight MF6 history, 661 steps; gross package totals from the listing. Native cellwise binary budgets available for step one only.",
+  "runs": {
+    "default_v": {
+      "full_s": 71.21977046599932,
+      "numerical_iteration_s": 47.67780250195938,
+      "fgmres_s": 29.6871057231765,
+      "sfr_s": 6.429649926006942,
+      "sfr_evaluations": 10060,
+      "accepted": 661,
+      "newton": 6637,
+      "krylov": 34541,
+      "sparse_recoveries": 0,
+      "max_head_error_m": 0.000946200321946526,
+      "worst_timestep_rms_m": 1.89849915607522e-06,
+      "max_net_storage_difference_m3_day": 0.1691143940362694,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.0007818531414858628,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.0010483217207746783,
+        "SFR": 0.16894009361118112,
+        "EVT": 0.009054171497702844
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09
+    },
+    "default_k": {
+      "full_s": 129.3056570780027,
+      "numerical_iteration_s": 105.76082402392785,
+      "fgmres_s": 87.77740420001646,
+      "sfr_s": 6.429268999017874,
+      "sfr_evaluations": 10094,
+      "accepted": 661,
+      "newton": 6664,
+      "krylov": 34114,
+      "sparse_recoveries": 0,
+      "max_head_error_m": 0.0009465441637585173,
+      "worst_timestep_rms_m": 1.8992247590916086e-06,
+      "max_net_storage_difference_m3_day": 0.16901611453919452,
+      "max_native_listing_package_difference_m3_day": {
+        "WEL": 0.0007816965965906068,
+        "RCH": 5.8547685337286e-06,
+        "DRN": 0.0010504231039188481,
+        "SFR": 0.16893898468997146,
+        "EVT": 0.009054163691555777
+      },
+      "max_sfr_continuity_residual_m3_day": 1.6845190674662592e-09
+    }
+  }
+}
