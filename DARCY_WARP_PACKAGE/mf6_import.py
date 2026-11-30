@@ -1001,6 +1001,114 @@ def _evt_segment_fractions(*, record, segments, series_values):
         f'EVT: NSEG={segments} requires {count} paired PXDP and PETM fields, found {sorted(indexed)}')
 
 
+class _ListRateColumn:
+    """A numeric FloPy field with optional package-scoped time-series references."""
+
+    def __init__(self, *, records, name, label, series_values):
+        """Separate constant values from TS6 slots on a validated free-cell list.
+
+        :param records: Current list data shared by inherited stress periods.
+        :param name: FloPy field name.
+        :param label: Original per-entry validation label.
+        :param series_values: Values of series referenced in this timestep.
+        :return: None.
+        """
+        self.values = np.zeros(len(records))
+        slots = []
+        names = []
+        for index, raw in enumerate(records[name]):
+            if isinstance(raw, str) and series_values is not None and raw.lower() in series_values:
+                slots.append(index)
+                names.append(raw.lower())
+            else:
+                self.values[index] = _number(value=raw, label=label)
+        self.slots = np.asarray(slots, dtype=np.intp)
+        self.names = names
+
+    def read(self, *, series_values):
+        """Fill the changing slots in their original entry order.
+
+        :param series_values: Package-local values for the current time interval.
+        :return: Reusable column valid until the next read.
+        """
+        if self.names:
+            self.values[self.slots] = [series_values[key] for key in self.names]
+        return self.values
+
+
+class _ListRateSchedule:
+    """Reuse free-cell indices and numeric fields of one inherited boundary list."""
+
+    def __init__(self):
+        """Start with an empty per-package cache.
+
+        :return: None.
+        """
+        self.records = None
+
+    def apply(self, *, records, kind, model, fixed, multiplier_name, series_values,
+              reduction, wells, reducing_wells, drains, rhs):
+        """Accumulate WEL, RCH or DRN using the original order and multipliers.
+
+        :param records: Raw FloPy list for the period.
+        :param kind: Boundary package type.
+        :param model: Imported geometry and convertible cell flags.
+        :param fixed: Current prescribed-head mask.
+        :param multiplier_name: Optional auxiliary rate multiplier field.
+        :param series_values: Evaluated package-local TS6 names.
+        :param reduction: Validated WEL automatic reduction fraction, when present.
+        :param wells: Destination for ordinary well entries.
+        :param reducing_wells: Destination for convertible extraction wells.
+        :param drains: Destination for drain conductances and elevations.
+        :param rhs: Volumetric recharge accumulator.
+        :return: True when translated. Excluded or fixed cells use per-entry diagnostics.
+        """
+        if not len(records):
+            return True
+        if not isinstance(records, np.ndarray) or not records.dtype.names:
+            return False
+        if records is not self.records:
+            self.cells = [_cell(value=cell, shape=model.shape) for cell in records['cellid']]
+            self.indices = tuple(np.asarray(self.cells, dtype=np.intp).T)
+            self.active = bool(np.all(model.active[self.indices]))
+            self.records = records
+            self.rate = None
+        if not self.active or np.any(fixed[self.indices]):
+            return False
+        if self.rate is None:
+            field, label = {'wel': ('q', 'WEL rate'), 'rch': ('recharge', 'RCH'),
+                            'drn': ('cond', 'DRN conductance')}[kind]
+            rate_column = _ListRateColumn(records=records, name=field, label=label, series_values=series_values)
+            self.multiplier = None if multiplier_name is None else _ListRateColumn(
+                records=records, name=str(multiplier_name).lower(), label='AUXMULTNAME', series_values=series_values)
+            if kind == 'drn':
+                self.elevation = _ListRateColumn(records=records, name='elev', label='DRN elevation', series_values=series_values)
+            if kind == 'wel' and reduction is not None:
+                layers, rows, columns = self.indices
+                self.convertible = model.cell_type[self.indices] != 0
+                self.bottom = model.interfaces[layers + 1, rows, columns]
+                self.upper = self.bottom + reduction * (model.interfaces[self.indices] - self.bottom)
+            self.rate = rate_column
+        rate = self.rate.read(series_values=series_values)
+        if self.multiplier is not None:
+            rate = rate * self.multiplier.read(series_values=series_values)
+        if kind == 'rch':
+            np.add.at(rhs, self.indices, rate * model.dx * model.dy)
+        elif kind == 'drn':
+            if np.any(rate < 0.):
+                raise UnsupportedMF6Model('DRN: negative conductance')
+            elevations = self.elevation.read(series_values=series_values)
+            drains.extend(zip(self.cells, rate.tolist(), elevations.tolist(), strict=True))
+        elif reduction is None:
+            wells.extend(zip(self.cells, rate.tolist(), strict=True))
+        else:
+            reduce = self.convertible & (rate < 0.)
+            wells.extend((self.cells[i], rate[i]) for i in np.flatnonzero(~reduce))
+            reducing_wells.extend((self.cells[i], -rate[i], self.upper[i], self.bottom[i])
+                                  for i in np.flatnonzero(reduce))
+        return True
+
+
 def _numeric_list_entries(*, records, kind, active, fixed):
     """Translate numeric free-cell lists in bulk while preserving entry order.
 
@@ -1092,7 +1200,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         multiplier_name = _data(package, 'auxmultname')
         series_values = time_values.get(package.package_name)
         reduction = _data(package, "auto_flow_reduce") if kind == "wel" else None
-        if (kind in ('wel', 'drn', 'riv') and reduction is None and multiplier_name is None
+        if (layers is None and kind in ('wel', 'drn', 'riv') and reduction is None and multiplier_name is None
                 and series_values is None):
             entries = _numeric_list_entries(records=rows[kper], kind=kind, active=model.active, fixed=fixed)
             if entries is not None:
@@ -1102,6 +1210,11 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             reduction = _number(reduction, "WEL AUTO_FLOW_REDUCE")
             # MF6 6.6.2 wel_source_options defaults/clamps an explicit fraction.
             reduction = 0.1 if reduction <= 0. else min(reduction, 1.)
+        if isinstance(layers, _ListRateSchedule) and layers.apply(
+                records=rows[kper], kind=kind, model=model, fixed=fixed, multiplier_name=multiplier_name,
+                series_values=series_values, reduction=reduction, wells=wel, reducing_wells=reducing_wel,
+                drains=drn, rhs=rhs):
+            continue
         for record in rows[kper]:
             cell = _cell(record["cellid"], model.shape)
             if not model.active[cell]:
@@ -1214,7 +1327,8 @@ def _schedules(model):
                       for name in field_names]
             result.append((package, list(zip(*fields, multipliers, strict=True)), None))
         else:
-            result.append((package, _list_schedule(package, nper), None))
+            rate_schedule = _ListRateSchedule() if package.package_type in ('wel', 'rch', 'drn') else None
+            result.append((package, _list_schedule(package, nper), rate_schedule))
     return result
 
 
