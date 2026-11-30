@@ -622,7 +622,11 @@ class NPF662KCycleWorkspace:
         wp.launch(kernel=mixed.prolong_bilinear_axes_3d_kernel if self.mixed else prolong_bilinear_axes_3d_kernel, dim=level['dim'],
             inputs=[correction, level['correction'], level['nx'], level['ny'], level['nz'],
                     coarse['nx'], coarse['ny'], coarse['nz'], level['coarsen_y'], level['coarsen_x']], device=self.device)
-        if level['project_correction']:
+        # In a V-cycle used as a right preconditioner, FGMRES selects the
+        # weight of the resulting vector and checks the true residual. Apply
+        # the masked prolongation directly. The K-cycle still minimizes the
+        # energy of its irregular coarse corrections within the cycle.
+        if self.controls.cycle_kind == 'k' and level['project_correction']:
             wp.launch(kernel=mixed.mask_correction_3d_kernel if self.mixed else mask_correction_3d_kernel, dim=level['dim'],
                       inputs=[level['correction'], level['active'], level['bc_mask']], device=self.device)
             self._energy_add(level=level, base=level['x'], correction=level['correction'], rhs=level['residual'])
