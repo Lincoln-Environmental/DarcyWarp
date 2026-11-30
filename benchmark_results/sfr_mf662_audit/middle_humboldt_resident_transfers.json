@@ -154,5 +154,92 @@
     "cuda_passed": 140,
     "cpu_passed": 132,
     "cpu_cuda_skips": 8
+  },
+  "unchanged_boundary_indices": {
+    "profile": {
+      "memcpy": {
+        "host_to_device": {
+          "count": 128,
+          "bytes": 89256196,
+          "largest_bytes": 6758976,
+          "cuda_stream_seconds": 0.007358909,
+          "full_grid_sized_copies": 12
+        },
+        "device_to_host": {
+          "count": 1387,
+          "bytes": 62840,
+          "largest_bytes": 88,
+          "cuda_stream_seconds": 0.001348479,
+          "full_grid_sized_copies": 0
+        },
+        "device_to_device": {
+          "count": 168,
+          "bytes": 319555468,
+          "largest_bytes": 6758976,
+          "cuda_stream_seconds": 0.000896925,
+          "full_grid_sized_copies": 47
+        }
+      },
+      "cuda_api_time_including_device_waits": {
+        "cuCtxSynchronize": {
+          "calls": 25,
+          "host_seconds": 0.005570062000000001
+        },
+        "cudaMemcpyAsync_v3020": {
+          "calls": 1683,
+          "host_seconds": 1.8754634030000001
+        }
+      }
+    },
+    "run": {
+      "accepted_steps": 13,
+      "numerical_seconds": 2.0759817020152695,
+      "public_solve_seconds": 3.4165842150105163,
+      "prepare_and_solve_setup_seconds": 1.9743401990272105,
+      "forcing_update_seconds": 0.6702089229947887,
+      "unprofiled_wall_seconds": 36.6240569249494,
+      "head_output_seconds": 0.03314514795783907,
+      "resident_history": {
+        "device_storage_steps": 12,
+        "accepted_device_heads": 13,
+        "output_history_downloads": 1,
+        "output_history_download_seconds": 0.00790354300988838,
+        "allocated_head_bytes": 87866688,
+        "device_stream_report_steps": 13,
+        "output_stream_downloads": 11
+      },
+      "ground_imbalance_max": 2.4372207098669865e-09,
+      "stream_network_error_max": 8.520290090130445e-07,
+      "independent_audits": 0,
+      "krylov_iterations": 611,
+      "outer_iterations": 111,
+      "sparse_recoveries": 0
+    },
+    "parity_with_resident_before_offset_reuse": {
+      "head_history_records_with_restored_prefix": 110,
+      "max_head_difference_ft": 5.4569682106375694e-12,
+      "rms_head_difference_ft": 3.000278961873152e-14,
+      "maximum_reach_differences": {
+        "depth": 6.039613253960852e-14,
+        "upstream": 2.980232238769531e-07,
+        "outflow": 2.980232238769531e-07,
+        "exchange": 6.67278072796762e-08,
+        "outlet": 2.980232238769531e-07,
+        "diversion": 1.1920928955078125e-07,
+        "storage_volume": 1.3969838619232178e-08,
+        "connection_flows": 2.980232238769531e-07,
+        "stage": 9.094947017729282e-13,
+        "rainfall": 0.0,
+        "runoff": 0.0,
+        "evaporation": 0.0,
+        "lateral": 0.0,
+        "storage": 0.0,
+        "kinematic_residual": 0.0
+      }
+    },
+    "regression": {
+      "cpu_importer_passed": 53,
+      "cuda_sfr_and_importer_passed": 91
+    }
   }
 }

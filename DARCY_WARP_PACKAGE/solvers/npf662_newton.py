@@ -150,6 +150,7 @@ class NPF662Workspace:
         self.sfr_heads_changed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
         self.sfr_activation_routed = False
         self.sfr_routers = ()
+        self._entry_offset_cells = {}
         self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel or self.has_evt or self.has_sfr
         self.evt = kernels.EvtData()
         self.evt.cell_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
@@ -474,7 +475,8 @@ class NPF662Workspace:
         """
         if getattr(self, '_well_revision', None) == revision:
             return
-        self.well_offsets.assign(entries.offsets)
+        self.well_offsets = self._load_entry_offsets(name='well', buffer=self.well_offsets,
+                                                    offsets=entries.offsets, cells=entries.flat_cells)
         records = np.column_stack((entries.conductance, entries.second_level, entries.third_level))
         cells = entries.flat_cells.astype(np.int32)
         if len(entries) == len(self.well_entries):
@@ -494,8 +496,9 @@ class NPF662Workspace:
         """
         if getattr(self, '_evt_revision', None) == revision:
             return
-        for name, values, dtype in (('cell_offsets', entries.offsets, wp.int32),
-                                    ('parameters', entries.parameters, wp.vec4d),
+        self.evt.cell_offsets = self._load_entry_offsets(name='evt', buffer=self.evt.cell_offsets,
+                                                        offsets=entries.offsets, cells=entries.cells)
+        for name, values, dtype in (('parameters', entries.parameters, wp.vec4d),
                                     ('knot_offsets', entries.knot_offsets, wp.int32),
                                     ('knots', entries.knots, wp.vec2d)):
             current = getattr(self.evt, name)
@@ -512,6 +515,29 @@ class NPF662Workspace:
             self.evt_cells.assign(cells)
         self._evt_revision = revision
 
+    def _load_entry_offsets(self, *, name, buffer, offsets, cells):
+        """Keep the grid-sized CSR index on device when its ordered cells are unchanged.
+
+        :param name: Workspace identity of the package index.
+        :param buffer: Current device CSR offsets.
+        :param offsets: Validated offsets, or None when no entries are installed.
+        :param cells: Ordered flat owning cells determining these offsets.
+        :return: The current device offsets.
+        """
+        previous = self._entry_offset_cells.get(name)
+        if offsets is None:
+            if previous is not None:
+                buffer.zero_()
+                del self._entry_offset_cells[name]
+        elif previous is None or not np.array_equal(previous, cells):
+            values = np.asarray(offsets, dtype=np.int32)
+            if len(buffer) == len(values):
+                buffer.assign(values)
+            else:
+                buffer = wp.array(data=values, dtype=wp.int32, device=self.device)
+            self._entry_offset_cells[name] = cells.copy()
+        return buffer
+
     def _assign_entry_package(self, *, package_list, offsets_name, conductance_name,
                               level_names, levels, rate_name):
         """Rewrite one package's CSR device arrays in place or reallocate.
@@ -527,11 +553,10 @@ class NPF662Workspace:
         :param rate_name: Workspace attribute holding per-entry discharge rates.
         :return: None.
         """
-        offsets = getattr(self, offsets_name)
-        # ``assign`` is the only correct write path here: a ``numpy()[:]``
-        # assignment mutates a host copy on CUDA devices and silently no-ops.
-        offsets.assign(np.zeros(self.n + 1, dtype=np.int32) if package_list is None
-                       else package_list.offsets.astype(np.int32))
+        offsets = self._load_entry_offsets(name=offsets_name, buffer=getattr(self, offsets_name),
+                                          offsets=None if package_list is None else package_list.offsets,
+                                          cells=None if package_list is None else package_list.flat_cells)
+        setattr(self, offsets_name, offsets)
         size = 0 if package_list is None else len(package_list)
         rate = getattr(self, rate_name)
         if rate.shape[0] != size:

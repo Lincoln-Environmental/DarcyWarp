@@ -1,0 +1,245 @@
+{
+  "status": "completed_original_inputs_cuda_resident",
+  "source_commit": "fb0a3a46a57276bbd71e0971a75979f02ad1c087",
+  "accepted_steps": 661,
+  "routing_backend": "device",
+  "precision": "mixed_fast",
+  "cycle": "v",
+  "device": "cuda:0",
+  "cuda_graphs": true,
+  "acceptance_mode": "device",
+  "checkpoints": false,
+  "artifacts": {
+    "directory": "benchmark_artifacts/middle_humboldt_full_cuda_resident_20261130.skqMcS",
+    "log": "run.log",
+    "driver": "driver.py",
+    "outputs": {
+      "darcywarp.hds": {
+        "bytes": 4467889368,
+        "sha256": "8bb457c25e1a6c3b462dc886e4e2bae990b46c5c9e7baa7a1f8c1943143b0be0"
+      }
+    }
+  },
+  "resident_history": {
+    "device_storage_steps": 660,
+    "accepted_device_heads": 661,
+    "output_history_downloads": 1,
+    "output_history_download_seconds": 1.3739677740377374,
+    "allocated_head_bytes": 4467683136,
+    "device_stream_report_steps": 661,
+    "output_stream_downloads": 11
+  },
+  "performance": {
+    "end_to_end_seconds": 250.64,
+    "numerical_solve_seconds": 134.58043158374494,
+    "public_solve_seconds": 178.2844137456268,
+    "head_download_and_write_seconds": 2.3840217320248485,
+    "prior_checkpoint_free_end_to_end_seconds": 271.72,
+    "observed_end_to_end_improvement_seconds": 21.08000000000004,
+    "native_MF6_6_6_2_end_to_end_seconds": 2100.093,
+    "observed_end_to_end_speedup_vs_native": 8.378921959782955
+  },
+  "head_parity_against_native_6_6_2": {
+    "steps": 661,
+    "reference_steps": 661,
+    "count": 165247356,
+    "invalid_calculated_cells": 0,
+    "invalid_native_cells": 0,
+    "mismatched_shapes": 0,
+    "mismatched_times": 0,
+    "wetting_drying": {
+      "both_wet": 117249111,
+      "both_dry": 47997337,
+      "native_wet_darcywarp_dry": 2,
+      "native_dry_darcywarp_wet": 906,
+      "inactive": 346894783,
+      "vertical_pass_through": 46318253,
+      "invalid": 0,
+      "native_dry_sentinel": 0,
+      "darcywarp_dry_sentinel": 0,
+      "native_finite_dry": 47998243,
+      "darcywarp_finite_dry": 47997339
+    },
+    "maximum": 0.2552544591399055,
+    "rms": 0.00010451774349317436,
+    "both_wet_heads": {
+      "maximum": 0.008968263330643822,
+      "rms": 4.799426562234233e-05,
+      "count": 117249111
+    },
+    "saturated_thickness": {
+      "count": 165247356,
+      "maximum": 0.0018552151839767994,
+      "rms": 2.8689711618768543e-05,
+      "native_data_sat_steps": 0
+    },
+    "maximum_mm": 77.8015591458432,
+    "rms_mm": 0.031857008216719544,
+    "both_wet_maximum_mm": 2.733526663180237,
+    "engineering_targets": {
+      "rms_limit_mm": 0.1,
+      "maximum_limit_mm": 5.0,
+      "rms_passed": true,
+      "maximum_passed": false
+    }
+  },
+  "head_parity_against_prior_darcywarp_ft": {
+    "steps": 661,
+    "reference_steps": 661,
+    "count": 165247356,
+    "maximum": 6.575916177098406e-05,
+    "rms": 2.074539123834407e-08
+  },
+  "stream_parity_against_native_6_6_2": {
+    "streams_sfr": {
+      "stage": {
+        "count": 978904,
+        "maximum": 0.00184280803114234,
+        "rms": 3.62102106497186e-05,
+        "reference_peak": 5183.534905319002,
+        "quantity": "stage"
+      },
+      "exchange": {
+        "count": 1583,
+        "maximum": 0.07392441893171053,
+        "rms": 0.008477468814526504,
+        "reference_peak": 104368.51056836185,
+        "quantity": "exchange"
+      },
+      "outlet": {
+        "count": 1583,
+        "maximum": 3.84823627024889,
+        "rms": 0.09672110981477793,
+        "reference_peak": 21286837.22288621,
+        "quantity": "outlet"
+      },
+      "storage": {
+        "count": 1583,
+        "maximum": 0.0,
+        "rms": 0.0,
+        "reference_peak": 0.0,
+        "quantity": "storage"
+      },
+      "storage_volume": {
+        "count": 1583,
+        "maximum": 1.0401448706106748,
+        "rms": 0.04590043716316135,
+        "reference_peak": 1583789.7016085812,
+        "quantity": "storage_volume"
+      },
+      "rainfall": {
+        "count": 1583,
+        "maximum": 0.0,
+        "rms": 0.0,
+        "reference_peak": 0.0,
+        "quantity": "rainfall"
+      },
+      "runoff": {
+        "count": 1583,
+        "maximum": 0.0,
+        "rms": 0.0,
+        "reference_peak": 0.0,
+        "quantity": "runoff"
+      },
+      "evaporation": {
+        "count": 1583,
+        "maximum": 0.0,
+        "rms": 0.0,
+        "reference_peak": 0.0,
+        "quantity": "evaporation"
+      },
+      "upstream": {
+        "count": 1583,
+        "maximum": 3.8724829331040382,
+        "rms": 2.115506733822567,
+        "reference_peak": 34362313.45483901,
+        "quantity": "upstream"
+      },
+      "outflow": {
+        "count": 1583,
+        "maximum": 3.8724829331040382,
+        "rms": 2.117588222737278,
+        "reference_peak": 34362313.45483901,
+        "quantity": "outflow"
+      },
+      "connection_flows": {
+        "count": 1588,
+        "maximum": 3.8724829331040382,
+        "rms": 2.1109129431430835,
+        "reference_peak": 34362313.45483901,
+        "quantity": "connection_flows"
+      },
+      "diversion": {
+        "count": 29,
+        "maximum": 3.6621639654040337,
+        "rms": 0.6942391718857515,
+        "reference_peak": 21705412.25263282,
+        "quantity": "diversion"
+      },
+      "10321000.CARLIN_STAGE": {
+        "count": 661,
+        "maximum": 5.77947503188625e-08,
+        "rms": 4.568323519135985e-09,
+        "reference_peak": 4955.054064860695,
+        "quantity": "stage"
+      },
+      "10322500.PALISADE_STAGE": {
+        "count": 661,
+        "maximum": 5.3443345677806064e-06,
+        "rms": 2.844576065338938e-07,
+        "reference_peak": 4861.324740911125,
+        "quantity": "stage"
+      },
+      "10323425.DUNPHY_STAGE": {
+        "count": 661,
+        "maximum": 8.902380614017602e-05,
+        "rms": 3.999151972654791e-06,
+        "reference_peak": 4640.296163295958,
+        "quantity": "stage"
+      },
+      "10325000.BATTLE_MT_STAGE": {
+        "count": 661,
+        "maximum": 0.0001901620553326211,
+        "rms": 9.730947566197597e-06,
+        "reference_peak": 4523.981051293522,
+        "quantity": "stage"
+      },
+      "10327500.COMUS_STAGE": {
+        "count": 661,
+        "maximum": 0.0003833108094113413,
+        "rms": 2.6447132892321536e-05,
+        "reference_peak": 4393.435624189036,
+        "quantity": "stage"
+      },
+      "10333000.IMLAY_STAGE": {
+        "count": 661,
+        "maximum": 0.0018350724485571845,
+        "rms": 0.00015748110836744594,
+        "reference_peak": 4173.906555861795,
+        "quantity": "stage"
+      },
+      "10331500.NR_ROSE_CK_STAGE": {
+        "count": 661,
+        "maximum": 0.0009120460345002357,
+        "rms": 7.219946703933543e-05,
+        "reference_peak": 4239.999014474289,
+        "quantity": "stage"
+      }
+    }
+  },
+  "physical_acceptance": {
+    "physical_acceptance_steps": 661,
+    "equivalent_head_rms_max_ft": 3.4989459361506913e-09,
+    "relative_cell_imbalance_max": 2.8283650487108803e-09,
+    "absolute_gw_signed_imbalance_max_ft3_per_day": 0.30211696101096575,
+    "gw_sfr_exchange_error_max_ft3_per_day": 1.4551915228366852e-11,
+    "stream_network_residual_max_ft3_per_day": 9.729958021509333e-07,
+    "stream_continuity_error_max_ft3_per_day": 5.9570993471425027e-08,
+    "stream_storage_max_ft3_per_day": 0.0,
+    "sparse_recovery_attempts": 0,
+    "krylov_iterations": 38679,
+    "newton_iterations": 6659,
+    "independent_cpu_audits": 0,
+    "sparse_stream_round_trips": 0
+  }
+}

@@ -352,7 +352,9 @@ Across Middle Humboldt periods 99–110 the resident path reduced
 GPU-to-host traffic from 245.6 MB to 62.8 kB. The largest remaining
 download was 88 bytes. Changing forcing still uploads, and the nonlinear
 driver still reads convergence reductions. The trace excludes the final
-history downloads.
+history downloads. Reusing unchanged DRN, RIV, WEL and EVT cell indices
+reduced resident host-to-device traffic in the same window from 194.0 MB
+to 89.3 MB.
 [Resident CUDA transfer measurements](../benchmark_results/sfr_mf662_audit/middle_humboldt_resident_transfers.json)
 
 Fully wetted, supply-unlimited wide reaches solve the steady Manning and
@@ -435,6 +437,14 @@ was 11.61 mm. This covers the bounded replay only.
   each mode. The added final transfer took 30 ms. The importer still used
   a host head for each subsequent storage step in both modes.
   [Checkpoint-free CUDA timing](../benchmark_results/sfr_mf662_audit/middle_humboldt_checkpoint_speed_test.json)
+  With `resident_history=True`, all 661 steps accepted in 250.64 s
+  end to end and 134.58 s of numerical solve time. All 660 transient
+  steps used the previous CUDA head directly. The accepted groundwater
+  history downloaded once at the end. Against MF6 6.6.2, the head RMS
+  difference was 0.0319 mm, the wet/wet maximum was 2.73 mm, and the
+  finite-head maximum remained above the 5 mm criterion at 77.80 mm.
+  This full run preceded the separate boundary-index optimisation.
+  [Resident full regional run](../benchmark_results/sfr_mf662_audit/middle_humboldt_resident_full_cuda.json)
 - Official MF6 6.6.2 `test_gwf_rch02` passes with head maximum/RMS errors of
   `6.98e-9`/`3.97e-9` on CPU and `5.66e-7`/`3.61e-7` on CUDA in model length units.
   The original USGS `test036_twrihfb_nr` converges on both backends with
