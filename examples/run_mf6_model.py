@@ -11,18 +11,20 @@ from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
 
 
 if __name__ == "__main__":
-    model_directory = Path("/home/patrickdurney/PycharmProjects/DarcyWarp/USGS_examples/models.01/0101_0102_0103_0105_MF6_SS_Unconfined_250")
-    output_directory = Path("/home/patrickdurney/PycharmProjects/DarcyWarp/USGS_examples/models.01/outputs/mf6_import")
-    reference_head_file = "/home/patrickdurney/PycharmProjects/DarcyWarp/USGS_examples/outputs.01/outputs.0101_0102_0103_0105_MF6_SS_Unconfined_250/0101_0102_0103_0105_MF6_SS_Unconfined_250.hds" #None  # Optional existing native MF6 .hds file.
+    archive = Path("USGS_examples")
+    case_name = "0101_0102_0103_0105_MF6_SS_Unconfined_250"
+    model_directory = archive / "models.01" / case_name
+    output_directory = archive / "models.01" / "outputs" / "mf6_import"
+    reference_head_file = archive / "outputs.01" / f"outputs.{case_name}" / f"{case_name}.hds"
     device = "cuda:0"
 
     report = run_mf6_model(
-    model_directory=model_directory,
-    output_directory=output_directory,
-    device=device,
-    reference_head_file=reference_head_file,
-    overwrite=True,
-    ignore_inactive_boundaries=True,
+        model_directory=model_directory,
+        output_directory=output_directory,
+        device=device,
+        reference_head_file=reference_head_file,
+        overwrite=True,
+        ignore_inactive_boundaries=True,
     )
 
     print(f"Accepted steps: {report['accepted_steps']}")
