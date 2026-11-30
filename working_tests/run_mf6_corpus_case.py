@@ -101,6 +101,25 @@ def run_cuda(
     from DARCY_WARP_PACKAGE import mf6_import as mf
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
+    checkout = Path(mf.__file__).resolve().parents[1]
+    executed_revision = subprocess.check_output(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
+    ).strip()
+    dirty_source = bool(
+        subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(checkout),
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--",
+                "DARCY_WARP_PACKAGE",
+            ],
+            text=True,
+        )
+    )
     backend = WarpDarcySolver3D
     solve, update, build = backend.solve, mf._update_forcing, backend.build_from_layers
     capture = mf._CudaHeadHistory.capture
@@ -276,14 +295,16 @@ def run_cuda(
                     units=case["length_units"], unspecified_length_m=None
                 )
                 outer_limit = outer_tolerance_m / factor
+            stopping = {}
+            if closure == "mf6":
+                stopping = dict(closure=closure, outer_head_change_limit=outer_limit)
             report = mf.run_mf6_model(
                 model_directory=Path(case["prepared"]),
                 output_directory=folder,
                 device=device,
                 precision="mixed_fast",
                 solver_options=options,
-                closure=closure,
-                outer_head_change_limit=outer_limit,
+                **stopping,
                 resident_history=True,
                 verbose=False,
                 detailed_diagnostics=False,
@@ -309,6 +330,8 @@ def run_cuda(
     }
     return dict(
         revision=revision,
+        executed_revision=executed_revision,
+        solver_source_dirty=dirty_source,
         cycle=cycle,
         closure=closure,
         krylov_restart_override=restart,

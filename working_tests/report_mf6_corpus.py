@@ -175,7 +175,13 @@ def collect(*, root, project):
             source=case["source"],
             source_identity=case["source_identity"],
             input_tree_sha256=case.get("input_tree_sha256"),
-            production_solver_revision=cuda.get("revision"),
+            production_solver_revision=cuda.get(
+                "executed_revision", cuda.get("revision")
+            ),
+            recorded_run_profile_revision=cuda.get("revision"),
+            source_verified_clean=(not cuda["solver_source_dirty"])
+            if "solver_source_dirty" in cuda
+            else None,
             cycle=cuda.get("cycle", "v") if cuda else None,
             krylov_restart_override=cuda.get("krylov_restart_override"),
             prepared=case["prepared"],
