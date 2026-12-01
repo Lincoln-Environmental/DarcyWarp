@@ -169,13 +169,14 @@ def _verified_prefix(*, stream, previous, current, digests, record_size):
 
 
 def append_completed(
-    *, native_path, candidate_path, csv_path, shape, metres_per_unit, setup=None
+    *, native_path, candidate_path, csv_path, shape, metres_per_unit, setup=None, run_report=None
 ):
     """Append newly completed paired timesteps to the campaign comparison log.
 
     :param native_path: Native MF6 head history.
     :param setup: Optional prepared model to assess wet/dry agreement.
     :param candidate_path: DarcyWarp head history, possibly still growing.
+    :param run_report: Original run report for an explicitly restored candidate history.
     :param csv_path: Result file dedicated to this pair of runs.
     :param shape: Structured grid shape.
     :param metres_per_unit: Conversion from native head units.
@@ -187,7 +188,10 @@ def append_completed(
     receipt_path = csv_path.with_name(csv_path.name + ".provenance.json")
     if len(shape) != 3 or min(shape) <= 0 or not np.isfinite(metres_per_unit) or metres_per_unit <= 0:
         raise ValueError("Expected a positive structured shape and length conversion")
-    report_path = candidate_path.parent / "darcywarp_report.json"
+    report_path = (candidate_path.parent / "darcywarp_report.json" if run_report is None
+                   else resolved_path(path=run_report))
+    if run_report is not None and not report_path.is_file():
+        raise FileNotFoundError(report_path)
     inputs = {native_path, candidate_path, report_path}
     if setup is not None:
         inputs.add(resolved_path(path=setup))
@@ -231,6 +235,20 @@ def append_completed(
         report_now = identity(path=report_path) if report_path.is_file() else None
         if report_now != options["report"]:
             raise ValueError("Candidate report changed during comparison")
+    if options["report"] is not None and (saved.get("options") != options or count < end):
+        report = json.loads(report_path.read_bytes())
+        accepted = {(row["kper"], row["kstp"]): (number, row["totim"])
+                    for number, row in enumerate(report["steps"]) if row.get("converged")}
+        last = -1
+        for record in records:
+            row = record["result"]
+            match = accepted.get((row["kper"], row["kstp"]))
+            if (match is None or match[0] <= last
+                    or not np.isclose(row["totim"], match[1], rtol=1e-12, atol=1e-10)):
+                raise ValueError("Compared head records differ from the accepted run report sequence")
+            last = match[0]
+        if identity(path=report_path) != options["report"]:
+            raise ValueError("Candidate report changed during comparison")
     # The receipt is the source of truth. Recreate even a damaged CSV from it.
     write_record(path=receipt_path, data=dict(options=options, histories=revisions,
                                               records=records, digest=json_digest(value=records)))
@@ -249,6 +267,8 @@ if __name__ == "__main__":
     parser.add_argument("comparison", type=Path)
     parser.add_argument("--shape", nargs=3, type=int, required=True)
     parser.add_argument("--metres-per-unit", type=float, required=True)
+    parser.add_argument("--setup", type=Path, help="Prepared geometry for wet/dry checks")
+    parser.add_argument("--run-report", type=Path, help="Original report for a restored candidate")
     args = parser.parse_args()
     print(
         append_completed(
@@ -257,5 +277,6 @@ if __name__ == "__main__":
             csv_path=args.comparison,
             shape=args.shape,
             metres_per_unit=args.metres_per_unit,
+            setup=args.setup, run_report=args.run_report,
         )
     )

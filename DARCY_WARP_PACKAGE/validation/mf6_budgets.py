@@ -302,8 +302,10 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--length-unit", required=True)
     parser.add_argument("--time-units-per-day", required=True, type=float)
+    parser.add_argument("--candidate-head", type=Path, help="Restored head history for the specified run")
     args = parser.parse_args()
-    step_rates = cache_rates(setup=args.setup, run=args.run, destination=args.rates)
+    step_rates = cache_rates(setup=args.setup, run=args.run, destination=args.rates,
+                            candidate_head=args.candidate_head)
     model_metres = metres_per_model_length(
         units=args.length_unit, unspecified_length_m=1.0
     )

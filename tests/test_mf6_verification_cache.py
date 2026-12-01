@@ -56,6 +56,10 @@ def test_interrupted_head_history_and_replaced_prefix(tmp_path, monkeypatch):
         assert float(next(csv.DictReader(stream))["head_max_m"]) == pytest.approx(.6096)
     candidate.write_bytes(first)
     assert mf6_heads.append_completed(**args) == 1
+    wrong_report = tmp_path / "original run.json"
+    wrong_report.write_text(json.dumps({"steps": [{"kper": 2, "kstp": 1, "totim": 1., "converged": True}]}))
+    with pytest.raises(ValueError, match="accepted run report"):
+        mf6_heads.append_completed(**args, run_report=wrong_report)
 
 
 def _forbid_reconstruction(**kwargs):

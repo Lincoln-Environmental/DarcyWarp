@@ -133,6 +133,7 @@ def report(
         native_path=native_head,
         candidate_path=candidate_head or run / "darcywarp.hds",
         csv_path=heads,
+        run_report=run / "darcywarp_report.json",
         shape=model["shape"],
         metres_per_unit=factor,
         setup=Path(model["prepared"]),
