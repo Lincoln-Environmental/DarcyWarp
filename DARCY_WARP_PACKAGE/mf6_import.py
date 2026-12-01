@@ -1664,6 +1664,9 @@ def _import_solver_options(*, model, device, precision, solver_options):
     overrides = dict(solver_options or {})
     override_cudss_order = "sfr_cudss_first" in overrides
     sfr_cudss_first = overrides.pop("sfr_cudss_first", False)
+    graph_override = overrides.pop("npf_use_cuda_graph", None)
+    if graph_override is not None and not isinstance(graph_override, bool):
+        raise ValueError("npf_use_cuda_graph must be True or False")
     override_cycle = "npf_cycle_kind" in overrides
     cycle_kind = overrides.pop("npf_cycle_kind", None)
     options = dict(saved["solve"], npf_preconditioner="kcycle", npf_krylov_method="fgmres")
@@ -1695,6 +1698,10 @@ def _import_solver_options(*, model, device, precision, solver_options):
         if options.get("npf_preconditioner") not in (None, "kcycle"):
             raise ValueError("npf_cycle_kind requires the multigrid preconditioner")
         options["npf_kcycle_controls"] = replace(options["npf_kcycle_controls"], cycle_kind=cycle_kind)
+    if graph_override is not None:
+        if options.get("npf_preconditioner") not in (None, "kcycle"):
+            raise ValueError("npf_use_cuda_graph requires the multigrid preconditioner")
+        options["npf_kcycle_controls"] = replace(options["npf_kcycle_controls"], use_cuda_graph=graph_override)
     if options.get("npf_newton_controls") is None:
         newton = NPF662NewtonControls(**saved["newton"])
         if steady_convertible:
@@ -2032,12 +2039,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     family = profile_family(convertible=bool(convertible.any()),
                             steady=all(not transient for transient, _ in model.periods),
                             packages={package.package_type for package in model.packages})
+    if closure == "qualified" and options["npf_newton_controls"].ims_outer_dvclose is not None:
+        raise ValueError("Use closure='mf6' and outer_head_change_limit to select IMS stopping")
     authored_outer_dvclose = outer_dvclose
     if closure == "mf6":
         if outer_head_change_limit is not None:
             outer_dvclose = float(outer_head_change_limit)
         if outer_dvclose is None:
-            raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
+            raise ValueError("This prepared model has no IMS head-change limit. Supply outer_head_change_limit in model units or recompile from the MF6 workspace.")
         options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
     steady_newton = options["npf_newton_controls"]
     if leading_steady and convertible.any() and not explicit_newton:

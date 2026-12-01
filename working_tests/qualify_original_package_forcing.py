@@ -67,7 +67,7 @@ if __name__ == "__main__":
     os.environ.setdefault('DARCY_FLOAT', 'float64')
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
     root = Path(__file__).resolve().parents[1]
-    saved = json.loads((root / 'working_tests/npf_ghb_five_level_controls.json').read_text())
+    saved = json.loads((root / 'DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json').read_text())
     original = NPF662NewtonControls()
     qualified = NPF662NewtonControls(**saved['newton'])
     full_step_cap = 1.e6

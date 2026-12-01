@@ -1062,7 +1062,7 @@ def test_import_benchmark_profile_and_overrides(tmp_path):
                                              precision="mixed_fast", solver_options=None)
     assert profile == "npf_ghb_five_level_controls.json"
     root = Path(__file__).resolve().parents[1]
-    expected = json.loads((root / "working_tests" / profile).read_text())
+    expected = json.loads((root / "DARCY_WARP_PACKAGE" / "solver_profiles" / profile).read_text())
     for name, value in expected["solve"].items():
         assert options[name] == value
     for name, value in expected["newton"].items():
@@ -1079,6 +1079,11 @@ def test_import_benchmark_profile_and_overrides(tmp_path):
     assert overridden["npf_kcycle_controls"].cycle_kind == "v"
     assert options["npf_kcycle_controls"].cycle_kind == "k"
     assert overridden["npf_kcycle_controls"].levels == options["npf_kcycle_controls"].levels
+    _, changed = _import_solver_options(model=model, device="cuda:0", precision="mixed_fast",
+                                        solver_options={"npf_cycle_kind": "v", "npf_use_cuda_graph": False})
+    base = asdict(options["npf_kcycle_controls"])
+    assert asdict(changed["npf_kcycle_controls"]) == dict(base, cycle_kind="v", use_cuda_graph=False)
+    assert changed["npf_newton_controls"] == options["npf_newton_controls"]
     assert not options["npf_newton_controls"].sfr_cudss_first
     assert overridden["npf_newton_controls"].sfr_cudss_first
     for name, value in expected["newton"].items():

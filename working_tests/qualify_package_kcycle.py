@@ -382,7 +382,7 @@ def qualify_history(*, fields, saved, controls, repeats, output, device, raw_con
 if __name__ == "__main__":
     os.environ.setdefault('DARCY_FLOAT', 'float64')
     root = Path(__file__).resolve().parents[1]
-    saved = json.loads((root / 'working_tests/npf_ghb_five_level_controls.json').read_text())
+    saved = json.loads((root / 'DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json').read_text())
     from sanity_3d_controls import read_profiles
     profile = read_profiles(root=root)['steady']['fast']
     direct_controls = {key: value for key, value in profile.items() if key in

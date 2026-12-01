@@ -330,7 +330,7 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
 def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
     from working_tests.qualify_package_kcycle import options_for
 
-    profile_path = Path(__file__).resolve().parents[1]/"working_tests"/"npf_ghb_five_level_controls.json"
+    profile_path = Path(__file__).resolve().parents[1]/"DARCY_WARP_PACKAGE"/"solver_profiles"/"npf_ghb_five_level_controls.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     options = options_for(saved=profile, state="current", precision="float32", preconditioner="kcycle",
         graphs=graphs, optimized=True, line_smoother="jacobi", levels=5)

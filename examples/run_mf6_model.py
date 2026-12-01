@@ -1,32 +1,40 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Run a supported existing MODFLOW 6 model using DarcyWarp.
+"""Compile a structured MF6 workspace and execute its portable DarcyWarp setup."""
 
-Edit the explicit paths and device below, then run from the repository root:
-python -m examples.run_mf6_model
-"""
-
+from argparse import ArgumentParser
 from pathlib import Path
 
 from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+
+def execute_prepared(*, setup, output, device, cycle):
+    """Run every original timestep and write the MF6-compatible head history.
+
+    :param setup: Compiled DarcyWarp model file.
+    :param output: Directory for this run.
+    :param device: Warp device, for example cpu or cuda:0.
+    :param cycle: Explicit multigrid cycle.
+    :return: Accepted timestep count.
+    """
+    report = run_mf6_model(
+        model_directory=setup,
+        output_directory=output,
+        device=device,
+        solver_options={"npf_cycle_kind": cycle},
+    )
+    return report["accepted_steps"]
 
 
 if __name__ == "__main__":
-    archive = Path("USGS_examples")
-    case_name = "0101_0102_0103_0105_MF6_SS_Unconfined_250"
-    model_directory = archive / "models.01" / case_name
-    output_directory = archive / "models.01" / "outputs" / "mf6_import"
-    reference_head_file = archive / "outputs.01" / f"outputs.{case_name}" / f"{case_name}.hds"
-    device = "cuda:0"
-
-    report = run_mf6_model(
-        model_directory=model_directory,
-        output_directory=output_directory,
-        device=device,
-        reference_head_file=reference_head_file,
-        overwrite=True,
-        ignore_inactive_boundaries=True,
-    )
-
-    print(f"Accepted steps: {report['accepted_steps']}")
-    print(f"Run time: {report['run_seconds']:.3f} s")
-    print(f"Head output: {report['head_file']}")
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("setup", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--compile-from", type=Path, metavar="MF6_WORKSPACE")
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--cycle", choices=("k", "v"), default="k")
+    args = parser.parse_args()
+    if args.compile_from is not None:
+        prepare_mf6_setup(model_directory=args.compile_from, setup_file=args.setup)
+    accepted = execute_prepared(setup=args.setup, output=args.output, device=args.device, cycle=args.cycle)
+    print(f"Accepted {accepted} timesteps. Heads are in {args.output / 'darcywarp.hds'}.")
