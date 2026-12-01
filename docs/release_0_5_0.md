@@ -10,7 +10,7 @@
 | Stream routing | Parallel rectangular CUDA path, ordered endpoint checks, general routing, tabular cross-sections, storage, evaporation, diversions, status and accepted channel state. | Includes failed independent reach evaluation under IMS |
 | MF6 and prepared models | Validated structured GWF importer, portable setup v1, bounded output, restart, diagnostics, head and package-budget audits. | Installed wheel ran a prepared 100-step well fixture without FloPy |
 | Production defaults | Packaged profile resources; qualified physical policy, mixed-fast, supported CUDA graphs, K-cycle, resident CUDA transient state and bounded head buffers. Explicit cycle, precision, graph and policy overrides. | Numerical and reporting tests |
-| Regional checks | Full Humboldt and Long Island; Zell 0414_0415; official three-layer transient, well reduction and confined shared-start. | Results below; Long Island native comparison in progress |
+| Regional checks | Full Humboldt and Long Island; Zell 0414_0415; official three-layer transient, well reduction and confined shared-start. | Complete, including all 181 native Long Island head and listing records |
 | Documentation and licensing | README, CHANGELOG, CITATION, Sphinx, installation, runnable example and USGS attributions. | Review branch only |
 | Review and publication | Merge, tag, reconcile dev and remove temporary branch. | Requires explicit approval |
 

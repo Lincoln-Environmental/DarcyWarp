@@ -192,7 +192,7 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
     report_path = run / "darcywarp_report.json"
     heads = resolved_path(path=candidate_head if candidate_head is not None else run / "darcywarp.hds")
     distinct_paths(setup=setup, candidate=heads, report=report_path, rates=destination)
-    provenance = dict(version=3, run=str(run), setup=identity(path=setup),
+    provenance = dict(version=4, run=str(run), setup=identity(path=setup),
                       heads=identity(path=heads), alternative=candidate_head is not None,
                       report=identity(path=report_path))
     report = json.loads(report_path.read_bytes())
@@ -260,7 +260,10 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
         raise ValueError("Verification inputs changed while reconstructing rates")
     write_record(path=destination, data=dict(setup_id=prepared.id, provenance=provenance,
                                              rates_digest=json_digest(value=rows), origin_verification=scope,
-                                             physical_model_id=prepared.physical_id, steps=rows))
+                                             physical_model_id=prepared.physical_id,
+                                             model_verification=("physical digest" if report.get("physical_model_id")
+                                                                 else "historical prepared setup UUID only"),
+                                             steps=rows))
     return rows
 
 

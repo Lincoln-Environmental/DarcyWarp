@@ -162,6 +162,14 @@ def test_gross_package_exchange_and_physical_identity(tmp_path, pinned_mf6, solv
             np.testing.assert_allclose(rows[0]["rates"][name], [10., 10.])
             np.testing.assert_allclose(native[1, 1][name], [10., 10.])
     assert identities[0] == identities[1]
+    dry = tmp_path / "two-cell-reference.hds"
+    dry.write_bytes(_record(heads=[10., 1e30], period=1))
+    partial = run_mf6_model(model_directory=setup, output_directory=tmp_path / "partial-reference",
+                            device=solver_device, reference_head_file=dry, verbose=False)
+    assert partial["head_comparison"][0]["rmse"] == 0.
+    assert partial["head_comparison"][0]["compared_cells"] == 1
+    assert partial["reference_comparison"]["status"] == "partial_coverage"
+    assert partial["reference_comparison"]["unmatched_active_sentinels"] == 1
     native[1, 1].pop("GHB")
     native[1, 1].instances.pop("GHB")
     output = tmp_path / "partial.csv"

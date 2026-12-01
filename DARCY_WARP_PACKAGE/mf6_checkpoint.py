@@ -218,6 +218,8 @@ class RunCheckpoint:
             metadata = json.loads(data["metadata"].item())
             if metadata["version"] != 2 or metadata["identity"] != self.identity:
                 raise ValueError("Checkpoint does not match the physical model or output policy; legacy checkpoints lack verifiable identity")
+            if set(data.files) - {"metadata"} != set(metadata.get("state_sha256", {})):
+                raise ValueError("Incomplete committed checkpoint payload")
             for key in set(data.files) - {"metadata"}:
                 if sha256(np.ascontiguousarray(data[key])).hexdigest() != metadata["state_sha256"].get(key):
                     raise ValueError("Corrupt committed checkpoint state")
@@ -236,7 +238,8 @@ class RunCheckpoint:
             if state is None:
                 if settings["storage_weight"] is not None:
                     raise ValueError("Missing checkpoint channel storage")
-            elif state.network_id != network.fingerprint or state.upstream.size != len(network.reaches):
+            elif (settings["storage_weight"] is None or state.network_id != network.fingerprint
+                  or state.upstream.size != len(network.reaches)):
                 raise ValueError("Checkpoint channel network or state shape differs")
         head_end = metadata["head_end"]
         journal_end = metadata["journal_end"]

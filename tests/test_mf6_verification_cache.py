@@ -96,6 +96,11 @@ def test_budget_cache_binds_setup_report_and_alternative(tmp_path, monkeypatch):
     path.write_text(json.dumps(report))
     updated = mf6_budgets.cache_rates(**args)
     assert updated[0]["rates"]["WEL"][0] == result[0]["rates"]["WEL"][0] + 1.
+    altered = bytearray(alternate.read_bytes())
+    altered[-1] ^= 1
+    alternate.write_bytes(altered)
+    with pytest.raises(ValueError, match="digest differs"):
+        mf6_budgets.cache_rates(**args, candidate_head=alternate)
     alternate.write_bytes(alternate.read_bytes()[:-1])
     with pytest.raises(ValueError, match="size differs"):
         mf6_budgets.cache_rates(**args, candidate_head=alternate)

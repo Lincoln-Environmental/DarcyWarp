@@ -311,6 +311,7 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
     metadata.update(id=uuid4().hex, backtracking=backtracking, outer_dvclose=outer_dvclose, gross_budget_version=1)
     database.execute('INSERT INTO setup VALUES (?)', (_json_bytes(value=metadata),))
     count = 0
+    previous_encoded = None
     for kper, kstp, encoded, diagnostics in _forcing_records(
             model=model, schedules=schedules, values=values, ignore_inactive_boundaries=ignore_inactive_boundaries):
         if not kstp or encoded is not previous_encoded:

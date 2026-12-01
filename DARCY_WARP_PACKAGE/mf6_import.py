@@ -1800,10 +1800,11 @@ class _ImportProgress:
               f"{event}{': ' + suffix if suffix else ''}", flush=True)
 
 
-def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None):
+def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None, setup_file=None):
     """Prepare the files owned by the import driver.
 
     :param output: Resolved output directory.
+    :param setup_file: Prepared input to protect from output aliasing.
     :param overwrite: Replace existing run files when explicitly enabled.
     :param resume: Reopen the checkpoint and partial outputs in this directory.
     :param existing_heads: Optional accepted prefix to copy into a fresh run.
@@ -1814,7 +1815,7 @@ def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None
                   ("darcywarp.hds", "darcywarp.hds.partial", "darcywarp_report.json",
                    "darcywarp_rejected.npz", "darcywarp_checkpoint.npz", "darcywarp_steps.jsonl"))
     from DARCY_WARP_PACKAGE.file_identity import distinct_paths
-    distinct_paths(existing_head=existing_heads, reference_head=reference_head_file,
+    distinct_paths(setup=setup_file, **{"Reference head file": reference_head_file, "Existing head prefix": existing_heads},
                    **{path.name: path for path in paths})
     if resume:
         if overwrite or existing_heads is not None:
@@ -2150,7 +2151,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         prefix_scope = verify_history(path=prefix, report=origin)
     head_path, partial_path, report_path, rejected_path, _, _ = _prepare_run_outputs(
         output, overwrite=overwrite, resume=resume, existing_heads=existing_heads,
-        reference_head_file=reference_head_file)
+        reference_head_file=reference_head_file, setup_file=source if prepared is not None else None)
     checkpoint = RunCheckpoint(output=output, model=model, physical_id=physical_id,
                                stream_settings=stream_settings, head_interval=head_output_interval)
 
