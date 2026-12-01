@@ -66,6 +66,35 @@ def _tuples(value):
     return value
 
 
+def _encoded_value(*, value):
+    """Encode one input identically for compilation and workspace identity.
+
+    :param value: Array or JSON-compatible physical field.
+    :return: Storage kind, uncompressed bytes and binary digest.
+    """
+    if isinstance(value, np.ndarray):
+        buffer = io.BytesIO()
+        np.save(buffer, value, allow_pickle=False)
+        kind, raw = 'array', buffer.getvalue()
+    else:
+        kind, raw = 'json', _json_bytes(value=value)
+    digest = sha256(kind.encode())
+    digest.update(raw)
+    return kind, raw, digest.digest()
+
+
+class _InputDigests:
+    """Hash original imported values without compressing or storing a second model."""
+
+    def write(self, *, value):
+        """Return the content key used by the prepared forcing schema.
+
+        :param value: Translated physical input.
+        :return: Hexadecimal input digest.
+        """
+        return _encoded_value(value=value)[2].hex()
+
+
 class _SetupValues:
     """Store deduplicated arrays and boundary records as bounded-size values."""
 
@@ -79,13 +108,7 @@ class _SetupValues:
         :param value: A NumPy array or a JSON-compatible boundary record.
         :return: Content identifier.
         """
-        if isinstance(value, np.ndarray):
-            buffer = io.BytesIO()
-            np.save(buffer, value, allow_pickle=False)
-            kind, raw = 'array', buffer.getvalue()
-        else:
-            kind, raw = 'json', _json_bytes(value=value)
-        key = sha256(kind.encode() + raw).digest()
+        kind, raw, key = _encoded_value(value=value)
         if key not in self.cache and self.database.execute(
                 'SELECT 1 FROM values_by_digest WHERE digest = ?', (key,)).fetchone() is None:
             self.database.execute('INSERT INTO values_by_digest VALUES (?, ?, ?)',
@@ -177,6 +200,89 @@ def _write_forcing(*, values, forcing):
     return dict(groundwater=groundwater, channels=channels)
 
 
+def _physical_header(*, model, schedules, values, ignore_inactive_boundaries):
+    """Describe static physical inputs independently of their source path.
+
+    :param model: Imported groundwater geometry and physical properties.
+    :param schedules: Original package definitions and channel geometry.
+    :param values: Content-addressed value writer.
+    :param ignore_inactive_boundaries: Excluded-cell import policy.
+    :return: Metadata common to raw and prepared inputs.
+    """
+    static = {name: values.write(value=getattr(model, name))
+              for name in _STATIC_ARRAYS if getattr(model, name) is not None}
+    packages = [dict(package_type=package.package_type, package_name=package.package_name)
+                for package in model.packages]
+    channels = [dict(network=_network_spec(network=controls['network']), storage_weight=controls['storage_weight'])
+                for package, _, controls in schedules if package.package_type == 'sfr']
+    return dict(name=model.name, shape=model.shape, dx=model.dx, dy=model.dy,
+                    length_units=model.length_units, time_units=model.time_units,
+                    newton_under_relaxation=model.newton_under_relaxation,
+                    periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
+                    arrays=static, packages=packages, channels=channels,
+                    ignore_inactive_boundaries=ignore_inactive_boundaries)
+
+
+def _forcing_records(*, model, schedules, values, ignore_inactive_boundaries):
+    """Translate the complete authored forcing and time grid.
+
+    :param model: Imported physical grid.
+    :param schedules: Parsed package inputs, including resolved external fields.
+    :param values: Content-addressed value writer.
+    :param ignore_inactive_boundaries: Excluded-cell policy.
+    :return: Iterator of period, step, encoded input identifiers and diagnostics.
+    """
+    from DARCY_WARP_PACKAGE.mf6_import import _has_timestep_forcing, _stress_period
+
+    elapsed = 0.
+    for kper, (transient, lengths) in enumerate(model.periods):
+        varying = _has_timestep_forcing(model=model, schedules=schedules, kper=kper)
+        for kstp, length in enumerate(lengths):
+            end = elapsed + float(length)
+            if not kstp or varying:
+                diagnostics = {}
+                forcing = _stress_period(model=model, schedules=schedules, kper=kper,
+                    ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
+                    time_window=(elapsed, end))
+                inputs = _write_forcing(values=values, forcing=forcing)
+                encoded = _json_bytes(value=inputs)
+            yield kper, kstp, encoded, diagnostics
+            elapsed = end
+
+
+def _physical_digest(*, metadata, records):
+    """Hash the physical schema and the ordered forcing content identifiers.
+
+    :param metadata: Static setup metadata, including referenced array hashes.
+    :param records: Ordered period, step and forcing content references.
+    :return: Versioned SHA-256 identity shared by equivalent imports.
+    """
+    header = dict(metadata)
+    for key in ("id", "backtracking", "outer_dvclose", "gross_budget_version"):
+        header.pop(key, None)
+    digest = sha256(b"DarcyWarp physical inputs v1\0")
+    digest.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
+    for period, step, inputs in records:
+        digest.update(_json_bytes(value=[period, step]))
+        digest.update(sha256(inputs).digest())
+    return "sha256-v1:" + digest.hexdigest()
+
+
+def workspace_physical_id(*, model, schedules, ignore_inactive_boundaries):
+    """Identify the resolved inputs through the same schema used by the compiler.
+
+    :param model: Validated imported model.
+    :param schedules: Original parsed forcing schedules.
+    :param ignore_inactive_boundaries: Explicit excluded-cell policy.
+    :return: Location-independent physical identity.
+    """
+    values = _InputDigests()
+    args = dict(model=model, schedules=schedules, values=values,
+                ignore_inactive_boundaries=ignore_inactive_boundaries)
+    return _physical_digest(metadata=_physical_header(**args),
+                            records=((period, step, encoded) for period, step, encoded, _ in _forcing_records(**args)))
+
+
 def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_boundaries, outer_dvclose=None):
     """Compile model geometry and forcing over the original MF6 timeline.
 
@@ -188,8 +294,6 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
     :param ignore_inactive_boundaries: Explicit import-time repair for invalid list entries.
     :return: Number of compiled timesteps.
     """
-    from DARCY_WARP_PACKAGE.mf6_import import _has_timestep_forcing, _stress_period
-
     database.executescript(f'''
         PRAGMA application_id = {_APPLICATION_ID};
         PRAGMA user_version = {_FORMAT_VERSION};
@@ -202,38 +306,20 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
         ) WITHOUT ROWID;
     ''')
     values = _SetupValues(database=database)
-    static = {name: values.write(value=getattr(model, name))
-              for name in _STATIC_ARRAYS if getattr(model, name) is not None}
-    packages = [dict(package_type=package.package_type, package_name=package.package_name)
-                for package in model.packages]
-    channels = [dict(network=_network_spec(network=controls['network']), storage_weight=controls['storage_weight'])
-                for package, _, controls in schedules if package.package_type == 'sfr']
-    metadata = dict(id=uuid4().hex, name=model.name, shape=model.shape, dx=model.dx, dy=model.dy,
-                    length_units=model.length_units, time_units=model.time_units,
-                    newton_under_relaxation=model.newton_under_relaxation,
-                    periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
-                    arrays=static, packages=packages, channels=channels, backtracking=backtracking, outer_dvclose=outer_dvclose,
-                    ignore_inactive_boundaries=ignore_inactive_boundaries)
+    metadata = _physical_header(model=model, schedules=schedules, values=values,
+                                ignore_inactive_boundaries=ignore_inactive_boundaries)
+    metadata.update(id=uuid4().hex, backtracking=backtracking, outer_dvclose=outer_dvclose, gross_budget_version=1)
     database.execute('INSERT INTO setup VALUES (?)', (_json_bytes(value=metadata),))
-    elapsed = 0.
     count = 0
-    for kper, (transient, lengths) in enumerate(model.periods):
-        varying = _has_timestep_forcing(model=model, schedules=schedules, kper=kper)
-        for kstp, length in enumerate(lengths):
-            end = elapsed + float(length)
-            if not kstp or varying:
-                diagnostics = {}
-                forcing = _stress_period(model=model, schedules=schedules, kper=kper,
-                    ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
-                    time_window=(elapsed, end))
-                inputs = _write_forcing(values=values, forcing=forcing)
-                encoded = _json_bytes(value=inputs)
-                database.execute('INSERT INTO forcing (inputs) VALUES (?) ON CONFLICT(inputs) DO NOTHING', (encoded,))
-                forcing_id, = database.execute('SELECT id FROM forcing WHERE inputs = ?', (encoded,)).fetchone()
-            database.execute('INSERT INTO steps VALUES (?, ?, ?, ?)',
-                             (kper, kstp, forcing_id, _json_bytes(value=diagnostics)))
-            elapsed = end
-            count += 1
+    for kper, kstp, encoded, diagnostics in _forcing_records(
+            model=model, schedules=schedules, values=values, ignore_inactive_boundaries=ignore_inactive_boundaries):
+        if not kstp or encoded is not previous_encoded:
+            database.execute('INSERT INTO forcing (inputs) VALUES (?) ON CONFLICT(inputs) DO NOTHING', (encoded,))
+            forcing_id, = database.execute('SELECT id FROM forcing WHERE inputs = ?', (encoded,)).fetchone()
+        previous_encoded = encoded
+        database.execute('INSERT INTO steps VALUES (?, ?, ?, ?)',
+                         (kper, kstp, forcing_id, _json_bytes(value=diagnostics)))
+        count += 1
     database.commit()
     return count
 
@@ -288,9 +374,11 @@ class PreparedSetup:
         with closing(self._connect()) as database:
             values = _SetupValues(database=database)
             metadata = json.loads(database.execute('SELECT metadata FROM setup').fetchone()[0])
+            self.physical_id = self._stored_physical_id(database=database, metadata=metadata)
             arrays = {name: values.read(digest=metadata['arrays'][name]) if name in metadata['arrays'] else None
                       for name in _STATIC_ARRAYS}
         self.id = metadata['id']
+        self.gross_budget_version = metadata.get('gross_budget_version')
         self.backtracking = _tuples(value=metadata['backtracking'])
         self.outer_dvclose = metadata.get('outer_dvclose')
         self.ignore_inactive_boundaries = metadata['ignore_inactive_boundaries']
@@ -309,6 +397,18 @@ class PreparedSetup:
         if next(channels, None) is not None:
             raise ValueError('DarcyWarp setup SFR network count differs from the package count')
 
+    @staticmethod
+    def _stored_physical_id(*, database, metadata):
+        """Identify static fields and ordered forcing in the same database snapshot.
+
+        :param database: Read-only SQLite transaction.
+        :param metadata: Static setup metadata.
+        :return: Content identity.
+        """
+        records = database.execute("SELECT period, step, inputs FROM steps JOIN forcing "
+                                   "ON forcing.id=steps.forcing_id ORDER BY period, step")
+        return _physical_digest(metadata=metadata, records=records)
+
     def _connect(self):
         """Open and check the DarcyWarp single-file format.
 
@@ -316,6 +416,7 @@ class PreparedSetup:
         """
         database = sqlite3.connect(f'{self.path.as_uri()}?mode=ro', uri=True)
         try:
+            database.execute("BEGIN")
             application, = database.execute('PRAGMA application_id').fetchone()
             version, = database.execute('PRAGMA user_version').fetchone()
             if application != _APPLICATION_ID or version != _FORMAT_VERSION:
@@ -333,9 +434,10 @@ class PreparedSetup:
         :return: Step reader that returns native arguments and input diagnostics.
         """
         with closing(self._connect()) as database:
-            stored_id = json.loads(database.execute('SELECT metadata FROM setup').fetchone()[0])['id']
-            if stored_id != self.id:
-                raise ValueError('DarcyWarp setup was replaced during run initialisation')
+            metadata = json.loads(database.execute("SELECT metadata FROM setup").fetchone()[0])
+            current = self._stored_physical_id(database=database, metadata=metadata)
+            if metadata["id"] != self.id or current != self.physical_id:
+                raise ValueError("DarcyWarp setup was replaced during run initialisation")
             yield _PreparedForcing(database=database, schedules=self.schedules, routing_backend=routing_backend)
 
 

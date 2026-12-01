@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Recover accepted states of a workspace run from its output journal."""
 
+from hashlib import sha256
+from DARCY_WARP_PACKAGE.file_identity import update_digest
 import json
 import math
 import os
@@ -115,13 +117,36 @@ class RunCheckpoint:
     Resuming truncates uncommitted tails before appending new timesteps.
     """
 
-    def __init__(self, *, output, model, source, setup_id=None):
+    def __init__(self, *, output, model, physical_id, stream_settings, head_interval):
+        """Bind accepted state to all physical inputs and its output schedule.
+
+        :param output: Run directory.
+        :param model: Validated imported model.
+        :param physical_id: Digest of static fields and the entire forcing timeline.
+        :param stream_settings: Ordered stream networks and storage options.
+        :param head_interval: Output stride for accepted heads.
+        :return: None.
+        """
         self.path = output / "darcywarp_checkpoint.npz"
         self.journal = output / "darcywarp_steps.jsonl"
-        self.identity = dict(workspace=str(source), model=model.name, shape=list(model.shape))
-        if setup_id is not None:
-            self.identity.pop("workspace")
-            self.identity["setup_id"] = setup_id
+        self.model = model
+        self.stream_settings = stream_settings
+        self.identity = dict(physical_model_id=physical_id, shape=list(model.shape), head_interval=head_interval)
+        self.prefixes = {}
+
+    def _prefix_digest(self, *, name, stream, end):
+        """Extend the in-memory hash of the committed stream bytes.
+
+        :param name: Stream identifier.
+        :param stream: Open binary update stream.
+        :param end: End of the committed range.
+        :return: SHA-256 of this prefix.
+        """
+        offset, digest = self.prefixes.get(name, (0, sha256()))
+        stream.seek(offset)
+        update_digest(stream=stream, digest=digest, size=end-offset)
+        self.prefixes[name] = (end, digest)
+        return digest.hexdigest()
 
     def save(self, *, stream, journal, record, head, channel_states):
         """Commit one accepted timestep after both output streams are durable.
@@ -151,15 +176,20 @@ class RunCheckpoint:
         for handle in (stream, journal):
             handle.flush()
             os.fsync(handle.fileno())
-        metadata = dict(version=1, identity=self.identity, head_end=stream.tell(),
+        metadata = dict(version=2, identity=self.identity, head_end=stream.tell(),
                         journal_end=journal.tell(),
                         channels=[state.network_id if state is not None else None
                                   for state in channel_states])
-        payload = dict(metadata=json.dumps(metadata), head=head)
+        metadata["head_sha256"] = self._prefix_digest(name="head", stream=stream, end=metadata["head_end"])
+        metadata["journal_sha256"] = self._prefix_digest(name="journal", stream=journal, end=metadata["journal_end"])
+        payload = dict(head=head)
         for index, state in enumerate(channel_states):
             if state is not None:
                 payload[f"upstream_{index}"] = state.upstream
                 payload[f"downstream_{index}"] = state.downstream
+        metadata["state_sha256"] = {key: sha256(np.ascontiguousarray(value)).hexdigest()
+                                    for key, value in payload.items()}
+        payload["metadata"] = json.dumps(metadata)
         staging = NamedTemporaryFile(dir=self.path.parent, delete=False)
         temporary = Path(staging.name)
         try:
@@ -186,8 +216,11 @@ class RunCheckpoint:
         """
         with np.load(self.path, allow_pickle=False) as data:
             metadata = json.loads(data["metadata"].item())
-            if metadata["version"] != 1 or metadata["identity"] != self.identity:
-                raise ValueError("Checkpoint does not match this MF6 workspace or DarcyWarp setup")
+            if metadata["version"] != 2 or metadata["identity"] != self.identity:
+                raise ValueError("Checkpoint does not match the physical model or output policy; legacy checkpoints lack verifiable identity")
+            for key in set(data.files) - {"metadata"}:
+                if sha256(np.ascontiguousarray(data[key])).hexdigest() != metadata["state_sha256"].get(key):
+                    raise ValueError("Corrupt committed checkpoint state")
             head = data["head"]
             states = tuple(
                 None if network is None else ChannelState(
@@ -196,14 +229,45 @@ class RunCheckpoint:
                 for index, network in enumerate(metadata["channels"]))
         if list(head.shape) != self.identity["shape"] or not np.all(np.isfinite(head)):
             raise ValueError("Invalid checkpoint head grid")
+        if np.any(np.abs(head[self.model.active]) >= 1e20):
+            raise ValueError("Invalid active checkpoint head")
+        for state, settings in zip(states, self.stream_settings, strict=True):
+            network = settings["network"]
+            if state is None:
+                if settings["storage_weight"] is not None:
+                    raise ValueError("Missing checkpoint channel storage")
+            elif state.network_id != network.fingerprint or state.upstream.size != len(network.reaches):
+                raise ValueError("Checkpoint channel network or state shape differs")
         head_end = metadata["head_end"]
         journal_end = metadata["journal_end"]
         if stream.seek(0, os.SEEK_END) < head_end or journal.seek(0, os.SEEK_END) < journal_end:
             raise ValueError("Checkpoint references missing head or journal data")
+        self.prefixes.clear()
+        for name, handle, end in (("head", stream, head_end), ("journal", journal, journal_end)):
+            if type(end) is not int or end < 0 or self._prefix_digest(name=name, stream=handle, end=end) != metadata[name+"_sha256"]:
+                raise ValueError(f"Invalid committed {name} prefix")
         journal.seek(0)
         records = [json.loads(line) for line in journal.read(journal_end).splitlines()]
         if not records:
             raise ValueError("Checkpoint references an empty timestep journal")
+        from DARCY_WARP_PACKAGE.mf6_import import _checkpoint_position
+        _checkpoint_position(model=self.model, steps=records)
+        stream.seek(0)
+        total = sum(len(lengths) for _, lengths in self.model.periods)
+        for index, record in enumerate(records, start=1):
+            if record["converged"] is not True:
+                raise ValueError("Unaccepted timestep in checkpoint journal")
+            if record["kstp"] == 1:
+                period_time = 0.
+            period_time += record["dt"]
+            if index % self.identity["head_interval"] == 0 or index == total or record.get("recovered_from_heads"):
+                stored = read_accepted_head(stream=stream, model=self.model, kstp=record["kstp"],
+                                            kper=record["kper"], pertim=period_time, totim=record["totim"])
+                if stored is None or (index == len(records) and not np.array_equal(
+                        stored[self.model.active], head[self.model.active])):
+                    raise ValueError("Checkpoint accepted state differs from committed head history")
+        if stream.tell() != head_end:
+            raise ValueError("Checkpoint output offsets differ from the committed timeline")
         stream.seek(head_end)
         journal.seek(journal_end)
         stream.truncate()
