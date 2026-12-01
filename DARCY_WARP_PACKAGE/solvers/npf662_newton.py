@@ -2806,8 +2806,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
                 **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
         except SFRConvergenceError as error:
-            checks = dict(independent_accepted=False, ungrounded_current_components=0,
-                          requested_thresholds_met=False, sfr_convergence_error=str(error))
+            checks = dict(independent_accepted=False, input_valid=False,
+                          boundary_condition_valid=False, physical_metrics_valid=False,
+                          ungrounded_current_components=None, requested_thresholds_met=False,
+                          sfr_convergence_error=str(error))
             reason = 'sfr_reach_convergence_failed'
         if streams:
             from DARCY_WARP_PACKAGE.physics.sfr import audit_stream_endpoint
@@ -2838,6 +2840,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if ims_stream_changes is not None:
         checks.update(ims_sfr_stage_change=float(ims_stream_changes[0]),
                       ims_sfr_inflow_change_length=float(ims_stream_changes[1]))
+    checks['stopping_policy'] = 'mf6' if controls.ims_outer_dvclose is not None else 'qualified'
     checks['production_accepted'] = production_accepted
     checks['accepted'] = accepted
     converged=bool(accepted and device_passed)

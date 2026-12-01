@@ -1658,8 +1658,9 @@ def _import_solver_options(*, model, device, precision, solver_options):
         profile = "npf_runtime_controls.json"
     else:
         profile = "npf_confined_runtime_controls.json"
-    path = Path(__file__).resolve().parents[1] / "working_tests" / profile
-    saved = json.loads(path.read_text())
+    from DARCY_WARP_PACKAGE.solver_profiles import load_controls
+
+    saved = load_controls(name=profile)
     overrides = dict(solver_options or {})
     override_cudss_order = "sfr_cudss_first" in overrides
     sfr_cudss_first = overrides.pop("sfr_cudss_first", False)
@@ -2026,6 +2027,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                               precision=precision, solver_options=options)
     leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                            if transient), 0)
+    from DARCY_WARP_PACKAGE.solver_profiles import profile_family
+
+    family = profile_family(convertible=bool(convertible.any()),
+                            steady=all(not transient for transient, _ in model.periods),
+                            packages={package.package_type for package in model.packages})
     authored_outer_dvclose = outer_dvclose
     if closure == "mf6":
         if outer_head_change_limit is not None:
@@ -2294,7 +2300,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         np.savez(rejected_path, **rejected)
                         failed = dict(model=model.name, shape=list(model.shape),
                             device=device, precision_profile=precision,
-                            benchmark_profile=profile, resolved_solver_controls=resolved,
+                            benchmark_profile=profile, production_profile=family, stopping_policy=closure,
+                  resolved_solver_controls=resolved,
                             initial_hydraulic_state=initial_diagnostics,
                             accepted_steps=len(steps), steps=steps, converged=False,
                             excluded_boundary_entries=excluded_boundaries,
@@ -2419,7 +2426,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   model_construction_seconds=import_seconds + model_assignment_seconds,
                   head_output_seconds=output_seconds,
                   precision_profile=precision,
-                  benchmark_profile=profile, resolved_solver_controls=resolved,
+                  benchmark_profile=profile, production_profile=family, stopping_policy=closure,
+                  resolved_solver_controls=resolved,
                   initial_hydraulic_state=initial_diagnostics,
                   ignore_inactive_boundaries=bool(ignore_inactive_boundaries),
                   excluded_boundary_entries=excluded_boundaries,
