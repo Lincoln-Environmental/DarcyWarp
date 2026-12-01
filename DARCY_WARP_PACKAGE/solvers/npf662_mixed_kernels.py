@@ -20,17 +20,25 @@ def cast_coefficients(source: wp.array(dtype=wp.float64), out: wp.array(dtype=wp
 
 @wp.kernel
 def scaled_rhs(vector: wp.array(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
-    free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float32)):
+    free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float32),
+    slots: wp.array(dtype=wp.int32), compact: bool):
     i = wp.tid()
     out[i] = wp.float32(0.)
     if free[i] != 0:
-        out[i] = wp.float32(vector[i]*diagonal[i])
+        slot = i
+        if compact:
+            slot = slots[i]
+        out[i] = wp.float32(vector[slot]*diagonal[i])
 
 
 @wp.kernel
-def cast_correction(source: wp.array(dtype=wp.float32), out: wp.array(dtype=wp.float64)):
-    i = wp.tid()
-    out[i] = wp.float64(source[i])
+def cast_correction(source: wp.array(dtype=wp.float32), out: wp.array(dtype=wp.float64),
+                    rows: wp.array(dtype=wp.int32), compact: bool):
+    slot = wp.tid()
+    row = slot
+    if compact:
+        row = rows[slot]
+    out[slot] = wp.float64(source[row])
 
 
 @wp.kernel

@@ -212,6 +212,22 @@ def nl_exact_storage_kernel(
     total_out[j, i] = WP_FLOAT(sy_term + ss_term)
 
 
+@wp.struct
+class StreamRows:
+    """Optional volumetric exchange and groundwater balance reductions."""
+
+    enabled: int
+    exchange: wp.array(dtype=wp.vec4d)
+    labels: wp.array(dtype=wp.int32)
+    components: wp.array(dtype=wp.vec4d)
+    invalid: wp.array(dtype=wp.int32)
+    failed: wp.array(dtype=wp.int32)
+    cell_flows: wp.array2d(dtype=wp.float64)
+    relative: wp.float64
+    head_tolerance: wp.float64
+    epsilon: wp.float64
+
+
 @wp.kernel
 def nl_residual_kernel(
     head: wp.array(dtype=WP_FLOAT, ndim=2),
@@ -239,6 +255,7 @@ def nl_residual_kernel(
     area: wp.float64,
     inv_dt: wp.float64,
     has_storage: int,
+    streams: StreamRows,
     F_out: wp.array(dtype=WP_FLOAT, ndim=2),
     rTr_buf: wp.array(dtype=wp.float64, ndim=1),
     Fmax_buf: wp.array(dtype=wp.float64, ndim=1),
@@ -391,7 +408,7 @@ def nl_residual_kernel(
     # Retain the legacy steady pin only without transient storage. An
     # isolated transient cell has zero physical flow, not a head-dependent sink.
     flow_Ah = wp.float64(0.0)
-    if sum_T < _NL_TINY and has_storage == 0:
+    if sum_T < _NL_TINY and has_storage == 0 and streams.enabled == 0:
         flow_Ah = hC
     else:
         flow_Ah = sum_T * hC
@@ -406,6 +423,9 @@ def nl_residual_kernel(
 
     # Exact convertible storage flux (zero-floor physical saturation).
     storage_flux = wp.float64(0.0)
+    storage_diagonal = wp.float64(0.0)
+    storage_operand = wp.float64(0.0)
+    storage_restraint = wp.float64(0.0)
     if has_storage != 0:
         hp = wp.float64(head_prev[j, i])
         ss_f = wp.float64(ss)
@@ -440,6 +460,17 @@ def nl_residual_kernel(
                 phi_old = wp.float64(0.5) * ss_f * thk * thk + ss_f * thk * (rel_old - thk)
         ss_term = (phi_new - phi_old) * wp.float64(area) * wp.float64(inv_dt)
         storage_flux = sy_term + ss_term
+        if streams.enabled != 0:
+            capacity = (sy + ss * thk) * area * inv_dt
+            storage_operand = capacity * (wp.abs(hC) + wp.abs(hp))
+            if hC != hp:
+                storage_diagonal = storage_flux / (hC - hp)
+            else:
+                storage_diagonal = capacity
+            if rel_new > wp.float64(0.) and rel_new < thk:
+                storage_restraint = (sy + ss * rel_new) * area * inv_dt
+            elif rel_new > thk:
+                storage_restraint = ss * thk * area * inv_dt
 
     # Sources: signed recharge/well field + GHB external-head inflow + gated
     # DRN/RIV boundary inflows.
@@ -447,6 +478,76 @@ def nl_residual_kernel(
     ghb_source = C_gh * wp.float64(gh_head[j, i])
 
     F = flow_Ah + storage_flux - recharge - ghb_source - drn_source - riv_source
+    if streams.enabled != 0:
+        cell = j * nx + i
+        stream = streams.exchange[cell]
+        q_e = T_e * (hC - hE)
+        q_w = T_w * (hC - hW)
+        q_n = T_n * (hC - hN)
+        q_s = T_s * (hC - hS)
+        ghb_out = C_gh * (hC - wp.float64(gh_head[j, i]))
+        drn_out = C_drn * (hC - wp.float64(drn_elev[j, i]))
+        riv_out = C_riv * hC - riv_source
+        external = storage_flux - recharge + ghb_out + drn_out + riv_out + stream[0]
+        F = q_e + q_w + q_n + q_s + external
+        gross = (wp.abs(recharge) + wp.abs(storage_flux) + wp.abs(ghb_out)
+                 + wp.abs(drn_out) + wp.abs(riv_out) + stream[2] + stream[3])
+        operand = (storage_operand + C_gh * (wp.abs(hC) + wp.abs(wp.float64(gh_head[j, i])))
+                   + C_drn * (wp.abs(hC) + wp.abs(wp.float64(drn_elev[j, i])))
+                   + C_riv * wp.abs(hC) + wp.abs(riv_source))
+        operand_e = T_e * (wp.abs(hC) + wp.abs(hE))
+        operand_w = T_w * (wp.abs(hC) + wp.abs(hW))
+        operand_n = T_n * (wp.abs(hC) + wp.abs(hN))
+        operand_s = T_s * (wp.abs(hC) + wp.abs(hS))
+        local_gross = gross + wp.abs(q_e) + wp.abs(q_w) + wp.abs(q_n) + wp.abs(q_s)
+        local_operand = operand + operand_e + operand_w + operand_n + operand_s
+        local_limit = wp.float64(0.5) * streams.relative * local_gross
+        if storage_diagonal > wp.float64(0.) and (recharge != wp.float64(0.) or stream[2] + stream[3] > wp.float64(0.)):
+            local_limit = wp.min(local_limit, storage_diagonal * streams.head_tolerance)
+        if not wp.isfinite(F) or wp.abs(F) > local_limit + wp.float64(4.) * streams.epsilon * local_operand:
+            wp.atomic_max(streams.invalid, 0, 1)
+        other_restraint = C_gh + C_drn + C_riv + storage_restraint
+        chd_out = wp.float64(0.)
+        chd_in = wp.float64(0.)
+        if i + 1 < nx and dirichlet_mask[j, i + 1] != 0:
+            external += q_e
+            gross += wp.abs(q_e)
+            operand += operand_e
+            other_restraint += T_e
+            chd_out += wp.max(q_e, wp.float64(0.))
+            chd_in += wp.max(-q_e, wp.float64(0.))
+        if i > 0 and dirichlet_mask[j, i - 1] != 0:
+            external += q_w
+            gross += wp.abs(q_w)
+            operand += operand_w
+            other_restraint += T_w
+            chd_out += wp.max(q_w, wp.float64(0.))
+            chd_in += wp.max(-q_w, wp.float64(0.))
+        if j > 0 and dirichlet_mask[j - 1, i] != 0:
+            external += q_n
+            gross += wp.abs(q_n)
+            operand += operand_n
+            other_restraint += T_n
+            chd_out += wp.max(q_n, wp.float64(0.))
+            chd_in += wp.max(-q_n, wp.float64(0.))
+        if j + 1 < ny and dirichlet_mask[j + 1, i] != 0:
+            external += q_s
+            gross += wp.abs(q_s)
+            operand += operand_s
+            other_restraint += T_s
+            chd_out += wp.max(q_s, wp.float64(0.))
+            chd_in += wp.max(-q_s, wp.float64(0.))
+        streams.cell_flows[cell, 0] = recharge
+        streams.cell_flows[cell, 1] = ghb_out
+        streams.cell_flows[cell, 2] = drn_out
+        streams.cell_flows[cell, 3] = riv_out
+        streams.cell_flows[cell, 4] = storage_flux
+        streams.cell_flows[cell, 5] = chd_in
+        streams.cell_flows[cell, 6] = chd_out
+        wp.atomic_add(streams.components, streams.labels[cell], wp.vec4d(
+            external, gross, operand, other_restraint))
+        if streams.failed[0] != 0:
+            F = wp.float64(wp.inf)
     F_out[j, i] = WP_FLOAT(F)
     wp.atomic_add(rTr_buf, 0, F * F)
     wp.atomic_max(Fmax_buf, 0, wp.abs(F))
@@ -598,6 +699,7 @@ def nl_jacobian_vector_kernel(
     area: wp.float64,
     inv_dt: wp.float64,
     has_storage: int,
+    streams: StreamRows,
     Jv_out: wp.array(dtype=WP_FLOAT, ndim=2),
     nx: int,
     ny: int,
@@ -778,7 +880,9 @@ def nl_jacobian_vector_kernel(
                 flow_sum = flow_sum + cr
                 result = result + cr * v_c
 
-    if flow_sum < _NL_TINY and has_storage == 0:
+    if streams.enabled != 0:
+        result += streams.exchange[j * nx + i][1] * v_c
+    elif flow_sum < _NL_TINY and has_storage == 0:
         result = v_c
 
     # Exact convertible storage derivative.  Sy follows clipped physical
@@ -801,3 +905,34 @@ def nl_jacobian_vector_kernel(
         result = result + (wp.float64(sy) * ds_phys + dphi) * wp.float64(area) * wp.float64(inv_dt) * v_c
 
     Jv_out[j, i] = WP_FLOAT(result)
+
+
+@wp.kernel(enable_backward=False)
+def add_stream_diagonal(diagonal: wp.array2d(dtype=WP_FLOAT), streams: StreamRows, nx: int):
+    """Include the standard local SFR derivative in the K-cycle diagonal."""
+    j, i = wp.tid()
+    diagonal[j, i] = WP_FLOAT(wp.float64(diagonal[j, i]) + streams.exchange[j * nx + i][1])
+
+
+@wp.kernel(enable_backward=False)
+def stream_heads_fp64(head: wp.array(dtype=WP_FLOAT), out: wp.array(dtype=wp.float64)):
+    """Stage reduced-precision groundwater heads for FP64 stream routing."""
+    i = wp.tid()
+    out[i] = wp.float64(head[i])
+
+
+@wp.kernel(enable_backward=False)
+def stream_groundwater_budget(streams: StreamRows, totals: wp.array2d(dtype=wp.float64)):
+    """Reduce each free-cell package to incoming and outgoing volumetric rates."""
+    cell = wp.tid()
+    if streams.labels[cell] > 0:
+        for term in range(5):
+            rate = streams.cell_flows[cell, term]
+            if term == 0:
+                rate = -rate
+            wp.atomic_add(totals, term, 0, wp.max(-rate, wp.float64(0.)))
+            wp.atomic_add(totals, term, 1, wp.max(rate, wp.float64(0.)))
+        wp.atomic_add(totals, 5, 0, streams.cell_flows[cell, 5])
+        wp.atomic_add(totals, 5, 1, streams.cell_flows[cell, 6])
+        wp.atomic_add(totals, 6, 0, streams.exchange[cell][2])
+        wp.atomic_add(totals, 6, 1, streams.exchange[cell][3])

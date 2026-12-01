@@ -37,6 +37,7 @@ class ThreeDOperatorSession:
         dy: float,
         dz: float,
         z_interfaces: np.ndarray | None = None,
+        face_dtype=None,
         ghb_conductance=None,
         ghb_head=None,
         ghb_mask=None,
@@ -49,12 +50,23 @@ class ThreeDOperatorSession:
         riv_mask=None,
         drn_entries=None,
         riv_entries=None,
+        reducing_wel_entries=None,
+        evt_entries=None,
+        hfb_entries=None,
+        pass_through=None,
+        vertical_links=None,
     ) -> None:
         self._closed = False
         self.revision = 0
         self.source_revision = 0
+        self.reducing_wel_revision = 0
+        self.evt_revision = 0
         self.operator_revision = 0
         self.topology_revision = 0
+        self.prescribed_revision = 0
+        self.face_revision = 0
+        self.ghb_revision = 0
+        self.drn_riv_revision = 0
         self.dx = float(dx)
         self.dy = float(dy)
         self.z_interfaces = None if z_interfaces is None else np.asarray(z_interfaces,dtype=float).copy()
@@ -63,6 +75,9 @@ class ThreeDOperatorSession:
         self.active = binary_mask(value=active, name="active")
         if self.active.ndim != 3:
             raise ValueError("3D session fields must have shape (nz, ny, nx).")
+        self.face_dtype = NP_FLOAT if face_dtype is None else np.dtype(face_dtype).type
+        self.pass_through = None if pass_through is None else np.array(pass_through, dtype=bool, copy=True)
+        self.vertical_links = vertical_links
         self.faces = self._validated_faces(faces)
         self.bc_mask = binary_mask(value=bc_mask, name="bc_mask")
         self.bc_values = floating_field(value=bc_values, name="bc_values")
@@ -84,6 +99,14 @@ class ThreeDOperatorSession:
             shape=self.shape, active=self.active, fixed=self.bc_mask)
         self.riv_entries = validate_boundary_entries(entries=riv_entries, package='RIV',
             shape=self.shape, active=self.active, fixed=self.bc_mask)
+        self.reducing_wel_entries = validate_boundary_entries(entries=reducing_wel_entries,
+            package='WEL', shape=self.shape, active=self.active, fixed=self.bc_mask)
+        from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
+        self.evt_entries = validate_evt_entries(entries=evt_entries, shape=self.shape,
+                                                active=self.active, fixed=self.bc_mask)
+        self.hfb_entries = hfb_entries
+        self.hfb_base_faces = None
+        self.sfr_packages = ()
         if self.drn_entries is not None and (self.drn_conductance is not None
                 or self.drn_elevation is not None):
             raise ValueError('Supply DRN through dense fields or sparse entries, not both')
@@ -96,11 +119,30 @@ class ThreeDOperatorSession:
         return tuple(int(value) for value in self.active.shape)
 
     def _validated_faces(self, faces):
-        """Check input reciprocity and preserve positive connections at execution precision."""
+        """Check input reciprocity and preserve positive connections at execution precision.
+
+        :param faces: Reciprocal conductance arrays for all six orientations.
+        :return: Solver-owned face coefficients in the selected physical precision.
+        :raises ValueError: If conductances are invalid or lack reciprocal endpoints.
+        """
         if len(faces) != 6 or any(np.asarray(face).dtype.kind not in 'biuf' for face in faces):
             raise ValueError("faces must contain six real numeric arrays")
+        has_links = self.vertical_links is not None and self.vertical_links[0].size > 0
+        if has_links:
+            upper, lower = self.vertical_links
+            zp, zm = np.array(faces[4], order='C'), np.array(faces[5], order='C')
+            coefficient = zp.ravel()[upper]
+            if (np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.)
+                    or not np.array_equal(coefficient, zm.ravel()[lower])):
+                raise ValueError('Pass-through face conductance must be positive and reciprocal')
+            zp.ravel()[upper] = 0.
+            zm.ravel()[lower] = 0.
+            faces = (*faces[:4], zp, zm)
         values = validate_reciprocal_faces(faces=faces, active=self.active, canonicalize=True, copy_arrays=False)
-        stored = tuple(floating_field(value=face, name="face", dtype=NP_FLOAT) for face in values)
+        if has_links:
+            values[4].ravel()[upper] = coefficient
+            values[5].ravel()[lower] = coefficient
+        stored = tuple(floating_field(value=face, name="face", dtype=self.face_dtype) for face in values)
         if any(np.any((face > 0.0) & (narrowed == 0.0)) for face, narrowed in zip(values, stored)):
             raise ValueError("positive face conductances must remain representable in the model dtype.")
         return stored
@@ -140,7 +182,8 @@ class ThreeDOperatorSession:
             raise ValueError("dx, dy, and dz must be positive finite values.")
         if self.z_interfaces is not None:
             from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_geometry
-            self.layer_geometry=layered_geometry(z_interfaces=self.z_interfaces,shape=shape,dx=self.dx,dy=self.dy)
+            self.layer_geometry=layered_geometry(z_interfaces=self.z_interfaces,shape=shape,dx=self.dx,dy=self.dy,
+                active=self.active if self.pass_through is not None else None)
 
     def update_rhs(self, rhs: np.ndarray) -> None:
         self._ensure_open()
@@ -179,6 +222,7 @@ class ThreeDOperatorSession:
             raise ValueError("bc_values must contain finite values.")
         self._validate_prescribed_heads(value)
         self.bc_values[...] = value
+        self.prescribed_revision += 1
         self.operator_revision += 1
         self.revision += 1
 
@@ -196,6 +240,7 @@ class ThreeDOperatorSession:
         else:
             self.ghb_conductance[...] = conductance
             self.ghb_head[...] = head
+        self.ghb_revision += 1
         self.operator_revision += 1
         self.topology_revision += int(topology_changed)
         self.revision += 1
@@ -209,6 +254,29 @@ class ThreeDOperatorSession:
         return (np.zeros(self.active.size, dtype=bool) if self.drn_conductance is None
                 else (self.drn_conductance > 0.).ravel())
 
+    def update_reducing_wel_entries(self, *, entries):
+        """Replace flow-reducing wells for the next solve.
+
+        :param entries: ``(cell, withdrawal, upper, lower)`` records or None.
+        """
+        self._ensure_open()
+        if entries is None and self.reducing_wel_entries is None:
+            return
+        validated = validate_boundary_entries(entries=entries, package='WEL',
+            shape=self.shape, active=self.active, fixed=self.bc_mask)
+        previous = self.reducing_wel_entries
+        same_cells = previous is not None and validated is not None and np.array_equal(
+            previous.flat_cells, validated.flat_cells)
+        if same_cells and all(np.array_equal(getattr(previous, name), getattr(validated, name))
+                for name in ('conductance', 'second_level', 'third_level')):
+            return
+        self.reducing_wel_entries = validated
+        self.reducing_wel_revision += 1
+        self.operator_revision += 1
+        self.revision += 1
+        if not same_cells:
+            self.topology_revision += 1
+
     def _riv_occupancy(self):
         """Flat conducting-cell indicator of the current RIV representation."""
         if self.riv_entries is not None:
@@ -217,6 +285,31 @@ class ThreeDOperatorSession:
             return occupied
         return (np.zeros(self.active.size, dtype=bool) if self.riv_conductance is None
                 else (self.riv_conductance > 0.).ravel())
+
+    def update_evt_entries(self, *, entries):
+        """Replace the EVT stresses for the next solution.
+
+        :param entries: Groundwater EVT entry records, or None to clear them.
+        """
+        from DARCY_WARP_PACKAGE.physics.evt_3d import validate_evt_entries
+
+        self._ensure_open()
+        if entries is None and self.evt_entries is None:
+            return
+        validated = validate_evt_entries(entries=entries, shape=self.shape,
+                                         active=self.active, fixed=self.bc_mask)
+        previous = self.evt_entries
+        same_cells = previous is not None and validated is not None and np.array_equal(
+            previous.cells, validated.cells)
+        if same_cells and all(np.array_equal(getattr(previous, name), getattr(validated, name))
+                for name in ('parameters', 'knot_offsets', 'knots')):
+            return
+        self.evt_entries = validated
+        self.evt_revision += 1
+        self.operator_revision += 1
+        self.revision += 1
+        if not same_cells:
+            self.topology_revision += 1
 
     def update_drn(self, *, drn_conductance, drn_elevation, drn_mask=None):
         """Replace owned dense DRN fields after validating the complete update.
@@ -236,6 +329,7 @@ class ThreeDOperatorSession:
         current = np.zeros(self.active.size, dtype=bool) if conductance is None else (conductance > 0.).ravel()
         self.drn_conductance, self.drn_elevation = conductance, elevation
         self.drn_entries = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -261,6 +355,7 @@ class ThreeDOperatorSession:
         current = np.zeros(self.active.size, dtype=bool) if conductance is None else (conductance > 0.).ravel()
         self.riv_conductance, self.riv_stage, self.riv_bottom = conductance, stage, bottom
         self.riv_entries = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -286,6 +381,7 @@ class ThreeDOperatorSession:
             current[validated.flat_cells] = True
         self.drn_entries = validated
         self.drn_conductance = self.drn_elevation = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -311,6 +407,7 @@ class ThreeDOperatorSession:
             current[validated.flat_cells] = True
         self.riv_entries = validated
         self.riv_conductance = self.riv_stage = self.riv_bottom = None
+        self.drn_riv_revision += 1
         self.operator_revision += 1
         self.revision += 1
         if not np.array_equal(previous, current):
@@ -327,6 +424,7 @@ class ThreeDOperatorSession:
                                for old, value in zip(self.faces, values))
         for old, value in zip(self.faces, values):
             old[...] = value
+        self.face_revision += 1
         self.operator_revision += 1
         self.topology_revision += int(topology_changed)
         if topology_changed:
@@ -362,6 +460,8 @@ class ThreeDOperatorSession:
         if implementation_mode not in {"classic", "fast"}:
             raise ValueError("implementation must be 'classic' or 'fast'.")
         if implementation_mode == "fast":
+            if np.dtype(self.face_dtype) != np.dtype(np.float64):
+                raise ValueError("Legacy fast 3D requires FP64 face fields")
             if solver_name != "kcycle":
                 raise ValueError("implementation='fast' currently supports solver='kcycle' only.")
             if bool(solve_kwargs.pop("unconfined", False)):
