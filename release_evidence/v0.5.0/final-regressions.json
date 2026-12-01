@@ -99,5 +99,21 @@
     "warning_labels": [
       "solver='unconfined_fas' is experimental and not validated for production runs."
     ]
+  },
+  "supplemental_regional_cpu": {
+    "tested_revision": "ecca2ce",
+    "execution_scope": "Separate retained 2D truth and 52-period replay suite started before the final MF6 importer corrections. The 2D numerical execution code exercised here is unchanged.",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 7,
+    "seconds": 2775.653,
+    "warnings": 53,
+    "summary": "========= 7 passed, 268 deselected, 53 warnings in 2775.65s (0:46:15) ==========",
+    "skips": [],
+    "warning_labels": [
+      "solver='unconfined_fas' is experimental and not validated for production runs."
+    ]
   }
 }
