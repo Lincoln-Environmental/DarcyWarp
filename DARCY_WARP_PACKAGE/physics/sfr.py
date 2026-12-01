@@ -3,7 +3,6 @@
 
 Adapted from USGS MODFLOW 6.6.2 (CC0-1.0), gwf-sfr.f90,
 submodules/gwf-sfr-steady.f90 and ModelUtilities/GwfSfrCommon.f90.
-Legacy SFR2 infiltration equations are from MODFLOW-2005 gwf2sfr7.f.
 See docs/SFR_PORT.md for the source map, restrictions and verification status.
 
 All flows are volumes/time. Exchange is positive from aquifer to stream,
@@ -387,63 +386,8 @@ def kinematic_storage(aa, ab, ac, ad, length, dt, courant):
     return 0.5 * ((ac + ad) - (aa + ab)) * length / dt
 
 
-def sfr2_unsat_bottom_flow(depth, bed_k, unsat_k, wet_perimeter, bed_thickness,
-                           max_area, length, flow_check, wave_counts, max_waves,
-                           ntrail, old_bottom_flow, near_zero):
-    """Port of legacy CALCUNSATFLOBOT, not an unsaturated routing solver.
-
-    :param depth: Stream depth.
-    :param bed_k: Effective streambed conductivity.
-    :param unsat_k: Saturated vertical conductivity beneath stream.
-    :param wet_perimeter: Wetted perimeter.
-    :param bed_thickness: Streambed thickness.
-    :param max_area: Maximum infiltration area.
-    :param length: Reach length.
-    :param flow_check: Native flow-change tolerance.
-    :param wave_counts: Number of waves in each unsaturated column.
-    :param max_waves: Allocated maximum wave count.
-    :param ntrail: Native number of trailing-wave increments.
-    :param old_bottom_flow: Previously calculated bed-bottom flow.
-    :param near_zero: Native NEARZERO threshold.
-    :return: Streambed-bottom flow before wave propagation [L3/T].
-    """
-    area = wet_perimeter * length
-    flow = min(bed_k * (1.0 + depth / bed_thickness) * area, unsat_k * max_area)
-    if abs(flow) > 1.0e-30:
-        if abs((flow - old_bottom_flow) / area) <= flow_check:
-            flow = old_bottom_flow
-        for count in wave_counts:
-            if count > max_waves - (2 * ntrail + 1):
-                flow = 0.0
-    if flow - flow_check < near_zero:
-        flow = 0.0
-    return flow
 
 
-def sfr2_rectangular_infiltration(depth, bed_k, unsat_k, bed_thickness,
-                                  wet_perimeter, length, flow, bottom_flow):
-    """Port of CALC_UNSAT_INFIL ICALC=1 seepage calculation.
-
-    :param depth: Stream depth.
-    :param bed_k: Effective streambed conductivity.
-    :param unsat_k: Saturated vertical conductivity beneath stream.
-    :param bed_thickness: Streambed thickness.
-    :param wet_perimeter: Wetted perimeter.
-    :param length: Reach length.
-    :param flow: Available stream discharge.
-    :param bottom_flow: Result of sfr2_unsat_bottom_flow.
-    :return: Unsaturated-column surface flux [L/T], not aquifer recharge.
-    """
-    if bottom_flow <= 0.0 or flow <= 0.0:
-        return 0.0
-    area = wet_perimeter * length
-    if area <= 0.0:
-        raise ValueError("Positive wetted area required")
-    if unsat_k <= bed_k:
-        seepage = unsat_k
-    else:
-        seepage = bed_k * (1.0 + depth / bed_thickness)
-    return min(seepage, flow / area)
 
 
 @dataclass(frozen=True)
