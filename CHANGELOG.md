@@ -7,6 +7,16 @@ release milestones selected from the recorded main history, not releases
 published on those original dates. Historical snapshots retain their original
 source, documentation, licences and validation evidence.
 
+## v0.5.0
+
+- Import structured, single-GWF MF6 workspaces. Compile forcing, immutable topology and original model fields into portable version-1 `.dw` files. Support bounded head output, checkpoints and restart.
+- Couple two- and three-dimensional groundwater to SFR, including channel storage, tabular cross-sections, diversions and independent endpoint checks. Extend groundwater forcing with EVT/EVTA, HFB, TS6, auxiliary multipliers and head-dependent WEL extraction.
+- Retain K-cycle as the general default. Support explicit V-cycle and graph controls, compact Krylov vectors, conditional CUDA FGMRES, cached vertical factors across pass-through cells and persistent transient storage state.
+- Ship the qualified solver controls, public head and package-budget comparisons and an installable Python wheel. Reports identify the numerical stopping policy independently of verification mode.
+- Preserve qualified physical closure by default and expose optional MF6 outer head-change stopping for interoperability. The native stream audit rejects failed evaluations with a diagnostic reason.
+
+See the [release qualification and migration inventory](docs/release_0_5_0.md).
+
 ## v0.4.1
 
 Numerical maintenance release of the fast MF6 6.6.2 NPF/STO backend.

@@ -2,7 +2,7 @@
 
 **Fast structured groundwater flow on CPUs and NVIDIA GPUs.**
 
-Software version: **0.4.1** · [Releases](https://github.com/Lincoln-Environmental/DarcyWarp/releases) · [Changelog](CHANGELOG.md).
+Software version: **0.5.0** · [Releases](https://github.com/Lincoln-Environmental/DarcyWarp/releases) · [Changelog](CHANGELOG.md).
 
 [![CI](https://github.com/Lincoln-Environmental/DarcyWarp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lincoln-Environmental/DarcyWarp/actions/workflows/ci.yml)
 [![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/Licence-AGPL--3.0--or--later-163b4c)](LICENSE)
@@ -15,13 +15,7 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
-The current package release adds explicit 2D/3D WEL and native 3D DRN/RIV to
-the fast `mf6_6_6_2_npf` formulation, together with sparse multi-entry
-boundaries, accepted exchange/source budgets and independent transient source
-schedules. It also makes K-cycle-preconditioned FGMRES the nonlinear 3D NPF
-default and consolidates numerical qualification into 100 maintained cases.
-See the [concise release summary](source/package_audit.rst) for the inherited
-bug fixes, evidence scope and remaining limitations.
+Version 0.5.0 imports structured MODFLOW 6 groundwater workspaces, compiles portable `.dw` models and couples groundwater to native streamflow routing on CPU or CUDA. The NPF/STO solver retains the v0.4.1 dry-cell and preconditioner fixes. Mixed-fast precision and K-cycle are the production defaults. V-cycle is an explicit alternative. [MF6, stream routing and configuration guide](source/mf6_interoperability.rst)
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The
@@ -125,6 +119,8 @@ See [2D solver selection](source/capabilities.rst),
 validation details. Transformed terrain remains experimental on `dev`.
 
 ## Quick start
+
+For an installed solver, run `python -m pip install .` from the checkout. Use `python -m pip install '.[mf6]'` on the machine preparing MF6 inputs. A prepared `.dw` file runs with the base installation. Python 3.12 was used for release qualification. [Manually executable example](examples/run_mf6_model.py)
 
 ### 1. Create the environment
 
