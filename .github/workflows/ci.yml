@@ -42,12 +42,15 @@ jobs:
           path: wheel-check/
 
   installed-wheel:
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
     needs: smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - uses: actions/download-artifact@v4
         with:
           name: installed-wheel

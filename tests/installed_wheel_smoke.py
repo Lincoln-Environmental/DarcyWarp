@@ -22,6 +22,10 @@ def verify_installation(*, setup, reference, output, expected_steps, maximum_err
     :param maximum_error_m: Maximum permitted head error in metres.
     :return: Worst head discrepancy in metres.
     """
+    from DARCY_WARP_PACKAGE.validation.ghb_mf6_parity import file_digest
+    import hashlib
+
+    assert file_digest(path=reference) == hashlib.sha256(reference.read_bytes()).hexdigest()
     assert callable(create_solver)
     assert find_spec("flopy") is None
     assert find_spec("working_tests") is None
