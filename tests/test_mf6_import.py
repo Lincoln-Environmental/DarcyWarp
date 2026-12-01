@@ -1549,6 +1549,8 @@ def test_authored_outer_closure_prepared(tmp_path, solver_device, override):
     endpoints = [row["physical_acceptance"] for row in report["steps"]]
     assert len(endpoints) == 4
     assert report["resolved_solver_controls"]["authored_outer_dvclose"] == .2
+    assert report["stopping_policy"] == "mf6"
+    assert all(row["stopping_policy"] == "mf6" and not row["strict_policy_accepted"] for row in endpoints)
     expected_limit = .2 if override is None else override
     assert all(row["accepted"] and row["ims_outer_dvclose"] == expected_limit for row in endpoints)
     assert any(row["ims_closed"] for row in endpoints)

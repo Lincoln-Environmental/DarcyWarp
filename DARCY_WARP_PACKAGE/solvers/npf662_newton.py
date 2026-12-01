@@ -2840,6 +2840,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if ims_stream_changes is not None:
         checks.update(ims_sfr_stage_change=float(ims_stream_changes[0]),
                       ims_sfr_inflow_change_length=float(ims_stream_changes[1]))
+    checks['strict_policy_accepted'] = bool(accepted and controls.ims_outer_dvclose is None)
     checks['stopping_policy'] = 'mf6' if controls.ims_outer_dvclose is not None else 'qualified'
     checks['production_accepted'] = production_accepted
     checks['accepted'] = accepted
