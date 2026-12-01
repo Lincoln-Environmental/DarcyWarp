@@ -91,6 +91,7 @@ class NPF662NewtonControls:
 
 class NPF662Workspace:
     def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None):
+        self.use_cuda_graphs = getattr(model, "_use_cuda_graphs", True)
         self.device=model.device;self.shape=case.active.shape;self.n=case.active.size;self.closed=False
         self.restart=restart;self.active_snapshot=case.active.copy();self.fixed_snapshot=case.fixed.copy()
         self.relaxation = None
@@ -297,7 +298,7 @@ class NPF662Workspace:
                 operator=LinearOperator(shape=(self.n,self.n),dtype=wp.float64,device=wp.get_device(ident=self.device),matvec=self.matvec)
                 preconditioner=LinearOperator(shape=(self.n,self.n),dtype=wp.float64,device=wp.get_device(ident=self.device),matvec=self.precondition)
                 self.krylov=TerrainGMRES3D(A=operator,b=self.rhs,x=self.delta,M=preconditioner,restart=self.restart,
-                    maxiter=max(krylov_budget,1),tol=0.,atol=1e-12,check_every=self.restart)
+                    maxiter=max(krylov_budget,1),tol=0.,atol=1e-12,check_every=self.restart, use_cuda_graph=self.use_cuda_graphs)
         return reused
 
     def compatible(self,*,model,case,restart):
@@ -678,7 +679,7 @@ class NPF662Workspace:
             if router is None:
                 inputs = package.router_inputs(mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
                     section_points=points, section_offsets=offsets, edge_weights=weights)
-                router = SFRRouter(device=self.device, use_graph=package.use_graph, **inputs)
+                router = SFRRouter(device=self.device, use_graph=self.use_cuda_graphs and package.use_graph, **inputs)
                 if package.routing_backend == 'cpu' and router.device.is_cuda:
                     router.enable_host_routing(router=SFRRouter(device='cpu', use_graph=False, **inputs))
             elif previous is not package:
@@ -1233,7 +1234,7 @@ class NPF662Workspace:
         if not self.reuse_trial_state:
             wp.copy(dest=self.head,src=self.trial)
             return self.evaluate(trial=False,linearize=True)
-        if wp.get_device(ident=self.device).is_cuda and not self.commit_graph_failed:
+        if self.use_cuda_graphs and wp.get_device(ident=self.device).is_cuda and not self.commit_graph_failed:
             if self.commit_graph is None:
                 try:
                     with wp.ScopedCapture(device=self.device) as capture:
@@ -1967,7 +1968,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         workspace.flexible.invalidate_graphs()
     workspace.device_tiled = tiled
     workspace.device_arnoldi=device_native or tiled
-    workspace.fgmres_graphs = workspace.device_arnoldi and wp.get_device(ident=model.device).is_cuda
+    workspace.fgmres_graphs = workspace.use_cuda_graphs and workspace.device_arnoldi and wp.get_device(ident=model.device).is_cuda
     workspace.device_native=device_native
     workspace.reuse_trial_state=controls.reuse_trial_state
     workspace.roundoff_acceptance=roundoff_acceptance

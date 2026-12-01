@@ -1264,7 +1264,8 @@ class SFRRouter:
             ordered = wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device)
             self.groups = [(ordered, self.count)]
             return
-        if self.graph_enabled and self.rectangular_levels is not None and len(levels) >= 64:
+        if (self.graph_enabled and self.rectangular_levels is not None and len(levels) >= 64
+                and wp.is_conditional_graph_supported()):
             from .sfr_parallel import ParallelInlets, doubled_paths
 
             factors = doubled_paths(predecessors=predecessors, path_limit=32 * self.count)

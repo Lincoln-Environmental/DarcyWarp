@@ -1901,7 +1901,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
-                  outer_head_change_limit=None):
+                  outer_head_change_limit=None, use_cuda_graphs=True):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -1910,6 +1910,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param precision: 'mixed_fast' (FP32 K-cycle, FP64 physical state) or
         'float64' (FP64 K-cycle and physical state). Explicit solver options
         override the corresponding profile controls.
+    :param use_cuda_graphs: Permit CUDA graph capture and replay for this run, including
+        linear solves, Newton commits and stream routing. False takes precedence over package options.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
         first on CUDA, or ``npf_cycle_kind='v'`` to select V-cycle. These settings
@@ -1966,6 +1968,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         if (closure != "mf6" or not np.isfinite(outer_head_change_limit)
                 or outer_head_change_limit <= 0.):
             raise ValueError("An outer head-change override requires MF6 closure and a positive finite limit")
+    if not isinstance(use_cuda_graphs, bool):
+        raise ValueError("use_cuda_graphs must be True or False")
     options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
@@ -2035,6 +2039,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     explicit_newton = options.get("npf_newton_controls") is not None
     profile, options = _import_solver_options(model=model, device=device,
                                               precision=precision, solver_options=options)
+    if not use_cuda_graphs and options.get("npf_kcycle_controls") is not None:
+        options["npf_kcycle_controls"] = replace(options["npf_kcycle_controls"], use_cuda_graph=False)
     leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                            if transient), 0)
     from DARCY_WARP_PACKAGE.solver_profiles import profile_family
@@ -2131,6 +2137,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy,
                                device=device, formulation="mf6_6_6_2_npf",
                                implementation="fast", solver="kcycle") as solver:
+            solver._use_cuda_graphs = use_cuda_graphs
             solver._mf6_newton_under_relaxation = model.newton_under_relaxation
             solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
             if closure == "mf6":
@@ -2432,7 +2439,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             output_seconds += history.output_seconds
         if stream_history is not None:
             stream_history.publish(steps=steps)
-    report = dict(model=model.name, shape=list(model.shape), device=device,
+    report = dict(model=model.name, shape=list(model.shape), device=device, use_cuda_graphs=use_cuda_graphs,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
                   model_construction_seconds=import_seconds + model_assignment_seconds,

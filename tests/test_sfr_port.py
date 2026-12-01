@@ -335,7 +335,7 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, in
 
 @pytest.mark.parametrize('device', ['cpu', 'cuda:0'])
 @pytest.mark.parametrize('storage,tabular', [(False, False), (True, False), (False, True), (True, True)])
-def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular):
+def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular, monkeypatch):
     """Verify coupled heads, routed flow and source ownership across stress periods.
 
     :param pinned_mf6: MODFLOW 6.6.2 executable.
@@ -449,6 +449,29 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
             for name in ('stage', 'exchange', 'outlet', 'storage_volume'):
                 np.testing.assert_allclose(actual['sfr_reaches']['stream'][name],
                                            expected['sfr_reaches']['stream'][name], atol=1.e-8, rtol=0.)
+
+
+    if device.startswith("cuda") and not storage and not tabular:
+        def forbidden_graph(*args, **kwargs):
+            """Fail on an attempted capture or replay, including swallowed driver failures."""
+            pytest.fail("Warp graph operation called during a graph-disabled coupled run")
+
+        graphless = tmp_path / "ordinary-cuda"
+        with monkeypatch.context() as guard:
+            guard.setattr(wp, "ScopedCapture", forbidden_graph)
+            guard.setattr(wp, "capture_begin", forbidden_graph)
+            guard.setattr(wp, "capture_launch", forbidden_graph)
+            ordinary = run_mf6_model(model_directory=native, output_directory=graphless,
+                                     device=device, use_cuda_graphs=False, verbose=False,
+                                     detailed_diagnostics=True)
+        assert ordinary["use_cuda_graphs"] is False
+        with flopy.utils.HeadFile(graphless / "darcywarp.hds", precision="double") as history:
+            np.testing.assert_allclose(history.get_alldata(), heads, atol=1.e-8, rtol=0.)
+        for actual, expected in zip(ordinary["steps"], report["steps"], strict=True):
+            assert actual["physical_acceptance"]["accepted"]
+            for field in ("stage", "exchange", "outlet"):
+                np.testing.assert_allclose(actual["sfr_reaches"]["stream"][field],
+                                           expected["sfr_reaches"]["stream"][field], atol=1.e-8, rtol=0.)
 
 
 def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_device):
