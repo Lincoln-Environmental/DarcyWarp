@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """FP64 Warp counterpart of physics.sfr.
 
-The scalar equations are translated from USGS MF6 6.6.2 (CC0-1.0)
-and legacy MODFLOW-2005 SFR2. See docs/SFR_PORT.md.
+The scalar equations are translated from USGS MF6 6.6.2 (CC0-1.0). See docs/SFR_PORT.md.
 """
 from __future__ import annotations
 

@@ -84,10 +84,4 @@ kernels adapt the groundwater EVT equations in `gwf-evt.f90`.
 carry the AGPL-3.0-or-later licence. The upstream CC0-1.0 attribution and USGS
 licence qualifications are described above.
 
-The legacy SFR2 bed infiltration, eight-point compartment allocation and
-unsaturated wave routing also reference
-the official USGS MODFLOW-NWT 1.3.0 source, `src/gwf2sfr7_NWT.f`, at
-[commit d21872ae](https://github.com/MODFLOW-ORG/mfnwt/blob/d21872ae899b2401680a7213211f774443521853/src/gwf2sfr7_NWT.f).
-The NWT repository declares [CC0](https://github.com/MODFLOW-ORG/mfnwt#disclaimer).
-See [the SFR verification report](docs/SFR_PORT.md) for the sources, numerical
-scope and remaining work.
+The release includes the MF6 SFR implementation. The experimental MODFLOW-NWT SFR2 unsaturated routing port is maintained on the development branch.

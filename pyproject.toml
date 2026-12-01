@@ -9,7 +9,7 @@ description = "Structured groundwater flow and coupled streamflow routing with W
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0-or-later"}
-dependencies = ["numpy", "scipy", "warp-lang==1.17.0", "nvtx"]
+dependencies = ["numpy", "scipy", "pandas", "warp-lang==1.17.0", "nvtx"]
 
 [project.optional-dependencies]
 mf6 = ["flopy"]

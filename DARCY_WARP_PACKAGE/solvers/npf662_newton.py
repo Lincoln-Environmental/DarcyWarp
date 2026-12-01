@@ -2859,7 +2859,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             bool(predictor_continuation and reference.dt == checkpoint[1]))
     if not device_passed and accepted:reason='device_acceptance_failed'
     if not converged and reason=='converged':reason='independent_acceptance_failed' if independent_performed else 'device_certificate_failed'
-    if checks['ungrounded_current_components']>0:reason='ungrounded_saturation_components'
+    ungrounded_components = checks['ungrounded_current_components']
+    if ungrounded_components is not None and ungrounded_components > 0:
+        reason = 'ungrounded_saturation_components'
     result=dict(converged=converged,stop_reason='converged' if converged else reason,outer_iterations=len(history),
         krylov_iterations=total,jacobian_vector_products=int(workspace.jv_counter.numpy()[0]),
         nonlinear_residual_evaluations=workspace.residual_evaluations,candidate_evaluations=workspace.candidate_evaluations,

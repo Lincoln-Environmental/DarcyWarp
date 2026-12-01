@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Channel checkpoint ownership and native SFR2 initialization checks."""
+"""Channel checkpoint ownership and native SFR endpoint checks."""
 
 from dataclasses import replace
 
@@ -648,31 +648,6 @@ def test_diversion_only_routes_conserve_external_outflow(*, solver_device, rates
         assert result.outlet.sum() == 10.
 
 
-def test_native_sfr2_trailing_wave_initialization(*, solver_device):
-    """Check dry-recession wave grouping and Brooks–Corey velocities.
-
-    :param solver_device: Warp CPU or CUDA fixture device.
-    :return: None.
-    """
-    from DARCY_WARP_PACKAGE.physics.sfr2_waves import initialize_trailing_waves
-
-    previous_theta = .3
-    residual, saturated = .1, .5
-    vertical_k, epsilon = .05, 4.
-    old_flux = vertical_k * ((previous_theta - residual) / (saturated - residual)) ** epsilon
-    counts, waves, flags = initialize_trailing_waves(previous_theta=[previous_theta, previous_theta],
-        new_flux=[0., old_flux - 1.e-12], residual=residual, saturated=saturated,
-        vertical_k=vertical_k, epsilon=epsilon, ntrail=4, device=solver_device)
-    np.testing.assert_array_equal(counts, [4, 1])
-    theta = previous_theta - 1.e-8 - np.array([0., 2., 5., 9.]) * (previous_theta - residual) / 9.
-    theta = np.maximum(theta, residual + 1.e-6)
-    np.testing.assert_allclose(waves[0, :, 0], theta, atol=1.e-14, rtol=0.)
-    relative = (theta - residual) / (saturated - residual)
-    np.testing.assert_allclose(waves[0, :, 1], vertical_k * relative ** epsilon, atol=1.e-14, rtol=0.)
-    np.testing.assert_allclose(waves[0, 0, 2], epsilon * vertical_k * relative[0] ** (epsilon - 1.)
-                               / (saturated - residual), atol=1.e-14, rtol=0.)
-    np.testing.assert_array_equal(waves[0, 1:, 2:], 0.)
-    np.testing.assert_array_equal(flags[0], [[0, 1], [3, 0], [0, 0], [0, 0]])
 
 
 def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
