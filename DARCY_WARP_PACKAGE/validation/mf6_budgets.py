@@ -116,6 +116,42 @@ def solved_rates(*, step, model, previous, head, forcing):
     return rates
 
 
+def native_rates(*, budget, key):
+    """Sum each native package instance and preserve flow directions.
+
+    :param budget: Native groundwater binary budget reader.
+    :param key: Zero-based timestep and period.
+    :return: Recorded package rates, in model volume per time.
+    """
+    aliases = {"RCHA": "RCH", "EVTA": "EVT"}
+    rates = {}
+    for raw_name in budget.get_unique_record_names():
+        name = raw_name.decode().strip()
+        if name in {"FLOW-JA-FACE", "DATA-SAT", "DATA-SPDIS"}:
+            continue
+        for data in budget.get_data(kstpkper=key, text=raw_name):
+            values = data["q"] if data.dtype.names else data
+            kind = aliases.get(name, name)
+            rates[kind] = rates.get(kind, np.zeros(2)) + gross_rates(values=values)
+    return rates
+
+
+def binary_flows(*, path):
+    """Read gross external and storage rates at each recorded native budget time.
+
+    :param path: Double-precision MF6 GWF cell-budget file.
+    :return: Gross flows grouped by one-based stress period and step.
+    """
+    from contextlib import closing
+    from flopy.utils import CellBudgetFile
+
+    with closing(CellBudgetFile(path, precision="double")) as budget:
+        return {
+            (period + 1, step + 1): native_rates(budget=budget, key=(step, period))
+            for step, period in budget.get_kstpkper()
+        }
+
+
 def listing_flows(*, path):
     """Read complete GWF volume-budget tables, adding instances of the same package.
 
@@ -249,7 +285,8 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("setup", type=Path)
     parser.add_argument("run", type=Path)
-    parser.add_argument("listing", type=Path)
+    parser.add_argument("listing", type=Path, help="Native GWF listing or binary budget")
+    parser.add_argument("--binary", action="store_true", help="Read an MF6 cell budget using FloPy")
     parser.add_argument("rates", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--length-unit", required=True)
@@ -261,7 +298,7 @@ if __name__ == "__main__":
     )
     print(
         compare(
-            listing=listing_flows(path=args.listing),
+            listing=binary_flows(path=args.listing) if args.binary else listing_flows(path=args.listing),
             steps=step_rates,
             volume_factor=model_metres**3,
             time_units_per_day=args.time_units_per_day,
