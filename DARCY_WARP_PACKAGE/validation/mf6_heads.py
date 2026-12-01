@@ -8,6 +8,7 @@ from contextlib import closing
 import json
 import sqlite3
 import hashlib
+from DARCY_WARP_PACKAGE.file_identity import distinct_paths, verify_history
 
 from DARCY_WARP_PACKAGE.mf6_setup import resolved_path
 from DARCY_WARP_PACKAGE.validation._provenance import atomic_text, identity, json_digest, receipt, write_record
@@ -17,10 +18,11 @@ import numpy as np
 from DARCY_WARP_PACKAGE.mf6_checkpoint import HEAD_HEADER
 
 
-def dry_geometry(*, setup):
+def dry_geometry(*, setup, include_active=False):
     """Read convertible cells and interfaces without loading solver work arrays.
 
     :param setup: Compiled physical model.
+    :param include_active: Include structured active-cell coverage for strict comparisons.
     :return: Structured cell types and layer interfaces.
     """
     from DARCY_WARP_PACKAGE.mf6_setup import _SetupValues
@@ -32,9 +34,8 @@ def dry_geometry(*, setup):
             database.execute("SELECT metadata FROM setup").fetchone()[0]
         )["arrays"]
         values = _SetupValues(database=database)
-        return values.read(digest=fields["cell_type"]), values.read(
-            digest=fields["interfaces"]
-        )
+        fields_read = (values.read(digest=fields["cell_type"]), values.read(digest=fields["interfaces"]))
+        return (*fields_read, values.read(digest=fields["active"])) if include_active else fields_read
 
 
 def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None, digests=None):
@@ -50,7 +51,7 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None, 
     """
     layers, rows, columns = shape
     squares = maximum = 0.0
-    compared = unmatched = 0
+    compared = unmatched = unmatched_active = 0
     wet_squares = wet_max = mismatch_thickness = 0.0
     wet_count = mismatches = 0
     stamp = None
@@ -85,13 +86,15 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None, 
         valid_left = np.abs(left) < 1.0e20
         valid_right = np.abs(right) < 1.0e20
         unmatched += int(np.count_nonzero(valid_left != valid_right))
-        valid = valid_left & valid_right
+        active = geometry[2][layer-1].ravel() if geometry is not None and len(geometry) == 3 else True
+        unmatched_active += int(np.count_nonzero((valid_left != valid_right) & active))
+        valid = valid_left & valid_right & active
         change = (left[valid] - right[valid]) * metres_per_unit
         compared += change.size
         squares += float(np.dot(change, change))
         maximum = max(maximum, float(np.max(abs(change), initial=0.0)))
         if geometry is not None:
-            types, interfaces = geometry
+            types, interfaces = geometry[:2]
             bottom = interfaces[layer].ravel()[valid]
             top = interfaces[layer - 1].ravel()[valid]
             convertible = types[layer - 1].ravel()[valid] != 0
@@ -123,7 +126,7 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None, 
         kper=stamp[1],
         totim=stamp[3],
         compared_cells=compared,
-        unmatched_sentinels=unmatched,
+        unmatched_sentinels=unmatched, unmatched_active_sentinels=unmatched_active,
         head_rms_m=(squares / compared) ** 0.5,
         head_max_m=maximum,
     )
@@ -192,12 +195,9 @@ def append_completed(
                    else resolved_path(path=run_report))
     if run_report is not None and not report_path.is_file():
         raise FileNotFoundError(report_path)
-    inputs = {native_path, candidate_path, report_path}
-    if setup is not None:
-        inputs.add(resolved_path(path=setup))
-    if csv_path in inputs or receipt_path in inputs:
-        raise ValueError("Choose a separate comparison CSV to preserve the input histories")
-    options = dict(version=2, shape=list(shape), metres_per_unit=metres_per_unit,
+    distinct_paths(native=native_path, candidate=candidate_path, setup=setup, report=report_path,
+                   csv=csv_path, receipt=receipt_path)
+    options = dict(version=4, shape=list(shape), metres_per_unit=metres_per_unit,
                    geometry=identity(path=setup) if setup is not None else None,
                    report=identity(path=report_path) if report_path.is_file() else None)
     saved = receipt(path=receipt_path)
@@ -218,7 +218,7 @@ def append_completed(
         count = len(records)
         for stream in streams:
             stream.seek(count * size)
-        geometry = dry_geometry(setup=setup) if setup is not None and count < end else None
+        geometry = dry_geometry(setup=setup, include_active=True) if setup is not None and count < end else None
         for _ in range(count, end):
             digests = (hashlib.sha256(), hashlib.sha256())
             row = compare_record(geometry=geometry, native=native, candidate=candidate,
@@ -235,8 +235,11 @@ def append_completed(
         report_now = identity(path=report_path) if report_path.is_file() else None
         if report_now != options["report"]:
             raise ValueError("Candidate report changed during comparison")
-    if options["report"] is not None and (saved.get("options") != options or count < end):
+    scope = saved.get("origin_verification", "historical: dimensions and model times only")
+    if options["report"] is not None and (saved.get("options") != options or count < end
+                                             or saved.get("histories") != revisions):
         report = json.loads(report_path.read_bytes())
+        scope = verify_history(path=candidate_path, report=report)
         accepted = {(row["kper"], row["kstp"]): (number, row["totim"])
                     for number, row in enumerate(report["steps"]) if row.get("converged")}
         last = -1
@@ -251,7 +254,7 @@ def append_completed(
             raise ValueError("Candidate report changed during comparison")
     # The receipt is the source of truth. Recreate even a damaged CSV from it.
     write_record(path=receipt_path, data=dict(options=options, histories=revisions,
-                                              records=records, digest=json_digest(value=records)))
+                                              records=records, digest=json_digest(value=records), origin_verification=scope))
     with atomic_text(path=csv_path) as output:
         if records:
             writer = csv.DictWriter(output, fieldnames=list(records[0]["result"]))
@@ -270,8 +273,7 @@ if __name__ == "__main__":
     parser.add_argument("--setup", type=Path, help="Prepared geometry for wet/dry checks")
     parser.add_argument("--run-report", type=Path, help="Original report for a restored candidate")
     args = parser.parse_args()
-    print(
-        append_completed(
+    matched = append_completed(
             native_path=args.native,
             candidate_path=args.candidate,
             csv_path=args.comparison,
@@ -279,4 +281,6 @@ if __name__ == "__main__":
             metres_per_unit=args.metres_per_unit,
             setup=args.setup, run_report=args.run_report,
         )
-    )
+    if not matched:
+        parser.exit(1, "No matched complete head records.\n")
+    print(matched)

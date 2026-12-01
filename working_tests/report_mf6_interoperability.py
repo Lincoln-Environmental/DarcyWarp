@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from working_tests.benchmark_transient_mf6 import metres_per_model_length
+from DARCY_WARP_PACKAGE.file_identity import distinct_paths
 from DARCY_WARP_PACKAGE.validation.mf6_heads import append_completed
 from DARCY_WARP_PACKAGE.validation.mf6_budgets import cache_rates, compare, listing_flows
 from working_tests.prepare_mf6_corpus import write_record
@@ -26,11 +27,19 @@ def summarize(*, heads, budgets, count, steps):
         pairs = list(csv.DictReader(stream))
     with budgets.open(newline="") as stream:
         flows = list(csv.DictReader(stream))
+    budget_keys = set()
+    incomplete = set()
+    binary = False
     water = {}
     gross = {}
     package_passed = True
     for row in flows:
         key = int(row["kper"]), int(row["kstp"])
+        budget_keys.add(key)
+        binary |= row.get("native_coverage") in {"partial_instances", "omitted", "saved"}
+        if not row["native_discrepancy_percent"] or row.get("native_coverage") in {"omitted", "partial_instances"}:
+            incomplete.add(key)
+            continue
         rates = np.array(
             [
                 [
@@ -51,7 +60,8 @@ def summarize(*, heads, budgets, count, steps):
     rms = max((float(row["head_rms_m"]) for row in pairs), default=None)
     peak = max((float(row["head_max_m"]) for row in pairs), default=None)
     unmatched = sum(int(row["unmatched_sentinels"]) for row in pairs)
-    complete = len(pairs) == count and len(water) == count
+    active_unmatched = sum(int(row.get("unmatched_active_sentinels", row["unmatched_sentinels"])) for row in pairs)
+    complete = len(pairs) == count and len(budget_keys) == count
     max_balance = (
         np.max(abs(np.array(list(water.values()))), axis=0) if water else [None, None]
     )
@@ -71,34 +81,35 @@ def summarize(*, heads, budgets, count, steps):
         if complete
         else "awaiting native history",
         head_steps=len(pairs),
-        budget_steps=len(water),
+        budget_steps=len(budget_keys),
+        incomplete_native_budget_steps=len(incomplete),
         accepted_steps=count,
         head_max_m=peak,
         head_rms_m=rms,
         wet_head_max_m=max(
-            (float(row["wet_head_max_m"]) for row in pairs if row["wet_head_max_m"]),
+            (float(row["wet_head_max_m"]) for row in pairs if row.get("wet_head_max_m")),
             default=None,
         ),
         wet_head_rms_m=max(
-            (float(row["wet_head_rms_m"]) for row in pairs if row["wet_head_rms_m"]),
+            (float(row["wet_head_rms_m"]) for row in pairs if row.get("wet_head_rms_m")),
             default=None,
         ),
-        wet_dry_disagreements=sum(int(row["wet_dry_disagreements"]) for row in pairs),
+        wet_dry_disagreements=sum(int(row.get("wet_dry_disagreements", 0)) for row in pairs),
         max_disagreeing_saturated_thickness_m=max(
-            (float(row["max_disagreeing_saturated_thickness_m"]) for row in pairs),
+            (float(row["max_disagreeing_saturated_thickness_m"]) for row in pairs if row.get("max_disagreeing_saturated_thickness_m")),
             default=None,
         ),
         unmatched_head_sentinels=unmatched,
         max_abs_budget_discrepancy_percent=list(max_balance),
-        cumulative_budget_discrepancy_percent=cumulative.tolist(),
+        cumulative_budget_discrepancy_percent=cumulative.tolist() if water and not incomplete else [None, None],
         gates=dict(
             all_original_times_compared=complete,
-            gross_package_tolerance=package_passed if water else None,
-            raw_heads_within_high_accuracy_limits=rms <= 0.0001 and peak <= 0.005
+            gross_package_tolerance=package_passed if water and not incomplete else None,
+            raw_heads_within_high_accuracy_limits=len(pairs) == count and active_unmatched == 0 and rms <= 0.0001 and peak <= 0.005
             if pairs
             else None,
         ),
-        budget_scope="Native listing gross package flows compared with DarcyWarp exchange and independently reconstructed storage. Percentage columns use the MF6 signed global balance convention.",
+        budget_scope="Only saved native binary package records were compared." if binary else "Native listing gross package flows compared with DarcyWarp exchange and independently reconstructed storage. Percentage columns use the MF6 signed global balance convention.",
         head_scope="Raw numerical heads including values below the local cell bottom.",
     )
 
@@ -129,7 +140,12 @@ def report(
     factor = metres_per_model_length(
         units=model["length_units"], unspecified_length_m=None
     )
-    append_completed(
+    distinct_paths(native=native_head, candidate=candidate_head or run / "darcywarp.hds",
+                   listing=native_listing, setup=model["prepared"], report=run / "darcywarp_report.json",
+                   rates=audit / f"{run_key}-rates.json", heads=heads, budgets=budgets,
+                   receipt=heads.with_name(heads.name + ".provenance.json"),
+                   summary=root / "measurements/qualification" / f"{run_key}.json")
+    matched_heads = append_completed(
         native_path=native_head,
         candidate_path=candidate_head or run / "darcywarp.hds",
         csv_path=heads,
@@ -138,6 +154,8 @@ def report(
         metres_per_unit=factor,
         setup=Path(model["prepared"]),
     )
+    if not matched_heads:
+        raise ValueError("No matched complete native and candidate head records")
     steps = cache_rates(
         setup=Path(model["prepared"]),
         run=run,

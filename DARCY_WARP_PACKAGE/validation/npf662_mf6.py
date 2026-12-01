@@ -1,6 +1,7 @@
 """Pinned DIS/NPF writer and physical-flow decoder for Cartesian contract v1."""
 from pathlib import Path
 import hashlib
+from DARCY_WARP_PACKAGE.file_identity import stream_sha256
 import shutil
 import subprocess
 from time import perf_counter
@@ -42,7 +43,7 @@ def pinned_native_executable(*, executable, expected_sha256=None):
     if not path.is_file():
         raise FileNotFoundError(f"Pinned local MF6 unavailable: {path}")
     with path.open("rb") as binary:
-        checksum = hashlib.file_digest(binary, "sha256").hexdigest()
+        checksum = stream_sha256(stream=binary)
     if checksum not in MF6_BUILDS or (expected_sha256 is not None and checksum != expected_sha256):
         raise ValueError(f"Native executable differs from the pinned MF6 contract: sha256={checksum}")
     version = subprocess.check_output([str(path), "-v"], text=True).strip()

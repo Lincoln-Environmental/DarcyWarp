@@ -1,6 +1,7 @@
 """Physical fields and provenance for the steady 2D reference cache."""
 
 import hashlib
+from DARCY_WARP_PACKAGE.file_identity import stream_sha256
 import inspect
 import json
 from tempfile import NamedTemporaryFile
@@ -32,7 +33,7 @@ def steady_reference_fingerprint(*, executable, runner, domain, conductivity, re
     digest.update(json.dumps(controls, sort_keys=True, allow_nan=False).encode())
     digest.update(flopy.__version__.encode())
     with Path(executable).open("rb") as stream:
-        binary_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        binary_sha256 = stream_sha256(stream=stream)
     adapter_file = Path(inspect.getfile(runner))
     identity = dict(reference_schema=2, executable_sha256=binary_sha256, reference_adapter=runner.__qualname__,
         reference_adapter_sha256=hashlib.sha256(adapter_file.read_bytes()).hexdigest(),
@@ -285,5 +286,5 @@ def load_or_run_mf6_truth(
 
 def record_reference(provenance, path, fingerprint):
     with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = stream_sha256(stream=stream)
     provenance.update(path=str(path.resolve()), sha256=digest, fingerprint=fingerprint)

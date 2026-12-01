@@ -97,10 +97,10 @@ def test_budget_cache_binds_setup_report_and_alternative(tmp_path, monkeypatch):
     updated = mf6_budgets.cache_rates(**args)
     assert updated[0]["rates"]["WEL"][0] == result[0]["rates"]["WEL"][0] + 1.
     alternate.write_bytes(alternate.read_bytes()[:-1])
-    with pytest.raises(ValueError, match="Incomplete"):
+    with pytest.raises(ValueError, match="size differs"):
         mf6_budgets.cache_rates(**args, candidate_head=alternate)
-    report["setup_id"] = "different prepared physical model"
+    report["physical_model_id"] = "different prepared physical model"
     path.write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="setup identified"):
+    with pytest.raises(ValueError, match="physical model differs"):
         mf6_budgets.cache_rates(**args)
 

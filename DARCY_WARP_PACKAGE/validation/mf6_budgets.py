@@ -9,6 +9,7 @@ import re
 
 import numpy as np
 
+from DARCY_WARP_PACKAGE.file_identity import distinct_paths, verify_history
 from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
 from DARCY_WARP_PACKAGE.mf6_setup import resolved_path
@@ -96,6 +97,10 @@ def solved_rates(*, step, model, previous, head, forcing):
     return rates
 
 
+class _RecordedRates(dict):
+    """Native CBC amounts with the number of saved instances of each package."""
+
+
 def native_rates(*, budget, key):
     """Sum each native package instance and preserve flow directions.
 
@@ -104,7 +109,8 @@ def native_rates(*, budget, key):
     :return: Recorded package rates, in model volume per time.
     """
     aliases = {"RCHA": "RCH", "EVTA": "EVT"}
-    rates = {}
+    rates = _RecordedRates()
+    rates.instances = {}
     for raw_name in budget.get_unique_record_names():
         name = raw_name.decode().strip()
         if name in {"FLOW-JA-FACE", "DATA-SAT", "DATA-SPDIS"}:
@@ -112,6 +118,7 @@ def native_rates(*, budget, key):
         for data in budget.get_data(kstpkper=key, text=raw_name):
             values = data["q"] if data.dtype.names else data
             kind = aliases.get(name, name)
+            rates.instances[kind] = rates.instances.get(kind, 0) + 1
             rates[kind] = rates.get(kind, np.zeros(2)) + gross_rates(values=values)
     return rates
 
@@ -184,9 +191,8 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
     destination = resolved_path(path=destination)
     report_path = run / "darcywarp_report.json"
     heads = resolved_path(path=candidate_head if candidate_head is not None else run / "darcywarp.hds")
-    if destination in (setup, heads, report_path):
-        raise ValueError("Choose a separate rates cache to preserve the verification inputs")
-    provenance = dict(version=2, run=str(run), setup=identity(path=setup),
+    distinct_paths(setup=setup, candidate=heads, report=report_path, rates=destination)
+    provenance = dict(version=3, run=str(run), setup=identity(path=setup),
                       heads=identity(path=heads), alternative=candidate_head is not None,
                       report=identity(path=report_path))
     report = json.loads(report_path.read_bytes())
@@ -200,12 +206,24 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
     if (saved.get("provenance") == provenance and isinstance(saved.get("steps"), list)
             and saved.get("rates_digest") == json_digest(value=saved["steps"])):
         return saved["steps"]
+    scope = verify_history(path=heads, report=report)
     prepared = PreparedSetup(path=setup)
-    if report.get("setup_id") is not None and report["setup_id"] != prepared.id:
+    if report.get("physical_model_id") is not None:
+        if report["physical_model_id"] != prepared.physical_id:
+            raise ValueError("Prepared physical model differs from the run report")
+    elif report.get("setup_id") is None:
+        raise ValueError("Historical raw run has no verifiable physical model identity")
+    if (report.get("setup_id") is not None and report["setup_id"] != prepared.id
+            and report.get("physical_model_id") is None):
         raise ValueError("Prepared setup differs from the setup identified by the run report")
     model = prepared.model
     if tuple(report["shape"]) != model.shape or report["length_units"] != model.length_units:
         raise ValueError("Run grid or units differ from the prepared model")
+    from collections import Counter
+    aliases = {"rcha": "RCH", "evta": "EVT"}
+    named = {"chd", "ghb", "wel", "rch", "rcha", "riv", "drn", "evt", "evta", "sfr"}
+    expected = Counter(aliases.get(pkg.package_type, pkg.package_type.upper())
+                       for pkg in model.packages if pkg.package_type in named)
     previous = model.initial
     rows = []
     with (
@@ -230,6 +248,9 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
                     period=period,
                     step=index,
                     dt=step["dt"],
+                    expected_native_instances=dict(expected, **({"STO-SS": 1, "STO-SY": 1}
+                        if step["transient"] and model.cell_type.any() else
+                        {"STO-SS": 1} if step["transient"] else {})),
                     rates={k: v.tolist() for k, v in rates.items()},
                 )
             )
@@ -238,7 +259,8 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
            (("heads", heads), ("report", report_path), ("setup", setup))):
         raise ValueError("Verification inputs changed while reconstructing rates")
     write_record(path=destination, data=dict(setup_id=prepared.id, provenance=provenance,
-                                             rates_digest=json_digest(value=rows), steps=rows))
+                                             rates_digest=json_digest(value=rows), origin_verification=scope,
+                                             physical_model_id=prepared.physical_id, steps=rows))
     return rows
 
 
@@ -262,6 +284,7 @@ def compare(*, listing, steps, time_units_per_day, volume_factor, output):
         "dw_out_m3_day",
         "native_discrepancy_percent",
         "dw_discrepancy_percent",
+        "native_coverage",
     ]
     compared = 0
     factor = time_units_per_day * volume_factor
@@ -275,8 +298,11 @@ def compare(*, listing, steps, time_units_per_day, volume_factor, output):
             compared += 1
             native = listing[key]
             dw = step["rates"]
+            binary = isinstance(native, _RecordedRates)
+            required = step.get("expected_native_instances", dict.fromkeys(dw, 1))
+            complete = not binary or all(native.instances.get(name, 0) == count for name, count in required.items())
             totals = np.array(
-                [np.sum(list(rates.values()), axis=0) for rates in (native, dw)]
+                [np.sum(list(rates.values()), axis=0) if rates else np.zeros(2) for rates in (native, dw)]
             )
             discrepancy = np.divide(
                 200 * (totals[:, 0] - totals[:, 1]),
@@ -284,11 +310,21 @@ def compare(*, listing, steps, time_units_per_day, volume_factor, output):
                 out=np.zeros(2),
                 where=totals.sum(axis=1) != 0,
             )
-            for name in sorted(set(native) | set(dw)):
+            if not complete:
+                discrepancy = ("", "")
+            for name in sorted(set(native) | set(dw) | set(required)):
                 n = np.asarray(native.get(name, [0.0, 0.0])) * factor
                 d = np.asarray(dw.get(name, [0.0, 0.0])) * factor
-                if name in native or np.any(d):
-                    writer.writerow([*key, name, *n, *d, *discrepancy])
+                coverage = "saved" if binary else "complete_listing"
+                if binary and name not in native:
+                    coverage = "omitted"
+                    n = ("", "")
+                elif binary and native.instances[name] < required.get(name, 0):
+                    coverage = "partial_instances"
+                if name in native or np.any(d) or name in required:
+                    writer.writerow([*key, name, *n, *d, *discrepancy, coverage])
+    if not compared:
+        raise ValueError("No matched native budget records for the accepted DarcyWarp timeline")
     return compared
 
 
@@ -304,6 +340,8 @@ if __name__ == "__main__":
     parser.add_argument("--time-units-per-day", required=True, type=float)
     parser.add_argument("--candidate-head", type=Path, help="Restored head history for the specified run")
     args = parser.parse_args()
+    distinct_paths(setup=args.setup, native=args.listing, candidate=args.candidate_head or args.run / "darcywarp.hds",
+                   report=args.run / "darcywarp_report.json", rates=args.rates, csv=args.output)
     step_rates = cache_rates(setup=args.setup, run=args.run, destination=args.rates,
                             candidate_head=args.candidate_head)
     model_metres = metres_per_model_length(
