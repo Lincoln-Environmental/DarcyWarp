@@ -1,0 +1,103 @@
+{
+  "release": "0.5.0",
+  "tested_source": "bdb05ca5b8de3cefcb81756e19509789f56bc748",
+  "ordinary_tests": {
+    "cpu": {
+      "tests": 279,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 15,
+      "passed": 264,
+      "seconds": 77.908,
+      "warnings": 12,
+      "summary": "264 passed, 15 skipped, 7 deselected, 12 warnings in 77.91s (0:01:17)",
+      "skips": [
+        "SKIPPED [3] tests/test_3d_groundwater.py:113: CUDA sparse fallback requires a GPU",
+        "SKIPPED [2] tests/test_3d_groundwater.py:572: Native transient activation deferral requires CUDA",
+        "SKIPPED [2] tests/test_mf6_import.py:560: Resident head staging requires CUDA",
+        "SKIPPED [4] tests/test_sfr_port.py:184: cuDSS-first direction ordering requires CUDA",
+        "SKIPPED [4] tests/test_sfr_port.py:353: Warp CUDA unavailable"
+      ],
+      "warning_labels": [
+        "MG level 1 coarsening ratio 0.50 is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "MG level 1 coarsening ratio 0.67 is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "MG level 1 coarsening ratio inf is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "record_property is incompatible with junit_family 'xunit2' (use 'legacy' or 'xunit1')",
+        "solver='unconfined_fas' is experimental and not validated for production runs."
+      ]
+    },
+    "cuda": {
+      "tests": 279,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 279,
+      "seconds": 39.561,
+      "warnings": 12,
+      "summary": "279 passed, 7 deselected, 12 warnings in 39.58s",
+      "skips": [],
+      "warning_labels": [
+        "MG level 1 coarsening ratio 0.50 is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "MG level 1 coarsening ratio 0.67 is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "MG level 1 coarsening ratio inf is outside [0.7, 1.3]; coarse-grid geometry may be inconsistent.",
+        "record_property is incompatible with junit_family 'xunit2' (use 'legacy' or 'xunit1')",
+        "solver='unconfined_fas' is experimental and not validated for production runs."
+      ]
+    }
+  },
+  "test_command": "python -m pytest -q -ra -m 'not regional_parity' tests",
+  "native_reference": "Stock MODFLOW 6.6.2 pinned by executable digest.",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER, Warp 1.17.0. Ordinary CUDA suite includes coupled graph-disabled and graph-enabled tests.",
+  "installed_wheel": {
+    "sha256": "2ab1ebe05760cf12d09a38600844b5388dc6bad427e66420f31a36361934d3b4",
+    "bytes": 768790,
+    "python": [
+      "3.10.19",
+      "3.12"
+    ],
+    "isolated_outside_checkout": true,
+    "flopy_present": false,
+    "working_tests_present": false,
+    "dependencies": "pip check (3.12) and uv pip check (3.10) passed",
+    "solver_profiles_loaded": 3,
+    "checks": [
+      "public API import",
+      "installed reference-file digest helper",
+      "strict physical acceptance, exact prescribed heads, local and global conservation each timestep",
+      "all 30 heads over four original time steps"
+    ],
+    "result": "Wheel accepted 4 steps. Maximum native head difference 3.88e-09 m."
+  },
+  "environment": "The shared developer interpreter lacked filelock. The declared test extra was installed in an isolated directory for local pytest; the checkout-free base wheel requires no test extras.",
+  "sphinx": "HTML warning-as-error build passed.",
+  "focused_results": {
+    "command": "pytest tests/test_mf6_release_integrity.py tests/test_mf6_verification_cache.py",
+    "cases": 13,
+    "covered_in_both_ordinary_suites": true,
+    "cases_covered": [
+      "raw workspace conductivity edit, external recharge edit, changed time grid, different prepared storage and corrupted journal: every rejected resume leaves every file byte-identical",
+      "successful unchanged raw and relocated prepared checkpoint resumes (also covered by pre-existing importer cases)",
+      "same-sized changed restored head file and truncated history rejected; stale caches, unit changes and interrupted CSV repairs",
+      "one-sided active sentinel, dry/malformed/missing/disjoint optional references, all four accepted solver outputs retained",
+      "2-cell simultaneous opposing GHB and recharge, each 10 in and 10 out, raw and prepared at unchanged native heads",
+      "omitted CBC term, explicitly recorded zero, missing whole-model coverage",
+      "hard-link and symlink input aliases rejected"
+    ]
+  },
+  "regional_reuse": "The large regional DarcyWarp runs retain their executed revisions and timings in regional-checks.json. The physical equations, qualified profiles, graph-enabled path and acceptance limits are unchanged. New identity and output hashing add work outside the numerical solve; the old full wall times are historical.",
+  "supplemental_regional_cuda": {
+    "tested_revision": "8d88ddb4c1f23c75809b00b6553d9b9594466272",
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 7,
+    "seconds": 644.575,
+    "warnings": 53,
+    "summary": "========== 7 passed, 268 deselected, 53 warnings in 644.58s (0:10:44) ==========",
+    "skips": [],
+    "warning_labels": [
+      "solver='unconfined_fas' is experimental and not validated for production runs."
+    ]
+  }
+}

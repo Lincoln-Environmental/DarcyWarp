@@ -52,6 +52,17 @@
         "case": "long-island",
         "run": "long-island-outer-0.1m-vcycle",
         "revision": "3ad8fd6"
+      },
+      "release_verifier": {
+        "source": "5677b03c3c372ec5e63dcb41daea08d9ff5d7a1d",
+        "fresh_cache": true,
+        "record_count": 181,
+        "median_timestep_rms_m": 0.0009475477854533103,
+        "worst_rms_period": 44,
+        "accepted_sequence_digest": "a63c6cc7a5fafe2c3110ec13feb525b95617f3559d69d22263d40627046c712a",
+        "report_digest": "f2f69e9fa9d457ca26be6614d1c0331c2b317759d99afe76c0b4bf0247ba5e22",
+        "reconstructed_rates_digest": "98ff0648599b1f6506b66360a6f9a760bed1e29541b3e1aa21d2bed81b9ea54c",
+        "verified_restored_head_sha256": "28cef91a210ec0263b3f94ade1b495f95a3ad5cb8b785796c9be4ccc66444bfc"
       }
     },
     {
@@ -89,6 +100,16 @@
         "case": "long-island",
         "run": "long-island-outer-0.1m-matched-k",
         "revision": "3ad8fd6"
+      },
+      "release_verifier": {
+        "source": "5677b03c3c372ec5e63dcb41daea08d9ff5d7a1d",
+        "fresh_cache": true,
+        "record_count": 181,
+        "median_timestep_rms_m": 0.000757249010364428,
+        "worst_rms_period": 169,
+        "accepted_sequence_digest": "a63c6cc7a5fafe2c3110ec13feb525b95617f3559d69d22263d40627046c712a",
+        "report_digest": "64f97559cb1d715f9befea3aa7d4ba014416df3e0dd3f15eb4dc7b0b81d683d2",
+        "reconstructed_rates_digest": "f14daf9c4f1d1383b71cdb9dc5226aacf5a92a83f46551776696bb44396e4ff4"
       }
     },
     {
@@ -165,5 +186,25 @@
         "revision": "3ad8fd6"
       }
     }
-  ]
+  ],
+  "direct_0_1m_cycle_comparison": {
+    "scope": "K and V DarcyWarp heads compared directly across every accepted time",
+    "completed": 181,
+    "units": "metres",
+    "head_rms_m": {
+      "maximum": 0.019017744138279336,
+      "period_at_maximum": 44,
+      "median": 0.00023035315370753103
+    },
+    "head_max_m": {
+      "maximum": 0.13498380429153337,
+      "period_at_maximum": 65,
+      "median": 0.004379451237313276
+    },
+    "wet_head_max_m": {
+      "maximum": 0.13498380429153337,
+      "period_at_maximum": 65,
+      "median": 0.003820977458031699
+    }
+  }
 }
