@@ -142,7 +142,8 @@ The supported NPF/STO formulation has confined or convertible cells on
 uniform Cartesian or conventional layered DIS grids, default MF6 6.6.2
 NPF connections and backward-Euler Ss/Sy storage. XT3D, VARIABLECV,
 PERCHED, rewetting, alternative STO options and transformed terrain are
-outside this qualified implementation. SFR, UZF, transport, automatic
+outside this historical qualification. For the v0.5.0 implementation see
+:doc:`mf6_interoperability`. At the audited revision SFR, UZF, transport, automatic
 dry-cell well-rate reduction and comprehensive drying/rewetting parity are
 also outside the release. Results vary with geometry,
 forcing, numerical controls, hardware and problem size.

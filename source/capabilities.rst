@@ -279,9 +279,10 @@ independent MF6 checks and timing boundaries. The fast history is
 opt-in, and its measured runtime is not a library-default guarantee.
 Transformed terrain remains experimental on ``dev``.
 
-SFR, UZF and transport are not included. Legacy Cartesian and experimental
-terrain DRN/RIV, automatic dry-cell well-rate reduction and comprehensive
-drying/rewetting parity are unsupported. Historical 2D regional comparisons
+The MF6 importer and NPF/STO support coupled SFR, WEL AUTO_FLOW_REDUCE,
+EVT/EVTA, HFB, TS6 and vertical pass-through. Native 2D Newton also supports
+coupled streams. See :doc:`mf6_interoperability` for the current package
+contract. UZF and transport remain outside the release. Historical 2D regional comparisons
 did not all meet the preferred ``1e-6 m`` maximum head-error target, and
 particular Chebyshev configurations have known convergence limitations on
 heterogeneous regional models. See :doc:`package_audit` for the concise
