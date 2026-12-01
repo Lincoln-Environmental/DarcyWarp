@@ -166,7 +166,7 @@ The portable runner accepts a complete, reviewable control file::
      python working_tests/run_3d_sanity.py \
        --sizes 250 500 --families npf --modes transient \
        --variants convertible --periods 20 --repeats 3 \
-       --npf-controls working_tests/npf_runtime_controls.json \
+       --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json \
        --npf-history \
        --cache benchmark_results/mf6_3d_cache \
        --output benchmark_results/npf_runtime_qualification
@@ -224,7 +224,7 @@ preconditioning and restart eight. Library defaults are unchanged. Red/black
 line smoothing was also tested and remains an explicit experimental choice;
 it did not beat the selected Jacobi line smoother on this case.
 
-For confined models use ``working_tests/npf_confined_runtime_controls.json``:
+For confined models use ``DARCY_WARP_PACKAGE/solver_profiles/npf_confined_runtime_controls.json``:
 five levels and restart 24. The separately audited step-by-step profile
 qualified at 0.990 s (250) and 2.555 s (500), removing the intermediate
 short-hierarchy regression shown above. With the final history driver and
@@ -344,7 +344,7 @@ independent audits; full public step timings and all audit times are saved
 in the compact evidence. No MF6 timing claim is made for changed-K cases.
 
 Reproduce with ``working_tests/benchmark_npf_calibration_runtime.py
---controls working_tests/npf_runtime_controls.json --output NEW_DIRECTORY``.
+--controls DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json --output NEW_DIRECTORY``.
 
 Release details
 ---------------------------

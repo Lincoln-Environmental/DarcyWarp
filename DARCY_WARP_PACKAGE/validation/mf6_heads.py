@@ -144,6 +144,7 @@ def append_completed(
     :param metres_per_unit: Conversion from native head units.
     :return: Total completed pairs.
     """
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     if csv_path.exists():
         with csv_path.open(newline="") as stream:

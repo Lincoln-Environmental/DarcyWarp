@@ -152,7 +152,7 @@ For the faster Cartesian iteration and existing NPF runtime controls::
       python working_tests/run_3d_sanity.py --sizes 16 32 --ghb --gpu-tight \
       --families cartesian npf --variants confined convertible \
       --modes steady transient --cartesian-fgmres --npf-history \
-      --npf-controls working_tests/npf_ghb_five_level_controls.json --repeats 3
+      --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json --repeats 3
 
 ``--gpu-tight`` retains the original 2D MF6 sanity settings while tightening
 the GPU: NPF requests relative cell imbalance ``1e-12`` (physical RMS floor
@@ -189,20 +189,20 @@ convertible transients. These commands keep the original MF6 sanity controls::
 
     python working_tests/run_3d_sanity.py --sizes 500 --ghb --gpu-tight \
       --families cartesian npf --variants confined convertible --modes steady \
-      --cartesian-fgmres --npf-controls working_tests/npf_ghb_five_level_controls.json \
+      --cartesian-fgmres --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json \
       --periods 20 --repeats 3 --cache benchmark_results/ghb_references \
       --output benchmark_results/ghb_steady
 
     python working_tests/run_3d_sanity.py --sizes 500 --ghb --gpu-tight \
       --families cartesian npf --variants confined --modes transient \
       --cartesian-fgmres --npf-history \
-      --npf-controls working_tests/npf_ghb_five_level_controls.json \
+      --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json \
       --periods 20 --repeats 3 --cache benchmark_results/ghb_references \
       --output benchmark_results/ghb_confined_transient
 
     python working_tests/run_3d_sanity.py --sizes 500 --ghb --gpu-tight \
       --families npf --variants convertible --modes transient --npf-history \
-      --npf-controls working_tests/npf_runtime_controls.json \
+      --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json \
       --periods 20 --repeats 3 --cache benchmark_results/ghb_references \
       --output benchmark_results/ghb_convertible_transient
 

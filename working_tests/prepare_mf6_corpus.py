@@ -8,7 +8,6 @@ from pathlib import Path
 from shutil import copyfile
 import sqlite3
 from time import perf_counter
-from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
 import numpy as np

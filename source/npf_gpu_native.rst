@@ -90,8 +90,8 @@ contains a complete model-building example and a multi-step history call.
 For the measured profile, use the checked-in controls rather than
 assuming the library defaults will achieve the same performance:
 
-* ``working_tests/npf_runtime_controls.json``: strict convertible profile.
-* ``working_tests/npf_confined_runtime_controls.json``: strict confined profile.
+* ``DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json``: strict convertible profile.
+* ``DARCY_WARP_PACKAGE/solver_profiles/npf_confined_runtime_controls.json``: strict confined profile.
 * ``working_tests/npf_mf6_accuracy_controls.json``: explicit MF6-comparable
   physical-accuracy profile, with a looser relative imbalance limit than
   the strict profile.
@@ -109,12 +109,12 @@ reference using the pinned MODFLOW 6 executable.
    DARCY_FLOAT=float64 PYTHONPATH=.:working_tests python working_tests/run_3d_sanity.py \
      --device cuda:0 --families npf --variants convertible \
      --modes transient --sizes 500 --periods 20 --repeats 3 \
-     --npf-history --npf-controls working_tests/npf_runtime_controls.json \
+     --npf-history --npf-controls DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json \
      --cached-only --cache benchmark_results/mf6_3d_cache \
      --output outputs/npf_gpu_current
 
 For the confined result, use `--variants confined` and
-``working_tests/npf_confined_runtime_controls.json``. The runner
+``DARCY_WARP_PACKAGE/solver_profiles/npf_confined_runtime_controls.json``. The runner
 compares the full head history with the saved MF6 reference, audits
 physical conservation and records timing intervals separately.
 
