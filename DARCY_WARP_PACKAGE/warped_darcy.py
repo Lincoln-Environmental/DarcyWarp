@@ -4236,6 +4236,8 @@ class WarpDarcySolver:
         self.use_ghb = bool(use_ghb)
         self.use_drn = bool(use_drn)
         self.use_riv = bool(use_riv)
+        self._stream_state = None
+        self._sfr_accepted_head = None
         self.solver_type = str(solver_type)
         self.trust_ghb_params_for_graph = bool(trust_ghb_params_for_graph)
         backend_mode = str(diag_preconditioner_backend).strip().lower()
@@ -5446,6 +5448,7 @@ class WarpDarcySolver:
         riv_rbot: np.ndarray | None = None,
         riv_cond: np.ndarray | None = None,
         wel_entries=None,
+        sfr_packages=None,
     ) -> None:
         """
         Build solver state from explicitly provided fields (no synthetic builder).
@@ -5462,6 +5465,7 @@ class WarpDarcySolver:
             mapping, or an existing :class:`WellEntries` value. Negative rates
             abstract water; the square cell area is applied once internally.
             Wells on inactive cells are rejected.
+        :param sfr_packages: Optional 2D SFR settings. None retains the installed packages.
         """
         T_field = np.array(T_field, dtype=NP_FLOAT, order="C", copy=True)
         R_field = np.array(R_field, dtype=NP_FLOAT, order="C", copy=True)
@@ -5531,6 +5535,8 @@ class WarpDarcySolver:
         self.active_host = active
         self.bc_mask_host = bc_mask
         self.bc_values_host = bc_values.copy(order="C")
+        if sfr_packages is not None:
+            self.update_sfr_packages(packages=sfr_packages)
         self.storage_diag_host = None
         self.storage_diag_wp = None
         self.storage_diag_c_host = None
@@ -7577,6 +7583,8 @@ class WarpDarcySolver:
         ``unconfined_picard_kcycle``.  Positional calls retain the exact legacy
         invocation path because their argument mapping predates the registry.
         """
+        if self.sfr_packages:
+            raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
         if args:
             self._require_drn_riv_supported("kcycle")
             result = self._solve_multigrid_kcycle_backend(*args, **kwargs)
@@ -7611,7 +7619,7 @@ class WarpDarcySolver:
     def solve_transient_2d_unconfined(
         self,
         *args,
-        solver: str | None = "unconfined_picard_kcycle",
+        solver: str | None = None,
         **kwargs,
     ):
         """Run the registered production transient-unconfined backend.
@@ -7622,9 +7630,47 @@ class WarpDarcySolver:
         """
         if args:
             raise TypeError("solve_transient_2d_unconfined accepts keyword arguments only.")
-        self._require_drn_riv_supported(str(solver) if solver is not None else "unconfined_picard_kcycle")
+        if solver is None:
+            solver = ("unconfined_semismooth_newton_kcycle"
+                      if self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None
+                      else "unconfined_picard_kcycle")
+        if ((self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None)
+                and solver != "unconfined_semismooth_newton_kcycle"):
+            raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
+        self._require_drn_riv_supported(str(solver))
         context = self._make_solver_context(formulation="unconfined", transient=True)
         return solve_transient_unconfined(context, solver=solver, **kwargs)
+
+    @property
+    def sfr_packages(self):
+        """Return the currently installed 2D stream package settings."""
+        return () if self._stream_state is None else self._stream_state.packages
+
+    def update_sfr_packages(self, *, packages):
+        """Install volumetric stream forcing for the next nonlinear solve.
+
+        :param packages: SFRPackage sequence with reach cells in (0, row, column)
+            order. Channel history follows unchanged ordered networks.
+        :return: None.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr_2d import StreamState2D
+
+        self._stream_state = StreamState2D(packages=packages, previous=self._stream_state)
+
+    def sfr_state(self):
+        """Return immutable accepted SFR channel states in package order."""
+        return () if self._stream_state is None else self._stream_state.states
+
+    def restore_sfr_state(self, *, states):
+        """Restore the ordered SFR channel state before continuing a history.
+
+        :param states: Earlier :meth:`sfr_state` result. Supply the corresponding
+            groundwater endpoint through ``head_prev`` or the history's initial head.
+        :return: None.
+        """
+        if self._stream_state is None:
+            raise ValueError("Install 2D stream packages before restoring a checkpoint")
+        self._stream_state.restore(states=states)
 
     def solve(
         self,
@@ -7690,11 +7736,15 @@ class WarpDarcySolver:
         if form_mode not in {"confined", "unconfined"}:
             raise ValueError("formulation must be 'confined' or 'unconfined'.")
 
+        if self.sfr_packages and solver is None and form_mode == "unconfined":
+            solver = "unconfined_semismooth_newton_kcycle"
         backend_name = canonical_solver_name(
             solver,
             formulation=form_mode,
             default=str(self.solver_type),
         )
+        if self.sfr_packages and backend_name != "unconfined_semismooth_newton_kcycle":
+            raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
         self._require_drn_riv_supported(backend_name)
         context = self._make_solver_context(
             formulation=form_mode,
@@ -7716,7 +7766,7 @@ class WarpDarcySolver:
                 solver=backend_name,
                 default=backend_name,
                 initial_head=initial_head,
-                return_info=return_info,
+                return_info=True,
                 K_field=K_field,
                 zbot_field=zbot_field,
                 ztop_field=ztop_field,
@@ -7727,8 +7777,8 @@ class WarpDarcySolver:
                 refresh_diag_with_transient_storage=refresh_diag_with_transient_storage,
                 **kwargs,
             )
+        head, info = head_info
         if return_info:
-            head, info = head_info
             info_out = dict(info) if isinstance(info, dict) else {}
             info_out["formulation"] = form_mode
             info_out["solver_backend"] = backend_name
@@ -7736,8 +7786,9 @@ class WarpDarcySolver:
             attach_accepted_well_state(model=self, head=head, info=info_out,
                 dt=dt if transient else None)
             return self._own_cpu_head(result=(head, info_out))
-        head = head_info[0] if backend_name == "confined_pcg" else head_info
-        return self._own_cpu_head(result=head)
+        from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
+        result = accepted_head_result(head=head, info=info, return_info=False)
+        return self._own_cpu_head(result=result)
 
     def __enter__(self):
         return self

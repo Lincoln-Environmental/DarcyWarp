@@ -91,7 +91,7 @@ def job_command(*, job, root, directory, cache, mf6):
         command.append('--cartesian-fgmres')
     else:
         profile = 'npf_runtime_controls.json' if job['variant'] == 'convertible' and job['mode'] == 'transient' else 'npf_ghb_five_level_controls.json'
-        command.extend(['--npf-controls', str(root / 'working_tests' / profile)])
+        command.extend(['--npf-controls', str(root / 'DARCY_WARP_PACKAGE' / 'solver_profiles' / profile)])
         if job['mode'] == 'transient':
             command.append('--npf-history')
     return command
@@ -100,7 +100,7 @@ def job_command(*, job, root, directory, cache, mf6):
 def source_identity(*, root):
     tracked = subprocess.check_output(args=['git', '-C', str(root), 'ls-files', 'DARCY_WARP_PACKAGE', 'working_tests'], text=True)
     paths = [root / name for name in tracked.splitlines() if name.endswith('.py')]
-    paths.extend([root / 'working_tests/npf_runtime_controls.json', root / 'working_tests/npf_ghb_five_level_controls.json'])
+    paths.extend([root / 'DARCY_WARP_PACKAGE/solver_profiles/npf_runtime_controls.json', root / 'DARCY_WARP_PACKAGE/solver_profiles/npf_ghb_five_level_controls.json'])
     # Include the runner itself before its first git commit as well.
     paths.extend([Path(__file__).resolve(), root / 'working_tests/run_3d_sanity.py'])
     return {str(path.relative_to(root)): digest_file(path=path) for path in sorted(set(paths))}

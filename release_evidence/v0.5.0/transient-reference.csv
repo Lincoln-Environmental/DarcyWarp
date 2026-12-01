@@ -1,0 +1,7 @@
+case,status,active_cells,timesteps,max_head_error_m,max_step_head_rmse_m,failing_steps,gross_package_budget_failures,local_physical_acceptance_failures,global_water_balance_failures
+tests/test001e_noUZF_3lay,passed,30,50,3.2921185777468054e-09,1.2903711553836847e-09,0,0,0,0
+tests/test017_Crinkle,passed,12800,181,4.8478950702701695e-06,4.2929801758846224e-08,0,0,0,0
+tests/test033_wtdecay,passed,22801,288,9.920282373343525e-09,8.713471532032733e-10,0,0,0,0
+tests/test034_nwtp2,passed,22400,30,9.972180785666751e-09,3.6942651362228503e-09,0,0,0,0
+examples/ex-gwf-nwt-p02a,passed,22400,30,2.424104406486549e-08,1.5100353818123352e-08,0,0,0,0
+large/test1000_751x751_confined,passed,582025,12,1.0150706941658427e-08,3.462739803499923e-09,0,0,0,0

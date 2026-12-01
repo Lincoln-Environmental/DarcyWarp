@@ -2,7 +2,7 @@
 
 **Fast structured groundwater flow on CPUs and NVIDIA GPUs.**
 
-Software version: **0.4.1** · [Releases](https://github.com/Lincoln-Environmental/DarcyWarp/releases) · [Changelog](CHANGELOG.md).
+Software version: **0.5.0** · [Releases](https://github.com/Lincoln-Environmental/DarcyWarp/releases) · [Changelog](CHANGELOG.md).
 
 [![CI](https://github.com/Lincoln-Environmental/DarcyWarp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lincoln-Environmental/DarcyWarp/actions/workflows/ci.yml)
 [![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/Licence-AGPL--3.0--or--later-163b4c)](LICENSE)
@@ -15,13 +15,7 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
-The current package release adds explicit 2D/3D WEL and native 3D DRN/RIV to
-the fast `mf6_6_6_2_npf` formulation, together with sparse multi-entry
-boundaries, accepted exchange/source budgets and independent transient source
-schedules. It also makes K-cycle-preconditioned FGMRES the nonlinear 3D NPF
-default and consolidates numerical qualification into 100 maintained cases.
-See the [concise release summary](source/package_audit.rst) for the inherited
-bug fixes, evidence scope and remaining limitations.
+Version 0.5.0 imports structured MODFLOW 6 groundwater workspaces, compiles portable `.dw` models and couples groundwater to native streamflow routing on CPU or CUDA. The NPF/STO solver retains the v0.4.1 dry-cell and preconditioner fixes. The MF6 importer defaults to mixed-fast precision and K-cycle. V-cycle is an explicit alternative. [MF6, stream routing and configuration guide](source/mf6_interoperability.rst)
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The
@@ -101,9 +95,9 @@ it shows a numerical solution and its analytical reference, not field observatio
 
 | Formulation | Grid | Supported physics and modes | Solvers |
 | --- | --- | --- | --- |
-| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, Picard, semismooth Newton; experimental FAS |
+| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL, Newton DRN/RIV and native SFR coupling | PCG, K-cycle, Picard, semismooth Newton; experimental FAS |
 | 3D legacy Cartesian | Uniform layers, `(nz, ny, nx)` | Confined or unconfined, steady or transient; native GHB | Classic and fast K-cycle; opt-in confined FGMRES |
-| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)` | Confined or convertible, steady or backward-Euler transient Ss/Sy; native GHB, DRN, RIV and explicit WEL | K-cycle-preconditioned FGMRES by default; direct confined fast path; explicit diagonal reference; device-resident transient history |
+| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)` | Confined or convertible, steady or backward-Euler transient Ss/Sy; CHD, GHB, DRN, RIV, WEL with AUTO_FLOW_REDUCE, EVT/EVTA, HFB, recharge and coupled SFR | K-cycle-preconditioned FGMRES, optional V-cycle; direct confined fast path; explicit diagonal reference; device-resident transient history |
 
 All formulations run on CPU or NVIDIA CUDA using Warp and support active-cell
 and fixed-head masks. In 2D and 3D, pass surface recharge as `R_field`
@@ -111,13 +105,25 @@ in length per unit time, positive into the aquifer. For example, in a
 metre/day model, 1 mm/day is `0.001` on any grid. In 3D you can also
 supply explicit sparse `wel_entries` or raw volumetric per-cell `rhs`; these
 sources are independently owned. WEL rates are signed volumes per unit time,
-negative for abstraction and positive for injection. Mixed precision is
-explicitly selected and retains FP64 heads, residuals, outer FGMRES and
-physical acceptance in the qualified fast NPF history.
+negative for abstraction and positive for injection.
 
-SFR, UZF and transport are not included. Legacy Cartesian and experimental
-terrain DRN/RIV, automatic dry-cell well-rate reduction and comprehensive
-drying/rewetting parity remain outside the supported scope.
+The structured MF6 importer preserves TS6 time series, supported auxiliary multipliers,
+vertical pass-through connectivity and the original timestep schedule. A prepared
+`.dw` file can execute on CPU or CUDA with the base package. The importer defaults
+to mixed-fast precision with FP64 physical state and acceptance checks. Other
+solver APIs retain their documented precision settings. Use `precision="float64"`
+for an FP64 preconditioner or `solver_options={"npf_cycle_kind": "v"}` for V-cycle.
+
+The default `closure="qualified"` uses physical acceptance. Optional
+`closure="mf6"` applies the model's outer head-change limit and records physical
+diagnostics separately. Pass `use_cuda_graphs=False` to disable all graph execution
+for an imported or prepared run. CUDA resident output writes all accepted heads
+through bounded buffers by default. Set `checkpoint_interval=N` to enable
+periodic resident checkpoints. The direct path checkpoints each accepted step.
+
+Native 2D and 3D SFR include diversions, channel storage, tabular sections and
+evaporation. UZF, transport and legacy SFR2 unsaturated wave routing remain
+outside the v0.5.0 package scope.
 
 See [2D solver selection](source/capabilities.rst),
 [structured 3D models](docs/3D_CARTESIAN_NPF.md) and
@@ -125,6 +131,8 @@ See [2D solver selection](source/capabilities.rst),
 validation details. Transformed terrain remains experimental on `dev`.
 
 ## Quick start
+
+For an installed solver, run `python -m pip install .` from the checkout. Use `python -m pip install '.[mf6]'` on the machine preparing MF6 inputs. A prepared `.dw` file runs with the base installation. Python 3.12 was used for release qualification. [Manually executable example](examples/run_mf6_model.py)
 
 ### 1. Create the environment
 

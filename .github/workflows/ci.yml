@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
-    branches: [main]
+    branches: [main, 'release/**']
 
 jobs:
   smoke:
@@ -30,3 +30,34 @@ jobs:
         run: |
           python -c "import DARCY_WARP_PACKAGE; assert callable(DARCY_WARP_PACKAGE.create_solver)"
           python -c "import DARCY_WARP_PACKAGE.factory, DARCY_WARP_PACKAGE.solver_capabilities"
+
+      - name: Build portable wheel verification bundle
+        run: |
+          mkdir wheel-check
+          python -m pip wheel --no-deps --wheel-dir wheel-check .
+          cp tests/installed_wheel_smoke.py tests/fixtures/prepared/* wheel-check/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installed-wheel
+          path: wheel-check/
+
+  installed-wheel:
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: installed-wheel
+          path: wheel-check
+      - name: Verify native heads and conservation on a runner without a checkout
+        working-directory: wheel-check
+        run: |
+          python -m pip install ./*.whl
+          python -m pip check
+          python -I installed_wheel_smoke.py

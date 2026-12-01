@@ -1,0 +1,1095 @@
+{
+  "benchmark_revision": "49970334b95b02625cd6469fb782c0032d01dd4c",
+  "baseline_commit": "1157022",
+  "baseline_qualification": "benchmark_results/sfr_mf662_audit/middle_humboldt_persistent_setup_cuda_qualification.json",
+  "hardware_and_configuration": {
+    "device": "cuda:0, NVIDIA GeForce RTX 4070 Ti SUPER",
+    "warp": "1.17.0",
+    "toolkit": "12.9",
+    "precision": "mixed_fast",
+    "multigrid_cycle": "v",
+    "max_cycles": 128,
+    "resident_history": true,
+    "cuda_graphs": true,
+    "warm_warp_kernel_cache": true,
+    "route_backend": "device",
+    "head_output_interval": 1,
+    "output_buffer_steps": 4,
+    "detailed_diagnostics": false,
+    "checkpoint_interval": null,
+    "acceptance_mode": "device",
+    "source_units": "feet and days",
+    "head_parity_units": "SI",
+    "original_inputs_and_initial_conditions": true,
+    "complete_run_instrumentation": "CUDA events for SFR, NVIDIA-SMI at 250 ms"
+  },
+  "run_arguments": {
+    "model_directory": [
+      "USGS_examples/model_tr/tr_mf6_sim",
+      "benchmark_artifacts/humboldt_4997033/recompiled.dw"
+    ],
+    "device": "cuda:0",
+    "precision": "mixed_fast",
+    "solver_options": {
+      "npf_cycle_kind": "v",
+      "max_cycles": 128
+    },
+    "resident_history": true,
+    "verbose": true,
+    "detailed_diagnostics": false,
+    "head_output_interval": 1,
+    "checkpoint_interval": null
+  },
+  "runtime_definition": "Wall time around run_mf6_model with warmed Warp kernels, complete translated inputs and original initial heads, all 661 binary head records, acceptance journal and final JSON report. No input parsing or translation cache on the direct run. CUDA timing events bracket SFR calls. FGMRES timing brackets the Linear solve and Linear solve complete progress events.",
+  "before": {
+    "prepared_full_run": {
+      "wall": 121.57345977600198,
+      "imported": 4.149301972000103,
+      "sfr_seconds": 42.83232050418871,
+      "sfr_evaluations": 9407,
+      "solver_sections": {
+        "fgmres_phase_seconds": 40.547059936099686,
+        "nonlinear_acceptance_and_output_seconds": 2.375090299967269
+      },
+      "totals": {
+        "solve_seconds": 92.17298344383016,
+        "state_update_seconds": 12.123071640045964,
+        "solver_setup_seconds": 4.336921943133348,
+        "reference_setup_seconds": 3.255082814976049,
+        "krylov_scalar_readbacks": 6657,
+        "outer_iterations": 6657,
+        "krylov_iterations": 38675,
+        "nonlinear_residual_evaluations": 9407,
+        "sparse_recovery_attempts": 0
+      },
+      "gpu_samples": {
+        "samples": 488,
+        "interval_ms": 250,
+        "peak_memory_mib": 1726,
+        "mean_utilization_percent": 79.02459016393442
+      },
+      "head_output": 1.1388903899205616
+    },
+    "original_mf6_full_run": {
+      "wall": 144.54747760600003,
+      "imported": 25.50276153493178,
+      "sfr_seconds": 42.73940885305389,
+      "sfr_evaluations": 9408,
+      "solver_sections": {
+        "fgmres_phase_seconds": 40.44592429496697,
+        "nonlinear_acceptance_and_output_seconds": 2.4234795709708123
+      },
+      "totals": {
+        "solve_seconds": 92.05951616815582,
+        "state_update_seconds": 13.252999115924467,
+        "solver_setup_seconds": 4.385645579954144,
+        "reference_setup_seconds": 3.709528003106243,
+        "krylov_scalar_readbacks": 6659,
+        "outer_iterations": 6659,
+        "krylov_iterations": 38679,
+        "nonlinear_residual_evaluations": 9408,
+        "sparse_recovery_attempts": 0
+      },
+      "gpu_samples": {
+        "samples": 581,
+        "interval_ms": 250,
+        "peak_memory_mib": 1726,
+        "mean_utilization_percent": 64.74010327022376
+      },
+      "head_output": 1.1787400460161734
+    }
+  },
+  "after": {
+    "prepared": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 29.6871057231765,
+        "nonlinear_acceptance_and_output_seconds": 2.28165249581798
+      },
+      "wall": 71.21977046599932,
+      "imported": 4.239102055129479,
+      "sfr_seconds": 6.429649926006942,
+      "sfr_evaluations": 10060,
+      "phases": {
+        "Opening DarcyWarp setup": 0.09864799000206403,
+        "Imported model": 0.09841114500159165,
+        "Reading stress-period schedules": 3.8059952203184366e-06
+      },
+      "head_output": 1.1587492850594572,
+      "history": {
+        "device_storage_steps": 660,
+        "accepted_device_heads": 661,
+        "written_device_heads": 661,
+        "output_history_downloads": 166,
+        "output_history_wait_seconds": 0.016344238007150125,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 661,
+      "totals": {
+        "solve_seconds": 47.67780250195938,
+        "state_update_seconds": 8.735885441157734,
+        "solver_setup_seconds": 2.3520573960558977,
+        "reference_setup_seconds": 2.864527131016075,
+        "krylov_scalar_readbacks": 6637,
+        "outer_iterations": 6637,
+        "krylov_iterations": 34541,
+        "nonlinear_residual_evaluations": 10060,
+        "sparse_recovery_attempts": 0
+      },
+      "gpu_samples": {
+        "samples": 287,
+        "interval_ms": 250,
+        "peak_memory_mib": 1728,
+        "mean_utilization_percent": 66.99651567944251
+      },
+      "output_bytes": 4467889368,
+      "numerical_work": {
+        "device_coefficient_refreshes": 4686,
+        "vertical_factor_kernel_launches_during_these_refreshes": 23430,
+        "ordered_sweeps": 917,
+        "parallel_evaluations": 9375,
+        "ordered_fallbacks": 232
+      },
+      "before_factor_work": {
+        "device_coefficient_refreshes": 6659,
+        "vertical_factor_kernel_launches_during_these_refreshes": 33295
+      },
+      "max_audited_exchange_error_m3_day": 0.0,
+      "max_relative_cell_imbalance": 2.139781562336579e-09,
+      "qualification": {
+        "steps": 661,
+        "maximum_head_m": 0.000946200321946526,
+        "worst_step_rms_m": 1.89849915607522e-06,
+        "aggregate_head_rms_m": 2.30632496721121e-07,
+        "previous_darcywarp_maximum_head_m": 1.8528198248532136e-05,
+        "previous_darcywarp_aggregate_head_rms_m": 8.923544668606863e-09,
+        "maximum_saturated_thickness_difference_m": 2.909332080546309e-06,
+        "wet_dry": {
+          "native_dry_darcywarp_wet": 882,
+          "native_wet_darcywarp_dry": 0,
+          "max_geometric_thickness_m": 2.92553537801723e-06,
+          "max_smoothed_thickness_m": 5.849987564794007e-09,
+          "max_storage_difference_m3_day": 4.940669958302061e-06,
+          "max_native_storage_m3_day": 1.480044030011589e-10,
+          "max_darcywarp_storage_m3_day": 4.940669958302061e-06,
+          "max_cell_source_m3_day": 0.0,
+          "cells_with_direct_source": 0,
+          "cells_with_sfr_reach": 0,
+          "cells_with_well_or_drain": 0,
+          "cells_with_evt_or_riv": 0,
+          "cells_smoothed_thickness_over_1_um": 0
+        },
+        "max_net_storage_difference_vs_previous_darcywarp_m3_day": 0.007578202033005026,
+        "max_net_storage_difference_vs_native_listing_m3_day": 0.1691143940362694,
+        "max_native_listing_package_difference_m3_day": {
+          "WEL": 0.0007818531414858628,
+          "RCH": 5.8547685337286e-06,
+          "DRN": 0.0010483217207746783,
+          "SFR": 0.16894009361118112,
+          "EVT": 0.009054171497702844
+        },
+        "physical_thresholds": {
+          "physical_rms_m3_day": 1e-12,
+          "relative_cell_imbalance": 1e-07,
+          "head_equivalent_rms_m": 1e-06,
+          "prescribed_head_error_m": 1e-10
+        },
+        "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09,
+        "all_steps_passed_original_physical_acceptance": true
+      },
+      "available_native_binary_budget_comparison": {
+        "available_one_based_periods_and_steps": [
+          [
+            1,
+            1
+          ]
+        ],
+        "package_net_rates": {
+          "WEL": {
+            "native_m3_day": 2457.0141624169883,
+            "darcywarp_m3_day": 2457.0141624899197,
+            "difference_m3_day": 7.293126950852574e-08
+          },
+          "RCH": {
+            "native_m3_day": 1046618.4559822341,
+            "darcywarp_m3_day": 1046618.4559822339,
+            "difference_m3_day": -2.1097694778442386e-10
+          },
+          "DRN": {
+            "native_m3_day": -81480.23083690018,
+            "darcywarp_m3_day": -81480.23063394062,
+            "difference_m3_day": 0.00020295957323349025
+          },
+          "SFR": {
+            "native_m3_day": 322650.0753196355,
+            "darcywarp_m3_day": 322650.0766818577,
+            "difference_m3_day": 0.001362222242952862
+          },
+          "EVT": {
+            "native_m3_day": -1290245.3252537258,
+            "darcywarp_m3_day": -1290245.3161997253,
+            "difference_m3_day": 0.009054000395398191
+          },
+          "STO": {
+            "native_m3_day": 0.0,
+            "darcywarp_m3_day": 0.0,
+            "difference_m3_day": 0.0
+          }
+        },
+        "native_groundwater_plus_native_stream_exchange_m3_day": -2.7440139092504978e-05,
+        "darcywarp_groundwater_plus_native_stream_exchange_m3_day": 0.0013347820495255291
+      },
+      "period_1_step_1_cellwise_reconstruction": {
+        "WEL": {
+          "maximum_m3_day": 4.9768997122249456e-08,
+          "rms_active_cell_m3_day": 1.0406642029923103e-10,
+          "net_difference_m3_day": 7.29375104323752e-08
+        },
+        "DRN": {
+          "maximum_m3_day": 1.273936103119573e-05,
+          "rms_active_cell_m3_day": 6.68776497214512e-08,
+          "net_difference_m3_day": 0.00020295954034037293
+        },
+        "STO": {
+          "maximum_m3_day": 0.0,
+          "rms_active_cell_m3_day": 0.0,
+          "net_difference_m3_day": 0.0
+        },
+        "SFR": {
+          "maximum_m3_day": 0.00025275202042932123,
+          "rms_active_cell_m3_day": 6.540546101237109e-07,
+          "net_difference_m3_day": 0.0013622220856271002
+        },
+        "RCH": {
+          "maximum_m3_day": 4.1206435114145285e-13,
+          "rms_active_cell_m3_day": 2.3788707599387708e-15,
+          "net_difference_m3_day": -2.4998331752028673e-11
+        },
+        "EVT": {
+          "maximum_m3_day": 2.4230730473416957e-05,
+          "rms_active_cell_m3_day": 4.939871619830881e-07,
+          "net_difference_m3_day": 0.009054001903399191
+        }
+      },
+      "setup_forcing_output_and_report_seconds": 23.54196796403994,
+      "solve_excluding_sfr_seconds": 41.24815257595243
+    },
+    "original": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 29.600868419882318,
+        "nonlinear_acceptance_and_output_seconds": 2.2511292779818177
+      },
+      "wall": 87.7619878100013,
+      "imported": 18.906676362079452,
+      "sfr_seconds": 6.416595973372596,
+      "sfr_evaluations": 10060,
+      "phases": {
+        "Reading MF6 workspace": 2.805341966995911,
+        "Translating static grid and properties": 1.253585992999433,
+        "Imported model": 0.09217790700495243,
+        "Reading stress-period schedules": 5.800619949994143
+      },
+      "head_output": 1.1207032079837518,
+      "history": {
+        "device_storage_steps": 660,
+        "accepted_device_heads": 661,
+        "written_device_heads": 661,
+        "output_history_downloads": 166,
+        "output_history_wait_seconds": 0.015693632936745416,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 661,
+      "totals": {
+        "solve_seconds": 47.54897321405588,
+        "state_update_seconds": 10.330895964056253,
+        "solver_setup_seconds": 2.3456413839376182,
+        "reference_setup_seconds": 3.380311371140124,
+        "krylov_scalar_readbacks": 6637,
+        "outer_iterations": 6637,
+        "krylov_iterations": 34557,
+        "nonlinear_residual_evaluations": 10060,
+        "sparse_recovery_attempts": 0
+      },
+      "gpu_samples": {
+        "samples": 354,
+        "interval_ms": 250,
+        "peak_memory_mib": 1728,
+        "mean_utilization_percent": 54.03954802259887
+      },
+      "output_bytes": 4467889368,
+      "numerical_work": {
+        "device_coefficient_refreshes": 4686,
+        "vertical_factor_kernel_launches_during_these_refreshes": 23430,
+        "ordered_sweeps": 916,
+        "parallel_evaluations": 9375,
+        "ordered_fallbacks": 231
+      },
+      "before_factor_work": {
+        "device_coefficient_refreshes": 6661,
+        "vertical_factor_kernel_launches_during_these_refreshes": 33305
+      },
+      "max_audited_exchange_error_m3_day": 0.0,
+      "max_relative_cell_imbalance": 2.1392781218189834e-09,
+      "qualification": {
+        "steps": 661,
+        "maximum_head_m": 0.000946200321946526,
+        "worst_step_rms_m": 1.898499183945458e-06,
+        "aggregate_head_rms_m": 2.306309202765078e-07,
+        "previous_darcywarp_maximum_head_m": 1.846167437688564e-05,
+        "previous_darcywarp_aggregate_head_rms_m": 9.049582362113248e-09,
+        "maximum_saturated_thickness_difference_m": 2.909331248931425e-06,
+        "wet_dry": {
+          "native_dry_darcywarp_wet": 882,
+          "native_wet_darcywarp_dry": 0,
+          "max_geometric_thickness_m": 2.9255439716507684e-06,
+          "max_smoothed_thickness_m": 5.8500219330149825e-09,
+          "max_storage_difference_m3_day": 4.940676718838434e-06,
+          "max_native_storage_m3_day": 1.480044030011589e-10,
+          "max_darcywarp_storage_m3_day": 4.940676718838434e-06,
+          "max_cell_source_m3_day": 0.0,
+          "cells_with_direct_source": 0,
+          "cells_with_sfr_reach": 0,
+          "cells_with_well_or_drain": 0,
+          "cells_with_evt_or_riv": 0,
+          "cells_smoothed_thickness_over_1_um": 0
+        },
+        "max_net_storage_difference_vs_previous_darcywarp_m3_day": 0.007578214329210405,
+        "max_net_storage_difference_vs_native_listing_m3_day": 0.1691143914518018,
+        "max_native_listing_package_difference_m3_day": {
+          "WEL": 0.0007818522975780718,
+          "RCH": 5.8547685337286e-06,
+          "DRN": 0.0010483216944025598,
+          "SFR": 0.16894008137451816,
+          "EVT": 0.009054339435353281
+        },
+        "physical_thresholds": {
+          "physical_rms_m3_day": 1e-12,
+          "relative_cell_imbalance": 1e-07,
+          "head_equivalent_rms_m": 1e-06,
+          "prescribed_head_error_m": 1e-10
+        },
+        "max_sfr_continuity_residual_m3_day": 1.6870944696608932e-09,
+        "all_steps_passed_original_physical_acceptance": true
+      },
+      "available_native_binary_budget_comparison": {
+        "available_one_based_periods_and_steps": [
+          [
+            1,
+            1
+          ]
+        ],
+        "package_net_rates": {
+          "WEL": {
+            "native_m3_day": 2457.0141624169883,
+            "darcywarp_m3_day": 2457.014162491124,
+            "difference_m3_day": 7.413532154256106e-08
+          },
+          "RCH": {
+            "native_m3_day": 1046618.4559822341,
+            "darcywarp_m3_day": 1046618.4559822339,
+            "difference_m3_day": -2.1097694778442386e-10
+          },
+          "DRN": {
+            "native_m3_day": -81480.23083690018,
+            "darcywarp_m3_day": -81480.23063393935,
+            "difference_m3_day": 0.00020296083909517696
+          },
+          "SFR": {
+            "native_m3_day": 322650.0753196355,
+            "darcywarp_m3_day": 322650.07668370346,
+            "difference_m3_day": 0.001364067974780554
+          },
+          "EVT": {
+            "native_m3_day": -1290245.3252537258,
+            "darcywarp_m3_day": -1290245.3161995574,
+            "difference_m3_day": 0.009054168333048626
+          },
+          "STO": {
+            "native_m3_day": 0.0,
+            "darcywarp_m3_day": 0.0,
+            "difference_m3_day": 0.0
+          }
+        },
+        "native_groundwater_plus_native_stream_exchange_m3_day": -2.7440139092504978e-05,
+        "darcywarp_groundwater_plus_native_stream_exchange_m3_day": 0.0013366278144530952
+      },
+      "period_1_step_1_cellwise_reconstruction": {
+        "WEL": {
+          "maximum_m3_day": 5.040850972783639e-08,
+          "rms_active_cell_m3_day": 1.0548580063648235e-10,
+          "net_difference_m3_day": 7.414124295557575e-08
+        },
+        "DRN": {
+          "maximum_m3_day": 1.273936103119573e-05,
+          "rms_active_cell_m3_day": 6.687800753560019e-08,
+          "net_difference_m3_day": 0.00020296084951670288
+        },
+        "STO": {
+          "maximum_m3_day": 0.0,
+          "rms_active_cell_m3_day": 0.0,
+          "net_difference_m3_day": 0.0
+        },
+        "SFR": {
+          "maximum_m3_day": 0.00025275200413990236,
+          "rms_active_cell_m3_day": 6.540579092645784e-07,
+          "net_difference_m3_day": 0.0013640679032461676
+        },
+        "RCH": {
+          "maximum_m3_day": 4.1206435114145285e-13,
+          "rms_active_cell_m3_day": 2.3788707599387708e-15,
+          "net_difference_m3_day": -2.4998331752028673e-11
+        },
+        "EVT": {
+          "maximum_m3_day": 2.423076529285463e-05,
+          "rms_active_cell_m3_day": 4.93988881702018e-07,
+          "net_difference_m3_day": 0.00905416750424557
+        }
+      },
+      "setup_forcing_output_and_report_seconds": 40.213014595945424,
+      "solve_excluding_sfr_seconds": 41.13237724068328
+    }
+  },
+  "compilation": {
+    "before": {
+      "setup_file": "benchmark_artifacts/middle_humboldt_dw_setup/middle_humboldt.dw",
+      "compilation_seconds": 30.47178066000197,
+      "timesteps": 661,
+      "bytes": 31399936,
+      "sha256": "ea513eeb553aed9822191ff1cccd4ba71a1058716db34799e37b51ef2c102456",
+      "sum_of_separately_timed_prepare_and_run_seconds": 152.04524043600395
+    },
+    "after": {
+      "setup_file": "benchmark_artifacts/humboldt_4997033/recompiled.dw",
+      "compilation_seconds": 24.664217468998686,
+      "timesteps": 661,
+      "bytes": 34500608
+    },
+    "prepare_plus_execute_seconds": 95.883987934998,
+    "content_verified_against_previous": {
+      "values_by_digest": true,
+      "forcing": true,
+      "steps": true,
+      "metadata_except_identifier": true
+    }
+  },
+  "windows": {
+    "period_98_to_110_before": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 0.6677204580118996,
+        "nonlinear_acceptance_and_output_seconds": 0.044594847997359466
+      },
+      "wall": 4.306864734993724,
+      "imported": 0.5372003200027393,
+      "sfr_seconds": 0.6620835814476016,
+      "sfr_evaluations": 139,
+      "phases": {
+        "Opening DarcyWarp setup": 0.11683702200389234,
+        "Imported model": 0.07080713699542684,
+        "Reading stress-period schedules": 3.6130004446022213e-06
+      },
+      "head_output": 0.03572985499340575,
+      "history": {
+        "device_storage_steps": 12,
+        "accepted_device_heads": 13,
+        "written_device_heads": 13,
+        "output_history_downloads": 4,
+        "output_history_wait_seconds": 0.014700894993438851,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 13,
+      "totals": {
+        "solve_seconds": 1.4272103140101535,
+        "state_update_seconds": 0.42418385398195824,
+        "solver_setup_seconds": 0.326311587006785,
+        "reference_setup_seconds": 0.09562550799455494,
+        "krylov_scalar_readbacks": 111,
+        "outer_iterations": 111,
+        "krylov_iterations": 611,
+        "nonlinear_residual_evaluations": 139,
+        "sparse_recovery_attempts": 0
+      },
+      "prior_numerical_seconds": 1.762
+    },
+    "period_98_to_110_development": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 0.502229453981272,
+        "nonlinear_acceptance_and_output_seconds": 0.042606702001648955
+      },
+      "wall": 3.18177774099604,
+      "imported": 0.17352267700334778,
+      "sfr_seconds": 0.14764544086903342,
+      "sfr_evaluations": 152,
+      "phases": {
+        "Opening DarcyWarp setup": 0.0793654110020725,
+        "Imported model": 0.0359985510003753,
+        "Reading stress-period schedules": 2.902001142501831e-06
+      },
+      "head_output": 0.0355693470191909,
+      "history": {
+        "device_storage_steps": 12,
+        "accepted_device_heads": 13,
+        "written_device_heads": 13,
+        "output_history_downloads": 4,
+        "output_history_wait_seconds": 0.014713224016304594,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 13,
+      "totals": {
+        "solve_seconds": 0.792520720999164,
+        "state_update_seconds": 0.28089042299689027,
+        "solver_setup_seconds": 0.29068113799439743,
+        "reference_setup_seconds": 0.1356055670112255,
+        "krylov_scalar_readbacks": 111,
+        "outer_iterations": 111,
+        "krylov_iterations": 574,
+        "nonlinear_residual_evaluations": 152,
+        "sparse_recovery_attempts": 0
+      }
+    },
+    "period_98_to_110_final_with_nsys": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 0.5450983039409039,
+        "nonlinear_acceptance_and_output_seconds": 0.043785420995845925
+      },
+      "wall": 7.357575677997374,
+      "imported": 0.6987145810053335,
+      "sfr_seconds": 0.0,
+      "sfr_evaluations": 0,
+      "phases": {
+        "Opening DarcyWarp setup": 0.08717206500296015,
+        "Imported model": 0.09981252100260463,
+        "Reading stress-period schedules": 3.5909979487769306e-06
+      },
+      "head_output": 0.036356020013045054,
+      "history": {
+        "device_storage_steps": 12,
+        "accepted_device_heads": 13,
+        "written_device_heads": 13,
+        "output_history_downloads": 4,
+        "output_history_wait_seconds": 0.01538867001363542,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 13,
+      "totals": {
+        "solve_seconds": 0.8453584200178739,
+        "state_update_seconds": 0.33725746200070716,
+        "solver_setup_seconds": 0.31275378500140505,
+        "reference_setup_seconds": 0.0841158330149483,
+        "krylov_scalar_readbacks": 111,
+        "outer_iterations": 111,
+        "krylov_iterations": 574,
+        "nonlinear_residual_evaluations": 152,
+        "sparse_recovery_attempts": 0
+      }
+    },
+    "original_start_five_before": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 1.282110930995259,
+        "nonlinear_acceptance_and_output_seconds": 0.018679310989682563
+      },
+      "wall": 4.055713837995427,
+      "imported": 0.6411372989896336,
+      "sfr_seconds": 0.4196270051002506,
+      "sfr_evaluations": 85,
+      "phases": {
+        "Opening DarcyWarp setup": 0.1216011479991721,
+        "Imported model": 0.07065257600334007,
+        "Reading stress-period schedules": 4.0339946281164885e-06
+      },
+      "head_output": 0.02370460800739238,
+      "history": {
+        "device_storage_steps": 4,
+        "accepted_device_heads": 5,
+        "written_device_heads": 5,
+        "output_history_downloads": 2,
+        "output_history_wait_seconds": 0.015365206003480125,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 5,
+      "totals": {
+        "solve_seconds": 1.7565720769853215,
+        "state_update_seconds": 0.07581190699420404,
+        "solver_setup_seconds": 0.4671472360059852,
+        "reference_setup_seconds": 0.263020141996094,
+        "krylov_scalar_readbacks": 60,
+        "outer_iterations": 60,
+        "krylov_iterations": 1365,
+        "nonlinear_residual_evaluations": 85,
+        "sparse_recovery_attempts": 0
+      }
+    },
+    "original_start_five_final_from_uninterrupted_run": {
+      "solve_seconds": 1.1585887400069623,
+      "state_update_seconds": 0.020134157995926216,
+      "solver_setup_seconds": 0.4681992099940544,
+      "outer_iterations": 62,
+      "krylov_iterations": 1090,
+      "sparse_recovery_attempts": 0
+    },
+    "final_fully_graph_disabled": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 0.8466361820101156,
+        "nonlinear_acceptance_and_output_seconds": 0.04397165199043229
+      },
+      "wall": 4.266613353000139,
+      "imported": 0.4012842720039771,
+      "sfr_seconds": 0.6660780172348021,
+      "sfr_evaluations": 139,
+      "phases": {
+        "Opening DarcyWarp setup": 0.08734404800634366,
+        "Imported model": 0.0224756259995047,
+        "Reading stress-period schedules": 4.0480008465237916e-06
+      },
+      "head_output": 0.039830964007705916,
+      "history": {
+        "device_storage_steps": 12,
+        "accepted_device_heads": 13,
+        "written_device_heads": 13,
+        "output_history_downloads": 4,
+        "output_history_wait_seconds": 0.01645667100819992,
+        "allocated_head_bytes": 60830784,
+        "device_stream_report_steps": 0,
+        "output_stream_downloads": 0
+      },
+      "steps": 13,
+      "totals": {
+        "solve_seconds": 1.6121900609941804,
+        "state_update_seconds": 0.37112122901453404,
+        "solver_setup_seconds": 0.30569512400688836,
+        "reference_setup_seconds": 0.09118392399250297,
+        "krylov_scalar_readbacks": 798,
+        "outer_iterations": 111,
+        "krylov_iterations": 574,
+        "nonlinear_residual_evaluations": 139,
+        "sparse_recovery_attempts": 0
+      }
+    },
+    "final_cpu": {
+      "solver_sections": {
+        "fgmres_phase_seconds": 85.01989297498221,
+        "nonlinear_acceptance_and_output_seconds": 0.8246235139886267
+      },
+      "wall": 116.64495279899711,
+      "imported": 0.6255760660133092,
+      "sfr_seconds": 0.0,
+      "sfr_evaluations": 0,
+      "phases": {
+        "Opening DarcyWarp setup": 0.09553171500010649,
+        "Imported model": 0.11798367000301369,
+        "Reading stress-period schedules": 3.7869976949878037e-06
+      },
+      "head_output": 0.04152039100881666,
+      "history": {},
+      "steps": 13,
+      "totals": {
+        "solve_seconds": 100.25893214700773,
+        "state_update_seconds": 0.41981933298666263,
+        "solver_setup_seconds": 4.11121697199269,
+        "reference_setup_seconds": 2.827736831008224,
+        "krylov_scalar_readbacks": 4558,
+        "outer_iterations": 111,
+        "krylov_iterations": 574,
+        "nonlinear_residual_evaluations": 139,
+        "sparse_recovery_attempts": 0
+      }
+    },
+    "graph_enabled_vs_disabled": {
+      "records": 13,
+      "maximum_m": 5.544279702007771e-13,
+      "worst_step_rms_m": 9.635007956645456e-15
+    },
+    "cuda_vs_cpu": {
+      "records": 13,
+      "maximum_m": 8.316419553011657e-13,
+      "worst_step_rms_m": 1.2931474745801596e-14
+    },
+    "restart_vs_uninterrupted": {
+      "records": 13,
+      "maximum_m": 2.030481555266306e-07,
+      "worst_step_rms_m": 6.2806338447488466e-09
+    },
+    "restart_start_state": "Restored the pre-existing period 97 heads and channel checkpoint. The restart comparison uses periods 98 to 110 of the uninterrupted full run.",
+    "disabled_verification": "Disabled K-cycle and FGMRES graphs, routing graphs and accepted-state copy graphs. An assertion intercepted any Warp graph launch during this 13-step run.",
+    "nsys_note": "SFR CUDA events were disabled inside the Nsight capture. Use the Nsight kernel activities for that run, or the event-based development window. Zero SFR event totals in the Nsight and CPU wrappers indicate unavailable event timing."
+  },
+  "nsight_systems": {
+    "scope": "Measured over periods 99\u2013110 from the existing period 97 checkpoint.",
+    "before": {
+      "host_to_device": {
+        "count": 157,
+        "bytes": 88087116
+      },
+      "device_to_host": {
+        "count": 625,
+        "bytes": 81338744
+      },
+      "device_to_device": {
+        "count": 1523,
+        "bytes": 16025532096
+      },
+      "scalar_sized_reads": {
+        "count": 622,
+        "bytes": 231032
+      },
+      "host_direct_launches": 2306,
+      "host_graph_launches": 438,
+      "host_synchronize_calls": {
+        "cuCtxSynchronize": 25,
+        "cuEventSynchronize": 2,
+        "cuStreamSynchronize": 102
+      },
+      "gpu_kernel_count": 64312,
+      "gpu_kernel_sum_seconds": 1.265637525,
+      "sfr_kernels": [
+        {
+          "name": "_rectangular_levels_05b39c35_cuda_kernel_forward",
+          "count": 1920,
+          "seconds": 0.580282435,
+          "registers_per_thread": 110,
+          "local_memory_bytes_per_thread": 0
+        }
+      ],
+      "seconds_active": 1.334342312,
+      "seconds_span": 1.8064093940000001
+    },
+    "after": {
+      "host_to_device": {
+        "count": 154,
+        "bytes": 67810188
+      },
+      "device_to_host": {
+        "count": 639,
+        "bytes": 81340096
+      },
+      "device_to_device": {
+        "count": 1583,
+        "bytes": 15567542720
+      },
+      "scalar_sized_reads": {
+        "count": 636,
+        "bytes": 232384
+      },
+      "host_direct_launches": 2314,
+      "host_graph_launches": 416,
+      "host_synchronize_calls": {
+        "cuCtxSynchronize": 25,
+        "cuEventSynchronize": 2,
+        "cuStreamSynchronize": 102
+      },
+      "gpu_kernel_count": 50774,
+      "gpu_kernel_sum_seconds": 0.651642271,
+      "sfr_kernels": [
+        {
+          "name": "_rectangular_levels_05b39c35_cuda_kernel_forward",
+          "count": 210,
+          "seconds": 0.062858008,
+          "registers_per_thread": 110,
+          "local_memory_bytes_per_thread": 0
+        }
+      ],
+      "seconds_active": 0.716029507,
+      "seconds_span": 1.071617311
+    },
+    "named_kernel_groups_before": {
+      "refresh_current_coefficients": {
+        "calls": 7446,
+        "seconds": 0.096118525
+      },
+      "vertical_factorization": {
+        "calls": 510,
+        "seconds": 0.011969185
+      },
+      "fine_linked_smoothing": {
+        "calls": 2204,
+        "seconds": 0.077152962
+      },
+      "coarse_smoothing": {
+        "calls": 8816,
+        "seconds": 0.10775305700000001
+      },
+      "restriction": {
+        "calls": 2204,
+        "seconds": 0.008530599
+      },
+      "prolongation": {
+        "calls": 2204,
+        "seconds": 0.011592742000000001
+      },
+      "jacobian_vector": {
+        "calls": 653,
+        "seconds": 0.045430622000000004
+      },
+      "krylov_basis_and_orthogonalization": {
+        "calls": 10292,
+        "seconds": 0.06967769099999999
+      },
+      "shared_scalar_reduction": {
+        "calls": 9003,
+        "seconds": 0.016798734000000003
+      },
+      "compact_structured_conversion": {
+        "calls": 1408,
+        "seconds": 0.010191745
+      },
+      "coarse_correction_energy": {
+        "calls": 11571,
+        "seconds": 0.083798985
+      }
+    },
+    "named_kernel_groups_after": {
+      "refresh_current_coefficients": {
+        "calls": 4964,
+        "seconds": 0.064226683
+      },
+      "vertical_factorization": {
+        "calls": 340,
+        "seconds": 0.007962097000000001
+      },
+      "fine_linked_smoothing": {
+        "calls": 2088,
+        "seconds": 0.076347597
+      },
+      "coarse_smoothing": {
+        "calls": 8352,
+        "seconds": 0.10264721700000001
+      },
+      "restriction": {
+        "calls": 2088,
+        "seconds": 0.008147266
+      },
+      "prolongation": {
+        "calls": 2088,
+        "seconds": 0.011033416
+      },
+      "jacobian_vector": {
+        "calls": 624,
+        "seconds": 0.04372311
+      },
+      "krylov_basis_and_orthogonalization": {
+        "calls": 9328,
+        "seconds": 0.06342256500000001
+      },
+      "shared_scalar_reduction": {
+        "calls": 4142,
+        "seconds": 0.007929894
+      },
+      "compact_structured_conversion": {
+        "calls": 1350,
+        "seconds": 0.009527752
+      },
+      "coarse_correction_energy": {
+        "calls": 0,
+        "seconds": 0.0
+      }
+    }
+  },
+  "nsight_compute_fine_linked_smoother_sample": {
+    "dram__bytes.sum.per_second": 299383584589.61,
+    "dram__bytes_read.sum": 17150080.0,
+    "dram__bytes_write.sum": 8192.0,
+    "dram__throughput.avg.pct_of_peak_sustained_elapsed": 45.71,
+    "scope": "One fine-grid smoothing launch after skipping 20 matching launches on the checkpoint window. DRAM counters exclude L2 traffic."
+  },
+  "representative_cases": {
+    "dense_confined_steady": {
+      "cpu": {
+        "wall_s": 1.7320622599945636,
+        "import_s": 0.4759405699951458,
+        "solve_s": 0.9205091620096937,
+        "steps": 4,
+        "newton": 13,
+        "krylov": 232,
+        "vs_previous_same_device": {
+          "records": 4,
+          "maximum_m": 0.0,
+          "worst_step_rms_m": 0.0
+        }
+      },
+      "cuda_0": {
+        "wall_s": 0.9377663919949555,
+        "import_s": 0.47921602099813754,
+        "solve_s": 0.09648791399376933,
+        "steps": 4,
+        "newton": 13,
+        "krylov": 232,
+        "vs_previous_same_device": {
+          "records": 4,
+          "maximum_m": 0.0,
+          "worst_step_rms_m": 0.0
+        }
+      },
+      "cuda_vs_cpu": {
+        "records": 4,
+        "maximum_m": 2.842170943040401e-14,
+        "worst_step_rms_m": 9.941702107418864e-15
+      }
+    },
+    "connected_sparse_confined_steady": {
+      "cpu": {
+        "wall_s": 0.8451097379947896,
+        "import_s": 0.0023646390036446974,
+        "solve_s": 0.7022838940029033,
+        "steps": 4,
+        "newton": 13,
+        "krylov": 212,
+        "vs_previous_same_device": {
+          "records": 4,
+          "maximum_m": 1.9582486743274785e-09,
+          "worst_step_rms_m": 1.212941124629006e-09
+        }
+      },
+      "cuda_0": {
+        "wall_s": 0.12745570100378245,
+        "import_s": 0.002362163992074784,
+        "solve_s": 0.08272633099841187,
+        "steps": 4,
+        "newton": 13,
+        "krylov": 212,
+        "vs_previous_same_device": {
+          "records": 4,
+          "maximum_m": 1.9582842014642665e-09,
+          "worst_step_rms_m": 1.212952684104982e-09
+        }
+      },
+      "cuda_vs_cpu": {
+        "records": 4,
+        "maximum_m": 3.552713678800501e-15,
+        "worst_step_rms_m": 1.6340561451689039e-15
+      }
+    },
+    "dense_convertible_transient": {
+      "cpu": {
+        "wall_s": 2.621284492997802,
+        "import_s": 0.002564166010415647,
+        "solve_s": 2.2227026830078103,
+        "steps": 9,
+        "newton": 27,
+        "krylov": 621,
+        "vs_previous_same_device": {
+          "records": 9,
+          "maximum_m": 0.0,
+          "worst_step_rms_m": 0.0
+        }
+      },
+      "cuda_0": {
+        "wall_s": 0.14492777700070292,
+        "import_s": 0.0026405269964016043,
+        "solve_s": 0.11191353100730339,
+        "steps": 9,
+        "newton": 27,
+        "krylov": 621,
+        "vs_previous_same_device": {
+          "records": 9,
+          "maximum_m": 0.0,
+          "worst_step_rms_m": 0.0
+        }
+      },
+      "cuda_vs_cpu": {
+        "records": 9,
+        "maximum_m": 1.4210854715202004e-14,
+        "worst_step_rms_m": 8.926485398284211e-15
+      }
+    },
+    "connected_sparse_convertible_transient": {
+      "cpu": {
+        "wall_s": 1.8893220699974336,
+        "import_s": 0.003068115998758003,
+        "solve_s": 1.56370602001698,
+        "steps": 9,
+        "newton": 27,
+        "krylov": 534,
+        "vs_previous_same_device": {
+          "records": 9,
+          "maximum_m": 3.0184157395751754e-09,
+          "worst_step_rms_m": 2.024354194143831e-09
+        }
+      },
+      "cuda_0": {
+        "wall_s": 0.12122701799671631,
+        "import_s": 0.0024504960019839928,
+        "solve_s": 0.09269882798980689,
+        "steps": 9,
+        "newton": 27,
+        "krylov": 534,
+        "vs_previous_same_device": {
+          "records": 9,
+          "maximum_m": 3.0184654775666786e-09,
+          "worst_step_rms_m": 2.024390769246303e-09
+        }
+      },
+      "cuda_vs_cpu": {
+        "records": 9,
+        "maximum_m": 3.730349362740526e-14,
+        "worst_step_rms_m": 2.557984007803314e-14
+      }
+    }
+  },
+  "regressions": {
+    "cpu": {
+      "command": "python -m pytest -q tests",
+      "cpu_only_flag": 1,
+      "summary": "complete",
+      "unique_passed": 257,
+      "skipped": 17,
+      "failures": 0,
+      "unresolved_errors": 0,
+      "initial_summary": "254 passed, 17 skipped, 10 warnings, 3 errors in 1107.34s (0:18:27)",
+      "fixture_retry_summary": "3 passed, 53 warnings in 2488.55s (0:41:28)",
+      "fixture_retry": "python -m pytest -q tests/test_unconfined_solvers_500x500.py",
+      "fixture_dependency": "filelock was missing at fixture setup in the first pass. The same three tests passed with filelock available on the unchanged solver revision."
+    },
+    "cuda": {
+      "command": "python -m pytest -q tests",
+      "cpu_only_flag": 0,
+      "summary": "complete",
+      "unique_passed": 274,
+      "skipped": 0,
+      "failures": 0,
+      "unresolved_errors": 0,
+      "initial_summary": "271 passed, 10 warnings, 3 errors in 226.89s (0:03:46)",
+      "fixture_retry_summary": "3 passed, 53 warnings in 615.79s (0:10:15)",
+      "fixture_retry": "python -m pytest -q tests/test_unconfined_solvers_500x500.py",
+      "fixture_dependency": "filelock was missing at fixture setup in the first pass. The same three tests passed with filelock available on the unchanged solver revision."
+    }
+  },
+  "experiments": {
+    "block_newton_graph": {
+      "host_driven_warm_periods_99_to_110_seconds": 0.7116205689962953,
+      "device_block_warm_periods_99_to_110_seconds": 0.7533341689995723,
+      "outer_iterations_98_to_110": 111,
+      "krylov_iterations_98_to_110": 574,
+      "corrections_committed_in_device_blocks": 80,
+      "scope": "Development prototype with an outer conditional loop, inlined FGMRES, device correction caps, full trial assembly, dual merit, ordinary halving, conditional commit, refresh and iteration limits. The host handles ordered endpoint certification, local connectivity, ambiguous saturation transitions and recovery. Period 98 excluded from both timing sums to avoid first capture and JIT. CPU validation work shared the host during the prototype screen."
+    },
+    "translation_only_all_periods_seconds": {
+      "before": 16.08311753000453,
+      "after": 7.458410717998049
+    },
+    "unchanged_physical_controls": true,
+    "preconditioner_selection": "The masked V-cycle correction is weighted by FGMRES in the outer Krylov basis. K-cycle energy projection and vertical pass-through connectivity are preserved.",
+    "rejected_approaches": [
+      "Lagged exchange with exact rebasing required extra routing and Krylov work.",
+      "More aggressive reuse of multigrid coefficients nearly doubled checkpoint Krylov work.",
+      "Per-timestep capture and bounded caching of the outer Newton graph cost more than the saved host iterations in the screened window. Captured storage parameters and stable stream scratch reduced capture churn. Changing well entry extents still invalidated the graph."
+    ]
+  },
+  "scope": [
+    "Native binary groundwater and stream budget files contain period 1 step 1 only. Package totals use the production budgets. Cellwise comparisons reconstruct rates from each accepted head with the native forcing and compare them with the saved groundwater binary records. The corresponding SFR binary GWF record supplies an independent sign and total exchange check. Full-series GWF package parity uses all native listing rates. Storage is independently evaluated from accepted head histories.",
+    "Complete-run factorization counts cover the vertical factor launches during recorded device hierarchy refreshes, one per level. Nsight data give measured factorization launches on the steady-layout checkpoint window.",
+    "Scoped Nsight kernel-group durations are summed GPU kernel times. Shared reductions serve both the Krylov basis and multigrid. FGMRES phase includes dispatch and synchronization.",
+    "Intermediate inlet iterations solve the existing hydraulic equations in parallel and can fall back to ordered routing. Each accepted timestep uses full ordered routing and the original physical and conservation checks.",
+    "The ordinary Newton outer loop, backtracking and final acceptance still require host decisions in production. The experimental outer CUDA graph was excluded after the coupled checkpoint comparison.",
+    "Setup execution requires no FloPy. Numerical units are feet and days in the model. Qualification reports head discrepancies in metres and package rates in cubic metres per day. Periodic restart checkpoints are disabled by default."
+  ]
+}

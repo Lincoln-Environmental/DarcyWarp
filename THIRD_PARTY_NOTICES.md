@@ -68,3 +68,20 @@ is an external dependency installed by the environment, not vendored into
 DarcyWarp.
 
 NVIDIA does not sponsor, endorse or certify DarcyWarp.
+
+
+## Streamflow routing and evapotranspiration translations
+
+`physics/sfr.py`, `physics/sfr_kernels.py`, and `physics/sfr_xsections.py`
+adapt SFR routines from USGS MODFLOW 6.6.2, including the steady, constant-stage
+and transient reach submodules, `GwfSfrCommon.f90`, `SfrCrossSectionUtils.f90`,
+and `SmoothingFunctions.f90`. `physics/evt_3d.py` and the corresponding NPF
+kernels adapt the groundwater EVT equations in `gwf-evt.f90`.
+`physics/hfb_3d.py` follows `condsat_modify` in `gwf-hfb.f90`, and
+`physics/npf662_layers.py` follows the DIS vertical connection geometry in
+`Connections.f90`. Array auxiliary stress-period resets follow
+`bndgrid_reset` in `Mf6FileGridInput.f90`. These adaptations
+carry the AGPL-3.0-or-later licence. The upstream CC0-1.0 attribution and USGS
+licence qualifications are described above.
+
+The release includes the MF6 SFR implementation. The experimental MODFLOW-NWT SFR2 unsaturated routing port is maintained on the development branch.

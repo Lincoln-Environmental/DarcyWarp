@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import time
 from typing import Any
 
@@ -13,6 +13,7 @@ import warp as wp
 from DARCY_WARP_PACKAGE.nonlinear import NonlinearOperator2D, from_unconfined_solve_inputs
 from DARCY_WARP_PACKAGE.nonlinear.kernels import WP_FLOAT
 from .base import SolverContext
+from .acceptance import verification_due
 from .fgmres import FGMRESWorkspace2D, RestartedFGMRES2D
 from .kcycle_preconditioner import (
     FixedWorkKCyclePreconditioner2D,
@@ -60,14 +61,6 @@ class NewtonVectors2D:
         self.finite_flag = None
         self.head_equivalent_sq = None
         self.closed = True
-
-
-def _cached_workspace(*, owner: Any, name: str, build: Any, compatible: Any) -> Any:
-    workspace = owner.get_experimental_workspace(name)
-    if workspace is None or not compatible(workspace):
-        workspace = build()
-        owner.set_experimental_workspace(name, workspace)
-    return workspace
 
 
 def _head_equivalent_rms(
@@ -135,9 +128,19 @@ def _fallback_to_picard(
     return (head, merged) if return_info else head
 
 
-def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
-    """Solve the Stage-1 equation with analytic Jv and flexible GMRES."""
+def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
+                            acceptance_interval=None, acceptance_step=1, _commit_sfr=True, **kwargs: Any):
+    """Solve the 2D equation with a device residual and flexible GMRES.
+
+    :param context: Assembled 2D model and solver context.
+    :param acceptance_mode: Device, independent or periodic verification.
+    :param acceptance_interval: Interval for periodic CPU verification.
+    :param acceptance_step: One-based physical timestep index.
+    :param _commit_sfr: The outer period driver can defer the channel commit until timestep acceptance.
+    :return: Endpoint heads and optional solver and budget diagnostics.
+    """
     model = context.model
+    verify_endpoint = verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
     original_kwargs = dict(kwargs)
     return_info = bool(kwargs.pop("return_info", True))
     initial_head = kwargs.get("initial_head")
@@ -261,24 +264,20 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
     owner = model._resource_owner
     owner.refresh(hierarchy=levels, work=model._mg_work, cuda_graph=model._kcycle_graph)
 
-    fgmres_workspace = _cached_workspace(
-        owner=owner,
-        name="semismooth_newton_fgmres",
-        build=lambda: FGMRESWorkspace2D(shape=shape, restart=restart, device=model.device_str),
-        compatible=lambda item: item.compatible(shape=shape, restart=restart, device=model.device_str),
-    )
-    vector_workspace = _cached_workspace(
-        owner=owner,
-        name="semismooth_newton_vectors",
-        build=lambda: NewtonVectors2D.allocate(shape=shape, device=model.device_str),
-        compatible=lambda item: item.compatible(shape=shape, device=model.device_str),
-    )
-    preconditioner_workspace = _cached_workspace(
-        owner=owner,
-        name="semismooth_newton_kcycle",
-        build=lambda: KCyclePreconditionerWorkspace2D(levels=levels, device=model.device_str),
-        compatible=lambda item: item.compatible(levels=levels, device=model.device_str),
-    )
+    fgmres_workspace = owner.get_experimental_workspace("semismooth_newton_fgmres")
+    if fgmres_workspace is None or not fgmres_workspace.compatible(
+            shape=shape, restart=restart, device=model.device_str):
+        fgmres_workspace = FGMRESWorkspace2D(shape=shape, restart=restart, device=model.device_str)
+        owner.set_experimental_workspace("semismooth_newton_fgmres", fgmres_workspace)
+    vector_workspace = owner.get_experimental_workspace("semismooth_newton_vectors")
+    if vector_workspace is None or not vector_workspace.compatible(shape=shape, device=model.device_str):
+        vector_workspace = NewtonVectors2D.allocate(shape=shape, device=model.device_str)
+        owner.set_experimental_workspace("semismooth_newton_vectors", vector_workspace)
+    preconditioner_workspace = owner.get_experimental_workspace("semismooth_newton_kcycle")
+    if preconditioner_workspace is None or not preconditioner_workspace.compatible(
+            levels=levels, device=model.device_str):
+        preconditioner_workspace = KCyclePreconditionerWorkspace2D(levels=levels, device=model.device_str)
+        owner.set_experimental_workspace("semismooth_newton_kcycle", preconditioner_workspace)
 
     preconditioner = FixedWorkKCyclePreconditioner2D(
         model=model,
@@ -330,16 +329,33 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
 
     budget_percent = float(kwargs.get("newton_transient_budget_percent", 0.1))
     component_balance = None
+    streams = None
+    if model.sfr_packages:
+        from DARCY_WARP_PACKAGE.physics.sfr_2d import StreamCoupling2D
 
-    def check_component_balance(*, candidate, head_tolerance=head_residual_tol):
+        packages = model._stream_state.prepare(timestep=dt if transient else None)
+        streams = StreamCoupling2D(model=model, conductivity=np.asarray(K_field), packages=packages,
+                                  budget_relative=budget_percent / 100., head_tolerance=head_residual_tol)
+    operator.streams = streams
+    stream_checks = ()
+    stream_error = None
+
+    def check_component_balance(*, candidate, head_tolerance=head_residual_tol, sfr_rates=None):
         return evaluate_alternate_transient_balance(
             model=model, head=candidate, previous=head_prev if transient else None,
             conductivity=np.asarray(K_field), bottom=zbot, top=ztop_field,
             min_sat=min_sat, dt=dt, sy=sy, ss=ss, budget_percent=budget_percent,
-            head_tolerance=head_tolerance,
+            head_tolerance=head_tolerance, sfr_rates=sfr_rates,
         )
 
     def attempt_component_acceptance(*, current_norms, current_head_equivalent):
+        nonlocal stream_checks, stream_error
+        if streams is not None:
+            balance = streams.check_groundwater(head=operator.head_device)
+            if balance["accepted"]:
+                stream_ok, stream_checks, stream_error = streams.check_streams()
+                balance["accepted"] &= stream_ok
+            return current_norms, current_head_equivalent, balance
         candidate = operator.head_device.numpy().copy()
         balance = check_component_balance(candidate=candidate)
         if balance["accepted"] or not transient or max_newton == 0:
@@ -566,6 +582,25 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
             end_memory = int(wp.get_mempool_used_mem_current(model.device_str))
         runtime = float(time.perf_counter() - start_time)
         head = np.asarray(operator.head_device.numpy(), dtype=np.float64).copy()
+        stream_results = ()
+        channel_endpoint = ()
+        independent_stream = ()
+        independent_groundwater = None
+        if streams is not None and converged:
+            stream_results = streams.results()
+            if verify_endpoint:
+                independent_stream, cpu_rates = streams.independently_verify(head=head, results=stream_results)
+                independent_groundwater = check_component_balance(candidate=head, sfr_rates=cpu_rates)
+                device_rates = streams.cell_rates(results=stream_results)
+                compatible = np.all(np.abs(cpu_rates[0] - device_rates[0]) <=
+                                    1e-12 + 1e-8 * (device_rates[2] + device_rates[3]))
+                converged = bool(independent_groundwater["accepted"] and compatible
+                                 and all(check["accepted"] for check in independent_stream))
+                if not converged:
+                    failure_reason = "independent_sfr_acceptance_failed"
+            if converged:
+                channel_endpoint = model._stream_state.accepted_endpoints(
+                    packages=streams.packages, results=stream_results)
         storage_terms = operator.exact_storage_terms(head) if transient else None
         saturation = np.asarray(operator.saturated_thickness(head).numpy(), dtype=np.float64).copy()
         transmissivity = np.asarray(K_field, dtype=np.float64) * saturation
@@ -575,21 +610,27 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
             compute_mass_balance_budget,
         )
         from DARCY_WARP_PACKAGE.physics.drn_2d import drn_discharge_2d
-        budget = compute_mass_balance_budget(
-            T_field=transmissivity,
-            R_field=np.asarray(model.R_field_host, dtype=np.float64),
-            head=head,
-            active=np.asarray(model.active_host, dtype=np.int32),
-            bc_mask=np.asarray(model.bc_mask_host, dtype=np.int32),
-            bc_values=np.asarray(model.bc_values_host, dtype=np.float64),
-            dx=float(model.dx), wel_entries=model.wel_entries,
-            recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
-            ghb_factor=model.ghb_factor_host if model.use_ghb else None,
-            **model._head_dependent_boundary_fields(),
-            case="unconfined_semismooth_newton_kcycle",
-        )
+        if streams is None:
+            budget = compute_mass_balance_budget(
+                T_field=transmissivity,
+                R_field=np.asarray(model.R_field_host, dtype=np.float64),
+                head=head,
+                active=np.asarray(model.active_host, dtype=np.int32),
+                bc_mask=np.asarray(model.bc_mask_host, dtype=np.int32),
+                bc_values=np.asarray(model.bc_values_host, dtype=np.float64),
+                dx=float(model.dx), wel_entries=model.wel_entries,
+                recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
+                ghb_factor=model.ghb_factor_host if model.use_ghb else None,
+                **model._head_dependent_boundary_fields(),
+                case="unconfined_semismooth_newton_kcycle",
+            )
+            if storage_terms is not None:
+                budget = add_exact_storage_to_budget(budget, storage_terms.total)
+        else:
+            balance = component_balance or streams.check_groundwater(head=operator.head_device)
+            budget = streams.budget(groundwater=balance)
         accepted_drn_flux = np.zeros((ny, nx), dtype=np.float64)
-        if model.use_drn:
+        if streams is None and model.use_drn:
             accepted_drn_flux = drn_discharge_2d(
                 head=head,
                 elevation=np.asarray(model.drn_elev_host, dtype=np.float64),
@@ -598,13 +639,13 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
             )
         from DARCY_WARP_PACKAGE.physics.riv_2d import riv_discharge_2d
         accepted_riv_flux = np.zeros((ny, nx), dtype=np.float64)
-        if model.use_riv:
+        if streams is None and model.use_riv:
             accepted_riv_flux = riv_discharge_2d(
                 head=head, stage=model.riv_stage_host, bottom=model.riv_rbot_host,
                 conductance=model.riv_cond_host, mask=model.riv_mask_host,
                 device=model.device_str)
-        if storage_terms is not None:
-            budget = add_exact_storage_to_budget(budget, storage_terms.total)
+        if streams is not None and (model.use_drn or model.use_riv):
+            accepted_drn_flux, accepted_riv_flux = streams.boundary_discharge()
         info = {
             "converged": bool(converged),
             "solver_type": "unconfined_semismooth_newton_kcycle",
@@ -652,9 +693,24 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
             "drn_volume": float(accepted_drn_flux.sum() * float(dt)) if transient else 0.0,
             "dry_mask": np.asarray(head <= (zbot + min_sat), dtype=bool),
             "active_mask": active.copy(),
+            "acceptance_mode": acceptance_mode,
+            "independent_audit_performed": (component_balance is not None if streams is None
+                                            else independent_groundwater is not None),
+            "stop_reason": "converged" if converged else failure_reason,
         }
+        if streams is not None:
+            accepted_head = head if converged else model._sfr_accepted_head
+            if not converged and transient:
+                accepted_head = np.asarray(head_prev).copy()
+            info.update(sfr_results=tuple(replace(result, groundwater_rhs=result.groundwater_rhs[0])
+                                          for result in stream_results) if converged else (),
+                        sfr_state=channel_endpoint if converged else model.sfr_state(),
+                        sfr_physical_acceptance=stream_checks, sfr_groundwater_exchange_error=stream_error,
+                        independent_groundwater=independent_groundwater, independent_stream=independent_stream,
+                        accepted_head=None if accepted_head is None else accepted_head.copy(),
+                        state="accepted" if converged else "rejected_trial")
 
-        if not converged and fallback_enabled and (model.use_drn or model.use_riv):
+        if not converged and fallback_enabled and streams is None and (model.use_drn or model.use_riv):
             # Picard cannot assemble these packages. Return the Newton trial and
             # its diagnostics so the period driver can retry with a shorter step.
             info["fallback_state"] = "unavailable_for_drn_riv"
@@ -663,7 +719,7 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
                     f"Newton did not converge ({failure_reason}); Picard cannot recover a DRN/RIV solve."
                 )
             return head, info
-        if not converged and fallback_enabled:
+        if not converged and fallback_enabled and streams is None:
             fallback_kwargs = dict(original_kwargs)
             for key in tuple(fallback_kwargs):
                 if key.startswith("newton_"):
@@ -689,13 +745,16 @@ def solve_semismooth_newton(*, context: SolverContext, **kwargs: Any):
                 check_balance=check_component_balance,
                 return_info=return_info,
             )
+        if streams is not None and converged and _commit_sfr:
+            model.restore_sfr_state(states=channel_endpoint)
+            model._sfr_accepted_head = head.copy()
         return (head, info) if return_info else head
     finally:
         # The operator is owned by the cached NewtonOperatorWorkspace2D and is
         # reused across solves; do not close it here.  It is closed automatically
         # when an incompatible workspace replaces it (set_experimental_workspace)
         # and when the model is released.
-        pass
+        operator.streams = None
 
 
 class UnconfinedSemismoothNewtonKCycleBackend:

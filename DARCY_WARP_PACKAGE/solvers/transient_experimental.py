@@ -90,7 +90,12 @@ def _merge_timestep_budgets(records: list[dict]) -> dict:
     totals and percent discrepancy recomputed with the same formulas as
     ``physics.budgets_2d``.
     """
-    merged = {key: 0.0 for key in _BUDGET_RATE_KEYS}
+    packages = ("rcha", "wel", "chd", "ghb", "drn", "riv", "storage")
+    keys = _BUDGET_RATE_KEYS
+    if any("sfr_in" in record.get("budget_summary", {}) for record in records):
+        packages += ("sfr",)
+        keys += ("sfr_in", "sfr_out")
+    merged = {key: 0.0 for key in keys}
     total_weight = 0.0
     for record in records:
         if not record.get("accepted"):
@@ -98,12 +103,11 @@ def _merge_timestep_budgets(records: list[dict]) -> dict:
         summary = record.get("budget_summary") or {}
         weight = float(record["dt"])
         total_weight += weight
-        for key in _BUDGET_RATE_KEYS:
+        for key in keys:
             merged[key] += float(summary.get(key, 0.0) or 0.0) * weight
     if total_weight > 0.0:
-        for key in _BUDGET_RATE_KEYS:
+        for key in keys:
             merged[key] /= total_weight
-    packages = ("rcha", "wel", "chd", "ghb", "drn", "riv", "storage")
     total_in = sum(merged[f"{package}_in"] for package in packages)
     total_out = sum(merged[f"{package}_out"] for package in packages)
     for package in ("chd", "ghb", "drn", "riv"):
@@ -197,6 +201,10 @@ def solve_transient_unconfined_experimental(
     source_fields_per_period: np.ndarray | None = None,
     bc_values_per_period: np.ndarray | None = None,
     save_transient_diagnostics: bool = True,
+    sfr_packages_per_period=None,
+    acceptance_mode="device",
+    acceptance_interval=None,
+    acceptance_step=1,
 ):
     """Run a complete transient simulation with an alternate nonlinear backend.
 
@@ -206,6 +214,10 @@ def solve_transient_unconfined_experimental(
     previous-head state advances only on accepted timesteps.
 
     :param wel_rates: Optional independent sparse WEL entry list per period; None retains built wells.
+    :param sfr_packages_per_period: Optional ordered SFR settings per stress period.
+    :param acceptance_mode: Device, independent or periodic verification for semismooth Newton.
+    :param acceptance_interval: Step frequency for periodic independent verification.
+    :param acceptance_step: One-based initial step index for continued histories.
     """
     if backend_name not in NONLINEAR_TRANSIENT_BACKENDS:
         raise ValueError(
@@ -271,6 +283,18 @@ def solve_transient_unconfined_experimental(
         raise ValueError("at least one stress period is required.")
     if source_fields is None and rates.size != n_periods:
         raise ValueError("recharge_rates must contain one entry per stress period.")
+    if sfr_packages_per_period is not None:
+        sfr_packages_per_period = tuple(tuple(packages) for packages in sfr_packages_per_period)
+        if len(sfr_packages_per_period) != n_periods:
+            raise ValueError("sfr_packages_per_period must match the stress-period count")
+    if model.sfr_packages or sfr_packages_per_period is not None:
+        if backend_name != "unconfined_semismooth_newton_kcycle":
+            raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
+        if allow_unaccepted:
+            raise ValueError("A coupled timestep must pass both groundwater and stream acceptance")
+    from .acceptance import verification_due
+
+    verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
 
     dt_array = np.asarray(dt if np.ndim(dt) else [float(dt)] * n_periods, dtype=np.float64).reshape(-1)
     if dt_array.size == 1 and n_periods > 1:
@@ -369,6 +393,8 @@ def solve_transient_unconfined_experimental(
 
     for period_index in range(n_periods):
         # ---------------- stress-period transition ----------------
+        if sfr_packages_per_period is not None:
+            model.update_sfr_packages(packages=sfr_packages_per_period[period_index])
         if well_schedule is not None:
             # Entries were validated before the history began. Recharge is
             # assembled immediately below, so avoid uploading it twice.
@@ -417,6 +443,9 @@ def solve_transient_unconfined_experimental(
                     if _picard_key in controls and _picard_key not in attempt_kwargs:
                         attempt_kwargs[_picard_key] = controls[_picard_key]
             attempt_kwargs[f"{prefix}transient_budget_percent"] = budget_tol_pct
+            if backend_name == "unconfined_semismooth_newton_kcycle":
+                attempt_kwargs.update(acceptance_mode=acceptance_mode, acceptance_interval=acceptance_interval,
+                    acceptance_step=acceptance_step + counters["experimental_timestep_count"], _commit_sfr=False)
             solve_t0 = time.perf_counter()
             head_trial, info = model.solve(
                 formulation="unconfined",
@@ -526,6 +555,12 @@ def solve_transient_unconfined_experimental(
             }
 
             if accepted:
+                if model.sfr_packages:
+                    model.restore_sfr_state(states=info["sfr_state"])
+                    model._sfr_accepted_head = np.asarray(head_trial).copy()
+                    record.update(sfr_results=info["sfr_results"], sfr_state=info["sfr_state"],
+                                  sfr_physical_acceptance=info["sfr_physical_acceptance"],
+                                  independent_audit_performed=info["independent_audit_performed"])
                 simulation_time += dt_try
                 remaining_dt = next_remaining
                 record["simulation_time"] = float(simulation_time)

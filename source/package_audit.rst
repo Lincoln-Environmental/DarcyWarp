@@ -1,11 +1,10 @@
 WEL, DRN and RIV release
 ========================
 
-This page summarises the production package release audited at
-``72cb1ee535c3db5f5b8e21121cf70169cdb08cc8``. It supersedes the interim
-package-status pages as current user documentation. Those dated reports remain
-in ``docs/`` as development provenance; they describe intermediate revisions,
-open work and test counts and must not be read as the final release contract.
+This historical qualification describes revision
+``72cb1ee535c3db5f5b8e21121cf70169cdb08cc8``. Its measurements and
+limitations apply to that revision. The v0.5.0 package contract is in
+:doc:`mf6_interoperability`.
 
 New capabilities
 ----------------

@@ -7,6 +7,7 @@ different measurements and are deliberately reported separately.
 from pathlib import Path
 from dataclasses import replace
 import hashlib
+from DARCY_WARP_PACKAGE.file_identity import stream_sha256
 import json
 
 import numpy as np
@@ -28,7 +29,7 @@ def sample_ghb(head: wp.array(dtype=wp.float64), conductance: wp.array(dtype=wp.
 
 def file_digest(*, path: Path):
     with path.open(mode="rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()  # Positional-only stdlib API.
+        return stream_sha256(stream=stream)
 
 
 def load_reference(*, directory: Path):

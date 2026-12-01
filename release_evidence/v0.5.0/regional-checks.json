@@ -1,0 +1,232 @@
+{
+  "tests/test001e_noUZF_3lay": {
+    "execution": {
+      "executed_revision": "5a295525f5f67f877f8cecfdca580ae566393cc6",
+      "solver_source_dirty": false,
+      "accepted": 50,
+      "cycle": "k",
+      "post_construction_seconds": 0.26071964304719586,
+      "iteration_seconds": 0.17453930799820228,
+      "full_seconds": 0.6501470229995903,
+      "outer_iterations": 157,
+      "krylov_iterations": 308,
+      "sparse_recovery_attempts": 0,
+      "sampled_peak_mib": 328,
+      "mandatory_safeguard_seconds_restored_from_step_reports": 0,
+      "stopping_policy": "qualified"
+    },
+    "native_binary_package_and_head_comparison": {
+      "status": "interoperability comparison complete",
+      "head_steps": 50,
+      "budget_steps": 50,
+      "accepted_steps": 50,
+      "head_max_m": 3.292289108003388e-09,
+      "head_rms_m": 1.2904685928195081e-09,
+      "wet_head_max_m": 2.031185886153253e-09,
+      "wet_head_rms_m": 1.0817403140351073e-09,
+      "wet_dry_disagreements": 0,
+      "max_disagreeing_saturated_thickness_m": 0.0,
+      "unmatched_head_sentinels": 0,
+      "max_abs_budget_discrepancy_percent": [
+        1.0594155976560802e-08,
+        3.5292010197181917e-07
+      ],
+      "cumulative_budget_discrepancy_percent": [
+        -2.467149912381255e-10,
+        5.783147023202729e-09
+      ],
+      "gates": {
+        "all_original_times_compared": true,
+        "gross_package_tolerance": true,
+        "raw_heads_within_high_accuracy_limits": true
+      },
+      "budget_scope": "Gross package totals, independently reconstructed storage and whole-model balance, using all recorded native binary package rates.",
+      "head_scope": "Raw numerical heads including values below the local cell bottom."
+    }
+  },
+  "shared/test1000_751x751_confined": {
+    "execution": {
+      "executed_revision": "5a295525f5f67f877f8cecfdca580ae566393cc6",
+      "solver_source_dirty": false,
+      "accepted": 11,
+      "cycle": "k",
+      "post_construction_seconds": 6.024037111972575,
+      "iteration_seconds": 5.402665898000123,
+      "full_seconds": 6.6738655980007024,
+      "outer_iterations": 61,
+      "krylov_iterations": 3650,
+      "sparse_recovery_attempts": 0,
+      "sampled_peak_mib": 926,
+      "mandatory_safeguard_seconds_restored_from_step_reports": 0,
+      "stopping_policy": "qualified"
+    },
+    "native_binary_package_and_head_comparison": {
+      "status": "interoperability comparison complete",
+      "head_steps": 11,
+      "budget_steps": 11,
+      "accepted_steps": 11,
+      "head_max_m": 5.58700889996544e-08,
+      "head_rms_m": 3.5000550284774256e-08,
+      "wet_head_max_m": 5.58700889996544e-08,
+      "wet_head_rms_m": 3.5000550284774256e-08,
+      "wet_dry_disagreements": 0,
+      "max_disagreeing_saturated_thickness_m": 0.0,
+      "unmatched_head_sentinels": 0,
+      "max_abs_budget_discrepancy_percent": [
+        4.145477639479991e-06,
+        3.4474562111733158e-06
+      ],
+      "cumulative_budget_discrepancy_percent": [
+        -2.2924431951096953e-07,
+        -2.221981547157504e-09
+      ],
+      "gates": {
+        "all_original_times_compared": true,
+        "gross_package_tolerance": true,
+        "raw_heads_within_high_accuracy_limits": true
+      },
+      "budget_scope": "Gross package totals, independently reconstructed storage and whole-model balance, using all recorded native binary package rates.",
+      "head_scope": "Raw numerical heads including values below the local cell bottom."
+    }
+  },
+  "zell/0414_0415_MF6_SS_Unconfined_250": {
+    "execution": {
+      "executed_revision": "49b8338913bad11abae8cecc975d45da81f681a5",
+      "solver_source_dirty": false,
+      "accepted": 1,
+      "cycle": "k",
+      "post_construction_seconds": 27.538663981991704,
+      "iteration_seconds": 0.7360776540008374,
+      "full_seconds": 40.64876212999661,
+      "outer_iterations": 14,
+      "krylov_iterations": 83,
+      "sparse_recovery_attempts": 0,
+      "sampled_peak_mib": 6054,
+      "mandatory_safeguard_seconds_restored_from_step_reports": 1.7622125380003126,
+      "stopping_policy": "qualified"
+    },
+    "accepted_head_file_identical_to_saved_run": true,
+    "saved_native_comparison": {
+      "passed": true,
+      "head_rms_m": 5.0588532891745275e-05,
+      "head_max_m": 0.0025283008491214787,
+      "gates": {
+        "translation:active": true,
+        "translation:kx": true,
+        "translation:ky": true,
+        "translation:kz": true,
+        "translation:tops": true,
+        "translation:bottoms": true,
+        "translation:thicknesses": true,
+        "translation:initial": true,
+        "translation:values": true,
+        "translation:fixed": true,
+        "translation:cell_types": true,
+        "translation:source": true,
+        "translation:ghb_conductance": true,
+        "translation:ghb_head": true,
+        "translation:drn_conductance": true,
+        "translation:drn_elevation": true,
+        "CPU/GPU face flow": true,
+        "CPU/GPU conductance": true,
+        "CPU/GPU residual": true,
+        "CPU/GPU DRN entries": true,
+        "native face reciprocity": true,
+        "native residual reassembly": true,
+        "DRN: gross budget": true,
+        "GHB: gross budget": true,
+        "RCHA: gross budget": true,
+        "native saved-saturation face law": true,
+        "datum-aligned head maximum": true,
+        "datum-aligned head RMS": true,
+        "DarcyWarp independent physical acceptance": true,
+        "GPU finite physical metrics": true
+      }
+    }
+  },
+  "long-island-outer-0.9144m": {
+    "execution": {
+      "executed_revision": "5a17e5858872bc2169bfbd5bb00de0c45dcef027",
+      "solver_source_dirty": false,
+      "accepted": 181,
+      "cycle": "k",
+      "post_construction_seconds": 206.49370349704986,
+      "iteration_seconds": 78.7985871970086,
+      "full_seconds": 252.61053324300156,
+      "outer_iterations": 729,
+      "krylov_iterations": 2947,
+      "sparse_recovery_attempts": 0,
+      "sampled_peak_mib": 13662,
+      "mandatory_safeguard_seconds_restored_from_step_reports": 0,
+      "stopping_policy": "mf6"
+    },
+    "accepted_head_file_identical_to_isolated_3ft_k": true,
+    "native_comparison": {
+      "status": "interoperability comparison complete",
+      "head_steps": 181,
+      "budget_steps": 181,
+      "accepted_steps": 181,
+      "head_max_m": 2.1156975155292974,
+      "head_rms_m": 0.002410717910908377,
+      "wet_head_max_m": 0.5169394512574091,
+      "wet_head_rms_m": 0.0024191128162355403,
+      "wet_dry_disagreements": 633,
+      "max_disagreeing_saturated_thickness_m": 0.7202039930076266,
+      "unmatched_head_sentinels": 0,
+      "max_abs_budget_discrepancy_percent": [
+        0.041862220309648035,
+        0.4935734043157527
+      ],
+      "cumulative_budget_discrepancy_percent": [
+        -0.00024071592626922854,
+        -0.0024362974532847583
+      ],
+      "gates": {
+        "all_original_times_compared": true,
+        "gross_package_tolerance": false,
+        "raw_heads_within_high_accuracy_limits": false
+      },
+      "budget_scope": "Native listing gross package flows compared with DarcyWarp exchange and independently reconstructed storage. Percentage columns use the MF6 signed global balance convention.",
+      "head_scope": "Raw numerical heads including values below the local cell bottom.",
+      "case": "long-island",
+      "run": "long-island-outer-0.9144m",
+      "revision": "5a17e5858872bc2169bfbd5bb00de0c45dcef027"
+    }
+  },
+  "humboldt-qualified-v": {
+    "cycle": "v",
+    "stopping_policy": "qualified",
+    "full_seconds": 76.78782333799609,
+    "iterations_seconds": 47.82203849513462,
+    "accepted": 661,
+    "sparse_recovery_attempts": 0,
+    "native_comparison": {
+      "status": "interoperability comparison complete",
+      "head_steps": 661,
+      "budget_steps": 661,
+      "accepted_steps": 661,
+      "head_max_m": 0.0009461975711521518,
+      "head_rms_m": 1.8984936883254674e-06,
+      "wet_head_max_m": 2.4683477810322074e-05,
+      "wet_head_rms_m": 2.0492286960132633e-07,
+      "wet_dry_disagreements": 882,
+      "max_disagreeing_saturated_thickness_m": 5.711747996974737e-06,
+      "unmatched_head_sentinels": 0,
+      "max_abs_budget_discrepancy_percent": [
+        2.0983556494943022e-06,
+        3.707352912856735e-07
+      ],
+      "cumulative_budget_discrepancy_percent": [
+        1.0558414227391342e-07,
+        1.25423085426017e-08
+      ],
+      "gates": {
+        "all_original_times_compared": true,
+        "gross_package_tolerance": true,
+        "raw_heads_within_high_accuracy_limits": true
+      },
+      "budget_scope": "Native listing gross package flows compared with DarcyWarp exchange and independently reconstructed storage. Percentage columns use the MF6 signed global balance convention.",
+      "head_scope": "Raw numerical heads including values below the local cell bottom."
+    }
+  }
+}

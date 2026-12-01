@@ -1,8 +1,10 @@
 """Independent hydraulic checks through the public Cartesian and NPF solvers."""
 
 from copy import copy
+from contextlib import nullcontext
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -34,6 +36,133 @@ def groundwater_model(device, shape=(1, 1, 1), *, spacing=(1., 1., 1.),
     else:
         model.build_from_layers(z_interfaces=interfaces, **inputs)
     return model
+
+
+def test_dbd_history_advances_only_on_accepted_corrections(solver_device):
+    """Only a repeated sign reversal triggers recovery within a hydraulic branch."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_relaxation import DeltaBarDelta
+
+    def floating(*, values):
+        return wp.array(data=values, dtype=wp.float64, device=solver_device)
+
+    workspace = SimpleNamespace(device=solver_device, n=4, has_head_dependent_boundary=True,
+        free=wp.array(data=[1, 1, 1, 0], dtype=wp.int32, device=solver_device),
+        types=wp.array(data=[0, 1, 0, 0], dtype=wp.int32, device=solver_device),
+        bottom=floating(values=[0., 0., 0., 0.]), thickness=floating(values=[5., 5., 5., 5.]),
+        head=floating(values=[2., 1., 2., 2.]), trial=floating(values=[3., 2., 3., 3.]),
+        boundary_tangent=floating(values=[0., 0., 0., 0.]),
+        trial_boundary_tangent=floating(values=[0., 0., 0., 0.]),
+        delta=floating(values=[1., 1., 1., 1.]))
+    dbd = DeltaBarDelta(workspace=workspace, threshold=1.e-7, decrease=.7, increase=.05, floor=.15)
+    dbd.commit(workspace=workspace)
+    wp.copy(dest=workspace.head, src=workspace.trial)
+    workspace.trial.assign(np.array([2.5, 1., 2.5, 2.5]))
+    dbd.commit(workspace=workspace)
+    wp.copy(dest=workspace.head, src=workspace.trial)
+    assert dbd.apply(workspace=workspace)
+    np.testing.assert_allclose(workspace.delta.numpy(), [.7, .7, .7, 1.])
+    np.testing.assert_allclose(dbd.factor.numpy(), np.ones(4))
+    np.testing.assert_allclose(dbd.previous.numpy(), [-.5, -1., -.5, 0.])
+
+    workspace.trial.assign(np.array([3., 0., 3., 3.]))
+    workspace.trial_boundary_tangent.assign(np.array([0., 0., 2., 0.]))
+    dbd.commit(workspace=workspace)
+    np.testing.assert_allclose(dbd.factor.numpy(), [.7, 1., 1., 1.])
+    np.testing.assert_allclose(dbd.previous.numpy(), [.5, 0., 0., 0.])
+    np.testing.assert_array_equal(dbd.reversing.numpy(), [1, 0, 0, 0])
+    for unused in range(8):
+        wp.copy(dest=workspace.head, src=workspace.trial)
+        more = workspace.head.numpy().copy()
+        more[0] += .5
+        workspace.trial.assign(more)
+        dbd.commit(workspace=workspace)
+    np.testing.assert_allclose(dbd.factor.numpy(), np.ones(4))
+    dbd.reset()
+    np.testing.assert_allclose(dbd.previous.numpy(), np.zeros(4))
+
+
+@pytest.mark.parametrize('cuda_failure', [None, 'estimate', 'allocation', 'unavailable'])
+def test_npf_sparse_recovery_uses_solve_device(*, solver_device, monkeypatch, cuda_failure):
+    """Force checked recovery and verify its backend and physical endpoint.
+
+    :param solver_device: Warp CPU or CUDA device.
+    :param monkeypatch: Pytest fixture for failure injection.
+    :param cuda_failure: Optional forced failure of the CUDA sparse factorization.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers import npf662_newton, npf662_sparse_cuda
+    from DARCY_WARP_PACKAGE.validation import npf662_reference
+
+    search = npf662_newton.search_direction
+
+    def reject_krylov(*, workspace, current, **options):
+        if workspace.sparse_recovery_solves == 0:
+            return dict(accepted=False, alpha=0., raw_max=0., mode='rejected',
+                        metrics=current, trials=[])
+        return search(workspace=workspace, current=current, **options)
+
+    def forbid_cpu_factor(*args, **kwargs):
+        pytest.fail('CUDA sparse recovery invoked a CPU sparse solver')
+
+    on_cuda = wp.get_device(ident=solver_device).is_cuda
+    if cuda_failure is not None and not on_cuda:
+        pytest.skip('CUDA sparse fallback requires a GPU')
+    warning = nullcontext()
+    if on_cuda:
+        if cuda_failure != 'unavailable':
+            sparse_api = pytest.importorskip('nvmath.sparse.advanced')
+        if cuda_failure is None:
+            monkeypatch.setattr(npf662_reference, 'splu', forbid_cpu_factor)
+            monkeypatch.setattr(npf662_reference, 'spsolve', forbid_cpu_factor)
+        else:
+            warning = pytest.warns(RuntimeWarning, match='Retrying the sparse correction on the CPU')
+            if cuda_failure == 'estimate':
+                factorize = npf662_sparse_cuda.factor_cuda_correction
+
+                def no_free_memory(*, device, matrix, rhs):
+                    limited_device = SimpleNamespace(ordinal=device.ordinal, free_memory=0)
+                    return factorize(device=limited_device, matrix=matrix, rhs=rhs)
+
+                monkeypatch.setattr(npf662_sparse_cuda, 'factor_cuda_correction', no_free_memory)
+            elif cuda_failure == 'allocation':
+                from cuda.core import CUDAOutOfMemoryError
+
+                def allocation_failed(*args, **kwargs):
+                    raise CUDAOutOfMemoryError('simulated device allocation failure')
+
+                monkeypatch.setattr(sparse_api.DirectSolver, 'factorize', allocation_failed)
+            else:
+                def missing_factorizer(*args, **kwargs):
+                    raise npf662_sparse_cuda.CudaSparseUnavailableError('optional cuDSS dependency unavailable')
+
+                monkeypatch.setattr(npf662_sparse_cuda, 'factor_cuda_correction', missing_factorizer)
+    monkeypatch.setattr(npf662_newton, 'search_direction', reject_krylov)
+    shape = (1, 1, 4)
+    with groundwater_model(device=solver_device, shape=shape,
+            interfaces=np.array([np.full((1, 4), 10.), np.zeros((1, 4))]),
+            initial_head=np.full(shape, 11.5), bc_mask=np.array([[[1, 0, 0, 1]]]),
+            bc_values=np.array([[[13., 0., 0., 10.]]])) as model:
+        model._mf6_backtracking = (4, 1.05, 0.1, 1e-8)
+        with warning:
+            head, info = model.solve(unconfined=True, npf_krylov_method='fgmres', max_outer=4, max_cycles=16,
+                npf_newton_controls=npf662_newton.NPF662NewtonControls(steady_initial_shift=0.1))
+    attempts = [attempt for outer in info['outer_history'] for attempt in outer['attempts']
+                if attempt['direction'] == 'checked_sparse_newton']
+    assert info['converged'], (info['stop_reason'], attempts)
+    np.testing.assert_allclose(head, [[[13., 12., 11., 10.]]], atol=1e-12, rtol=0.)
+    assert len(attempts) == 1
+    assert attempts[0]['linear_accepted']
+    assert attempts[0]['linear_backend'] == ('cudss' if on_cuda and cuda_failure is None else 'scipy_superlu')
+    assert info['sparse_recovery_backends'] == {attempts[0]['linear_backend']: 1}
+    assert info['sparse_recovery_seconds'] > 0.
+    if cuda_failure is not None:
+        reason = {'estimate': '0 bytes free on the GPU', 'allocation': 'CUDA ran out of memory',
+                  'unavailable': 'optional cuDSS dependency unavailable'}[cuda_failure]
+        assert reason in attempts[0]['linear_fallback_reason']
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["vertical", "north-south", "east-west"])
@@ -197,13 +326,14 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
-def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property):
+@pytest.mark.parametrize("graphs", (True, False))
+def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
     from working_tests.qualify_package_kcycle import options_for
 
-    profile_path = Path(__file__).resolve().parents[1]/"working_tests"/"npf_ghb_five_level_controls.json"
+    profile_path = Path(__file__).resolve().parents[1]/"DARCY_WARP_PACKAGE"/"solver_profiles"/"npf_ghb_five_level_controls.json"
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     options = options_for(saved=profile, state="current", precision="float32", preconditioner="kcycle",
-        graphs=True, line_smoother="jacobi", levels=5)
+        graphs=graphs, optimized=True, line_smoother="jacobi", levels=5)
     shape, fields, exact = strip_problem(shape=(2, 16, 32))
     cell = (0, 6, 10)
     # At the strip solution, C=2 times a 0.5 m head difference drains 1 m³/day.
@@ -233,8 +363,12 @@ def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device
         assert hierarchy["device_storage_refresh_count"] >= 2
         if solver_device.startswith("cuda"):
             assert info["tiled_reductions"]
-            assert hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0
-            assert hierarchy["refresh_graph_captures"] > 0 and hierarchy["refresh_graph_replays"] > 0
+            if graphs:
+                assert info["fgmres_graph_solves"] > 0 or (
+                    hierarchy["graph_captures"] > 0 and hierarchy["graph_replays"] > 0)
+                assert hierarchy["refresh_graph_captures"] > 0 and hierarchy["refresh_graph_replays"] > 0
+            else:
+                assert info["fgmres_graph_solves"] == hierarchy["graph_replays"] == 0
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
         rates = model.accepted_boundary_entry_rates(package="drn", head=head, info=info)
         np.testing.assert_allclose(rates, [1.], rtol=0., atol=2e-6)
@@ -341,15 +475,242 @@ def test_canonical_archive_restores_cell_and_threshold_of_each_sparse_reach(tmp_
     assert sorted(recovered.riv_entries) == sorted(entries)
 
 
-def test_closed_component_with_inactive_drain_opens_only_at_its_threshold(solver_device):
-    with groundwater_model(solver_device, initial_head=np.full((1, 1, 1), -3.),
-            wel_entries=[(CELL, 5.)], drn_entries=[(CELL, 2., 4.), (CELL, 3., 10.)]) as model:
-        head, info = model.solve()
-        assert info["converged"] and info["active_set_seeds"]
-        assert head.item() == pytest.approx(6.5, abs=1e-8)
-        rates = model.accepted_boundary_entry_rates(package="drn", head=head, info=info)
-        np.testing.assert_allclose(rates, [5., 0.], atol=1e-8, rtol=0.)
+def test_trial_correction_accounts_for_newly_active_drain(solver_device):
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model, independent_reference
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
 
+    shape = (2, 1, 1)
+    fixed = np.array([0, 1], dtype=np.int32).reshape(shape)
+    head = np.array([1., 6.]).reshape(shape)
+    with groundwater_model(device=solver_device, shape=shape, bc_mask=fixed,
+                            bc_values=head, initial_head=head,
+                            drn_entries=[(CELL, 9., 4.)], riv_entries=[(CELL, 2., 5., 3.)]) as model:
+        case = case_from_model(model=model, top=1., cell_type=0)
+        reference, _ = independent_reference(model=model, case=case)
+        workspace = NPF662Workspace(model=model, case=case, restart=2, krylov_budget=0, reference=reference)
+        try:
+            current = workspace.evaluate(trial=False, linearize=True)
+            workspace.trial.assign(np.array([10., 6.]))
+            proposed = workspace.evaluate(trial=True)
+            assert proposed['physical_rms'] > current['physical_rms']
+            corrected, changed = workspace.rebalance_drain_trial(current=current, trial=proposed,
+                physical_tolerance=1.e-12, relative_tolerance=1.e-8)
+            assert changed
+            # (6 - h) = 9 * (h - 4) + 2 * (h - 5) on the active branches.
+            np.testing.assert_allclose(workspace.trial.numpy(), [52. / 12., 6.], rtol=0., atol=1.e-10)
+            np.testing.assert_array_equal(workspace.head.numpy().reshape(shape), head)
+            assert corrected['physical_rms'] < 1.e-9
+        finally:
+            workspace.close()
+
+
+def test_wetting_trial_balances_both_cells_on_a_face(solver_device):
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model, independent_reference
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
+
+    shape = (1, 1, 2)
+    interfaces = np.broadcast_to(np.array([1., 0.])[:, None, None], (2, 1, 2)).copy()
+    head = np.array([[[.11, .10]]])
+    source = np.array([[[.05, 0.]]])
+    neighbour_head = .20
+    with groundwater_model(device=solver_device, shape=shape, interfaces=interfaces, initial_head=head,
+                            rhs=source, ghb_conductance=np.array([[[0., .1]]]),
+                            ghb_head=np.array([[[0., neighbour_head]]])) as model:
+        case = case_from_model(model=model, top=1., cell_type=1)
+        reference, _ = independent_reference(model=model, case=case)
+        workspace = NPF662Workspace(model=model, case=case, restart=2, krylov_budget=0, reference=reference)
+        try:
+            current = workspace.evaluate(trial=False, linearize=True)
+            workspace.trial.assign(np.array([.8, neighbour_head]))
+            proposed = workspace.evaluate(trial=True)
+            corrected, changed = workspace.rebalance_wetting_trial(current=current, trial=proposed,
+                physical_tolerance=1.e-12, relative_tolerance=1.e-8)
+            assert changed and corrected['physical_rms'] < proposed['physical_rms']
+            candidate = workspace.trial.numpy().reshape(shape)
+            assert head[0, 0, 0] < candidate[0, 0, 0] < .8
+            assert candidate[0, 0, 1] == neighbour_head
+            # For fixed trial neighbour heads the norm minimiser splits the
+            # .05 source equally between the donor residual and the receiver.
+            _, fields = reference.evaluate(head=candidate)
+            np.testing.assert_allclose(fields['residual'], np.array([[[.025, .025]]]), atol=2.e-9)
+        finally:
+            workspace.close()
+
+
+def test_closed_component_with_inactive_drain_opens_only_at_its_threshold(solver_device):
+    shape = (1, 1, 5)
+    active = np.array([[[1, 0, 1, 0, 1]]], dtype=np.int32)
+    wells = [((0, 0, 0), 5.), ((0, 0, 2), 5.), ((0, 0, 4), 5.)]
+    drains = [((0, 0, 0), 2., 4.), ((0, 0, 0), 3., 10.),
+              ((0, 0, 2), 2., 4.), ((0, 0, 2), 3., 10.),
+              ((0, 0, 4), 2., 4.), ((0, 0, 4), 3., 10.)]
+    with groundwater_model(solver_device, shape=shape, active=active,
+            initial_head=np.full(shape, -3.), wel_entries=wells,
+            drn_entries=drains) as model:
+        head, info = model.solve()
+        assert info["converged"] and len(info["active_set_seeds"]) == 3
+        np.testing.assert_allclose(head[active != 0], 6.5, rtol=0., atol=1e-8)
+        rates = model.accepted_boundary_entry_rates(package="drn", head=head, info=info)
+        np.testing.assert_allclose(rates, [5., 0., 5., 0., 5., 0.], atol=1e-8, rtol=0.)
+
+
+
+@pytest.mark.parametrize('previous_head', [-.5, .25])
+def test_cuda_transient_activation_seeds_only_when_needed(*, solver_device, monkeypatch, previous_head):
+    """Check recovery for dry iterates and skip eager activation otherwise.
+
+    :param solver_device: Warp test device.
+    :param monkeypatch: Pytest fixture for counting CPU activation calls.
+    :param previous_head: Dry or wet accepted head at the start of the step.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_state import NPF662TransientState
+
+    if not wp.get_device(ident=solver_device).is_cuda:
+        pytest.skip('Native transient activation deferral requires CUDA')
+    original = NPF662TransientState.seed_unanchored_boundary_components
+    calls = []
+
+    def track(self, *, head):
+        seed, records = original(self, head=head)
+        calls.append(records)
+        return seed, records
+
+    monkeypatch.setattr(NPF662TransientState, 'seed_unanchored_boundary_components', track)
+    initial = np.full((1, 1, 1), previous_head)
+    interfaces = np.array([[[1.]], [[0.]]])
+    with groundwater_model(device=solver_device, interfaces=interfaces, initial_head=initial,
+                           rhs=np.full(initial.shape, .05)) as model:
+        head, info = model.solve(transient=True, unconfined=True, npf_device_native=True,
+                                 head_prev=initial, dt=1., ss=0., sy=.2, return_info=True)
+    assert info['converged'], info['stop_reason']
+    np.testing.assert_allclose(head, max(previous_head, 0.) + .25, rtol=0., atol=1.e-6)
+    if previous_head < 0.:
+        assert calls and info['active_set_seeds'][0]['package'] == 'STO'
+    else:
+        assert calls == [] and info['active_set_seeds'] == []
+
+
+@pytest.mark.parametrize('precision', ['float64', 'float32'])
+def test_npf_line_preconditioner_solves_pass_through_column(*, solver_device, precision):
+    """Match the two free equations in a column with two skipped layers.
+
+    :param solver_device: Warp test device.
+    :param precision: Internal preconditioner precision.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleWorkspace
+
+    shape = (5, 1, 1)
+    active = np.array([1, 0, 1, 0, 1], dtype=np.int32).reshape(shape)
+    fixed = np.array([0, 0, 0, 0, 1], dtype=np.int32).reshape(shape)
+    storage = np.array([4., 0., 8., 0., 5.]).reshape(shape)
+    upper, lower = np.array([0, 2]), np.array([2, 4])
+    links = (upper, lower, np.array([3., 5.]))
+    faces = tuple(np.zeros(shape) for unused in range(6))
+    controls = NPF662KCycleControls(levels=1, pre_sweeps=0, coarse_sweeps=1, omega=1.,
+        cached_line_factors=True, device_hierarchy_build=True, preconditioner_precision=precision,
+        pass_through_line_factors=True)
+    workspace = NPF662KCycleWorkspace(faces=faces, active=active, fixed=fixed, device=solver_device,
+        controls=controls, storage_diag=storage, vertical_links=links)
+    try:
+        rhs = wp.array(data=[2., 0., 4., 0., 0.], dtype=wp.float64, device=solver_device)
+        diagonal = wp.ones(shape=5, dtype=wp.float64, device=solver_device)
+        free = wp.array(data=(active & ~fixed).ravel(), dtype=wp.int32, device=solver_device)
+        output = wp.zeros_like(rhs)
+        workspace.apply(vector=rhs, out=output, diagonal=diagonal, free=free)
+        expected = np.linalg.solve(np.array([[4., -3.], [-3., 8.]]), np.array([2., 4.]))
+        np.testing.assert_allclose(output.numpy(), [expected[0], 0., expected[1], 0., 0.],
+                                   rtol=0., atol=2.e-7)
+        fine = workspace.work_levels[0]
+        workspace._residual(level=fine)
+        np.testing.assert_allclose(fine['residual'].numpy(), 0., rtol=0., atol=1.e-6)
+    finally:
+        workspace.close()
+
+
+def test_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_device):
+    """Match the analytic budget when most grid locations are inactive.
+
+    :param solver_device: Warp test device.
+    :return: None.
+    """
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    shape = (1, 3, 5)
+    free_cell, fixed_cell = (0, 1, 2), (0, 1, 3)
+    active = np.zeros(shape, dtype=np.int32)
+    active[free_cell] = active[fixed_cell] = 1
+    fixed = np.zeros(shape, dtype=np.int32)
+    fixed[fixed_cell] = 1
+    source = np.zeros(shape)
+    source[free_cell] = .3
+    interfaces = np.stack((np.ones(shape[1:]), np.zeros(shape[1:])))
+    with groundwater_model(device=solver_device, shape=shape, interfaces=interfaces,
+            active=active, bc_mask=fixed, bc_values=np.ones(shape), initial_head=np.full(shape, .4),
+            rhs=source, drn_entries=[(free_cell, 2., .2)]) as model:
+        head, info = model.solve(npf_newton_controls=NPF662NewtonControls(tiled_reductions=True))
+        workspace = model._session._npf662_workspace_holder['workspace']
+        if wp.get_device(ident=solver_device).is_cuda:
+            assert workspace.active_rows.size == 2
+    expected_head = (1. + 2. * .2 + .3) / 3.
+    assert info['converged']
+    assert head[free_cell] == pytest.approx(expected_head, abs=1.e-10)
+    assert info['device_final_metrics']['drn_outflow'] == pytest.approx(2. * (expected_head - .2), abs=1.e-10)
+    assert info['device_final_metrics']['chd_inflow'] == pytest.approx(1. - expected_head, abs=1.e-10)
+
+
+def test_device_hydraulic_components_follow_wet_graph(*, solver_device):
+    """Match the CPU partition and its CHD weights after a wet face closes."""
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
+    from DARCY_WARP_PACKAGE.solvers.npf662_connectivity import DeviceHydraulicComponents
+
+    active = np.array([1, 1, 0, 1, 1, 1, 1], dtype=np.int32)
+    fixed = np.array([0, 0, 0, 1, 0, 0, 0], dtype=np.int32)
+    right = np.full((active.size, 3), -1, dtype=np.int32)
+    right[0, 0], right[1, 2], right[4, 0], right[5, 0] = 1, 3, 5, 6
+    faces = (right >= 0).astype(np.float64)
+    left = np.broadcast_to(np.arange(active.size)[:, None], right.shape).ravel()
+    device = DeviceHydraulicComponents(count=active.size, device=solver_device)
+    conductance = wp.array(faces, dtype=wp.float64, device=solver_device)
+    neighbors = wp.array(right, dtype=wp.int32, device=solver_device)
+    free = wp.array(active & ~fixed, dtype=wp.int32, device=solver_device)
+    prescribed = wp.array(fixed, dtype=wp.int32, device=solver_device)
+    mask = wp.full(shape=right.shape, value=-1, dtype=wp.int32, device=solver_device)
+    labels = wp.empty(shape=active.size, dtype=wp.int32, device=solver_device)
+    weights = wp.empty(shape=active.size, dtype=wp.float64, device=solver_device)
+
+    def refresh():
+        return device.refresh(conductance=conductance, right=neighbors, mask=mask, free=free,
+                              fixed=prescribed, labels=labels, weights=weights)
+
+    def verify():
+        _, expected_labels, expected_weights = npf_ghb_component_anchor(
+            conductance=None, active=active, fixed=fixed, left=left, right=right.ravel(),
+            face_conductance=faces.ravel(), return_layout=True)
+        roots = labels.numpy()
+        np.testing.assert_array_equal(roots[:, None] == roots, expected_labels[:, None] == expected_labels)
+        np.testing.assert_array_equal(weights.numpy(), expected_weights)
+
+    assert refresh()
+    verify()
+    assert not refresh()
+    faces[1, 2] = 0.
+    conductance.assign(faces)
+    assert refresh()
+    verify()
+    faces[1, 2] = np.nan
+    conductance.assign(faces)
+    with pytest.raises(ValueError, match='finite and nonnegative'):
+        refresh()
 
 
 def test_fgmres_true_residual_stagnation_stops_before_budget():
@@ -429,3 +790,88 @@ def test_stalled_current_preconditioner_retries_same_jacobian(solver_device, mon
         assert first["rejected"] == "inadequate_linear_progress"
         assert first["relative_reduction"] == 0.
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
+
+
+def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypatch):
+    """A numerical shift helps a forced stall and is absent from final balance."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    original_solve = RestartedFGMRES3D.solve
+    calls = 0
+
+    def stall_second_solve(self, **options):
+        nonlocal calls
+        calls += 1
+        if calls != 2:
+            return original_solve(self, **options)
+        initial = self._norm(x=self.owner.rhs)
+        self.owner.delta.zero_()
+        self.last_info = dict(stopping="stagnation", initial_residual=initial,
+            relative_reduction=0., restarts=0, blocks=1, scalar_readbacks=0,
+            synchronization_seconds=0., multigrid_device_seconds=0., preconditioner_enqueue_seconds=0.)
+        return 4, initial, options["absolute_tolerance"]
+
+    monkeypatch.setattr(RestartedFGMRES3D, "solve", stall_second_solve)
+    shape, fields, exact = strip_problem(shape=(1, 4, 8))
+    nonlinear = NPF662NewtonControls(steady_initial_shift=.5, ptc_recovery_fraction=1.)
+    hierarchy = NPF662KCycleControls(levels=3, coefficient_state="current", cached_line_factors=True)
+    with groundwater_model(solver_device, shape, **fields) as model:
+        model._mf6_backtracking = (2, 1.05, .1, .1)
+        head, info = model.solve(unconfined=True, npf_cell_type=1, top_elevation=2.,
+            npf_kcycle_controls=hierarchy, npf_newton_controls=nonlinear, krylov_restart=8, max_outer=100)
+        assert info["converged"] and info["physical_acceptance"]["production_accepted"]
+        assert info["ptc_recovery_attempts"] == info["ptc_recovery_updates"] == 1
+        retry = next(attempt for row in info["outer_history"] for attempt in row["attempts"]
+                     if attempt.get("preconditioner") == "ptc_retry")
+        assert retry["trigger"] == "inadequate_linear_progress"
+        assert retry["correction_shift"] == pytest.approx(.5)
+        np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
+@pytest.mark.parametrize('mode', ['device', 'independent', 'periodic'])
+def test_resident_history_preserves_floating_datum(*, solver_device, mode):
+    """Preserve the previous physical mean in a sourced closed aquifer.
+
+    :param solver_device: Warp execution backend.
+    :param mode: Public endpoint verification mode.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    initial = np.full((1, 1, 3), 10.)
+    conductivity = np.array([[[.01, 1., 10.]]])
+    rates = np.array([[[.2, -.2, 0.]]])
+    base = dict(ss=0., sy=0., acceptance_mode=mode,
+                acceptance_interval=2 if mode == 'periodic' else None)
+
+    def build(*, head, source):
+        """Construct the same confined three-cell system for each replay."""
+        model = WarpDarcySolver3D(nx=3, ny=1, nz=1, dx=10., dy=10., device=solver_device,
+                                   formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle')
+        model.build_from_layers(z_interfaces=np.concatenate((np.full_like(initial, 15.), np.zeros_like(initial))),
+            kx_field=conductivity, ky_field=conductivity, kz_field=conductivity, rhs=source,
+            active=np.ones_like(initial, dtype=bool), bc_mask=np.zeros_like(initial, dtype=bool),
+            bc_values=initial, initial_head=head)
+        return model
+
+    with build(head=initial, source=rates) as model:
+        continuous, info = model.solve_transient_npf(head_prev=initial, dt=[1., 2.],
+            source_factors=[0., 1.], **base)
+        assert info['converged']
+    with build(head=initial, source=rates) as model:
+        initial_step, first = model.solve_transient_npf(head_prev=initial, dt=1., source_factors=[0.], **base)
+        split, second = model.solve_transient_npf(head_prev=first['accepted_head'], dt=2.,
+            acceptance_step=2, **base)
+        assert first['converged'] and second['converged']
+    with build(head=initial_step[-1], source=rates) as model:
+        resumed, restart = model.solve_transient_npf(head_prev=initial_step[-1], dt=2.,
+            acceptance_step=2, **base)
+        assert restart['converged']
+    with build(head=initial, source=np.zeros_like(rates)) as model:
+        previous, first = model.solve(head_prev=initial, dt=1., transient=True, **base)
+        assert first['converged']
+    with build(head=previous, source=rates) as model:
+        individual, second = model.solve(head_prev=previous, dt=2., transient=True, acceptance_step=2, **base)
+        assert second['converged']
+    assert continuous[-1].mean() == pytest.approx(10., abs=1.e-10)
+    for result in (split[-1], resumed[-1], individual):
+        np.testing.assert_allclose(continuous[-1], result, atol=1.e-8, rtol=0.)

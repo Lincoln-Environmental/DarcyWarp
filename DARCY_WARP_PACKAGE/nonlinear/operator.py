@@ -165,6 +165,8 @@ class NonlinearOperator2D:
 
         self._rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
         self._Fmax_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        self.streams = None
+        self._uncoupled_rows = _k.StreamRows()
 
         # CPU staging buffer for the per-evaluation head upload.
         self._head_stage = wp.zeros(shape, dtype=WP, device="cpu")
@@ -256,6 +258,10 @@ class NonlinearOperator2D:
         F_wp = self._F_wp if out is None else out
         if tuple(head.shape) != self._dim:
             raise ValueError(f"device head must have shape {self._dim}.")
+        streams = self._uncoupled_rows
+        if self.streams is not None:
+            self.streams.evaluate(head=head)
+            streams = self.streams.rows
         self._zero_reduction_bufs()
         wp.launch(
             kernel=_k.nl_residual_kernel,
@@ -269,7 +275,7 @@ class NonlinearOperator2D:
                 self._riv_mask_wp, self._riv_stage_wp, self._riv_rbot_wp, self._riv_cond_wp,
                 self._R_field_wp, self._head_prev_wp,
                 float(self._sy), float(self._ss), float(self._area), float(self._inv_dt),
-                self._has_storage,
+                self._has_storage, streams,
                 F_wp, self._rTr_buf, self._Fmax_buf,
                 self._nx, self._ny,
             ],
@@ -291,6 +297,7 @@ class NonlinearOperator2D:
         of the authoritative Stage-1 residual.
         """
         Jv_wp = self._Jv_wp if out is None else out
+        streams = self._uncoupled_rows if self.streams is None else self.streams.rows
         wp.launch(
             kernel=_k.nl_jacobian_vector_kernel,
             dim=self._dim,
@@ -301,7 +308,7 @@ class NonlinearOperator2D:
                 self._drn_mask_wp, self._drn_elev_wp, self._drn_cond_wp,
                 self._riv_mask_wp, self._riv_stage_wp, self._riv_rbot_wp, self._riv_cond_wp,
                 float(self._sy), float(self._ss), float(self._area), float(self._inv_dt),
-                self._has_storage, Jv_wp, self._nx, self._ny,
+                self._has_storage, streams, Jv_wp, self._nx, self._ny,
             ],
             device=self._device,
         )
@@ -322,6 +329,9 @@ class NonlinearOperator2D:
             ],
             device=self._device,
         )
+        if self.streams is not None:
+            wp.launch(kernel=_k.add_stream_diagonal, dim=self._dim,
+                      inputs=[self._pic_diag_wp, self.streams.rows, self._nx], device=self._device)
         return self._pic_T_wp, self._pic_diag_wp
 
     def set_head_device(self, head: Any) -> None:

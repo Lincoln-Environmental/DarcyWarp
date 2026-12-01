@@ -94,8 +94,13 @@ class WarpDarcySolver3D:
         if formulation == "mf6_6_6_2_npf" and self.solver != "kcycle":
             raise ValueError("mf6_6_6_2_npf requires solver='kcycle'.")
         self.formulation=formulation
-        if formulation=='mf6_6_6_2_npf' and np.dtype(NP_FLOAT)!=np.dtype(np.float64):
-            raise ValueError('mf6_6_6_2_npf requires DARCY_FLOAT=float64 before imports')
+        self._sfr_states = {}
+        # The NPF equations and acceptance own their FP64 physical fields;
+        # legacy models retain the configured precision.
+        self._np_dtype = np.float64 if formulation == 'mf6_6_6_2_npf' else NP_FLOAT
+        if (formulation == 'mf6_6_6_2_npf' and implementation_mode == 'classic'
+                and np.dtype(NP_FLOAT) != np.dtype(np.float64)):
+            raise ValueError("Classic NPF uses globally typed kernels; use implementation='fast'")
         self._tx_p: np.ndarray | None = None
         self._tx_m: np.ndarray | None = None
         self._ty_p: np.ndarray | None = None
@@ -137,7 +142,7 @@ class WarpDarcySolver3D:
         ghb_conductance=None, ghb_head=None, ghb_mask=None,
         drn_conductance=None, drn_elevation=None, drn_mask=None,
         riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-        drn_entries=None, riv_entries=None,
+        drn_entries=None, riv_entries=None, reducing_wel_entries=None,
     ) -> "WarpDarcySolver3D":
         """
         Build face conductances from cell-centered hydraulic conductivity fields.
@@ -174,6 +179,8 @@ class WarpDarcySolver3D:
         :param riv_entries: Optional sparse river entries replacing the dense
             RIV triple; ``(cell, conductance, stage, bottom)`` records with the
             same accepted forms.
+        :param reducing_wel_entries: For NPF, positive requested withdrawals
+            with their resolved reduction intervals, as in :meth:`build_from_layers`.
         :return: The built solver.
         """
         active = binary_mask(value=active, name="active", shape=self.shape)
@@ -186,18 +193,22 @@ class WarpDarcySolver3D:
         volumetric, rate, entries, source = self._prepare_sources(
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
+        if self.formulation != 'mf6_6_6_2_npf' and reducing_wel_entries is not None:
+            raise ValueError('Flow-reducing wells require the NPF formulation')
         if self.formulation == 'mf6_6_6_2_npf':
             from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case
             case = NPF662Case(kx=fields[0], ky=fields[1], kz=fields[2], active=active,
-                fixed=np.asarray(bc_mask), values=floating_field(value=bc_values, name="bc_values", dtype=NP_FLOAT),
+                fixed=np.asarray(bc_mask), values=floating_field(value=bc_values, name="bc_values", dtype=self._np_dtype),
                 source=source,
-                initial=np.zeros(self.shape) if initial_head is None else floating_field(value=initial_head, name="initial_head", dtype=NP_FLOAT),
+                initial=np.zeros(self.shape) if initial_head is None else floating_field(value=initial_head, name="initial_head", dtype=self._np_dtype),
                 dx=self.dx, dy=self.dy, dz=self.dz,
                 drn_conductance=drn_conductance, drn_elevation=drn_elevation,
                 drn_mask=drn_mask, riv_conductance=riv_conductance, riv_stage=riv_stage,
                 riv_bottom=riv_bottom, riv_mask=riv_mask,
-                drn_entries=drn_entries, riv_entries=riv_entries)
+                drn_entries=drn_entries, riv_entries=riv_entries,
+                reducing_wel_entries=reducing_wel_entries)
             case.validate()
+            reducing_wel_entries = case.reducing_wel_entries
         tx_p, tx_m, ty_p, ty_m, tz_p, tz_m = build_7point_face_conductance_from_k(
             kx_field=fields[0],
             ky_field=fields[1],
@@ -206,6 +217,7 @@ class WarpDarcySolver3D:
             dx=self.dx,
             dy=self.dy,
             dz=self.dz,
+            dtype=self._np_dtype,
         )
         self._build_from_face_conductance(
             tx_p=tx_p,
@@ -223,6 +235,7 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance, drn_elevation=drn_elevation, drn_mask=drn_mask,
             riv_conductance=riv_conductance, riv_stage=riv_stage, riv_bottom=riv_bottom, riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries,
         )
         self._kx_field, self._ky_field, self._kz_field = fields
         self._store_source_components(volumetric, rate, entries)
@@ -277,7 +290,7 @@ class WarpDarcySolver3D:
         *, ghb_conductance=None, ghb_head=None, ghb_mask=None,
         drn_conductance=None, drn_elevation=None, drn_mask=None,
         riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-        drn_entries=None, riv_entries=None,
+        drn_entries=None, riv_entries=None, reducing_wel_entries=None,
     ) -> "WarpDarcySolver3D":
         """
         Build from reciprocal, nonnegative finite internal conductances.
@@ -307,10 +320,11 @@ class WarpDarcySolver3D:
 
         input_active = binary_mask(value=active, name="active", shape=shape)
         input_bc_mask = binary_mask(value=bc_mask, name="bc_mask", shape=shape)
-        input_bc_values = floating_field(value=bc_values, name="bc_values", dtype=NP_FLOAT)
-        input_initial = None if initial_head is None else floating_field(value=initial_head, name="initial_head", dtype=NP_FLOAT)
+        input_bc_values = floating_field(value=bc_values, name="bc_values", dtype=self._np_dtype)
+        input_initial = None if initial_head is None else floating_field(value=initial_head, name="initial_head", dtype=self._np_dtype)
         session = ThreeDOperatorSession(
             faces=(tx_p, tx_m, ty_p, ty_m, tz_p, tz_m),
+            face_dtype=self._np_dtype,
             active=input_active,
             bc_mask=input_bc_mask,
             bc_values=input_bc_values,
@@ -323,6 +337,7 @@ class WarpDarcySolver3D:
             drn_conductance=drn_conductance, drn_elevation=drn_elevation, drn_mask=drn_mask,
             riv_conductance=riv_conductance, riv_stage=riv_stage, riv_bottom=riv_bottom, riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries,
         )
         previous = self._session
         self._session = session
@@ -346,7 +361,8 @@ class WarpDarcySolver3D:
                           R_field=None, wel_entries=None, ghb_conductance=None, ghb_head=None, ghb_mask=None,
                           drn_conductance=None, drn_elevation=None, drn_mask=None,
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
-                          drn_entries=None, riv_entries=None):
+                          drn_entries=None, riv_entries=None, reducing_wel_entries=None,
+                          evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -358,10 +374,20 @@ class WarpDarcySolver3D:
             the horizontal cell area and the same receiving cells as the
             Cartesian :meth:`build_from_K_fields` interface.
         :param wel_entries: Optional sparse wells as in :meth:`build_from_K_fields`.
+        :param reducing_wel_entries: Optional flow-reducing WEL records
+            ``(cell, withdrawal, upper, lower)`` for convertible cells.
+            Withdrawal is the requested positive outflow [L³/T].
+        :param evt_entries: Optional EVT records ``(cell, maximum_volumetric_rate,
+            surface, extinction_depth, pxdp, petm, surface_fraction)``. Empty
+            knot lists select the conventional linear extinction function.
+        :param hfb_entries: Optional HFB records ``(cell1, cell2, characteristic)``.
+        :param sfr_packages: Optional rectangular SFR packages.
+        :param pass_through: Optional mask of excluded cells linking active layers vertically.
         """
         if self.formulation!='mf6_6_6_2_npf':
             raise ValueError('build_from_layers requires formulation=mf6_6_6_2_npf')
         from DARCY_WARP_PACKAGE.physics.npf662_layers import build_layered_dis_faces
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces
         from DARCY_WARP_PACKAGE.physics.drn_riv_3d import validate_boundary_entries
         from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase
         drn_entries = validate_boundary_entries(entries=drn_entries, package='DRN',
@@ -371,25 +397,38 @@ class WarpDarcySolver3D:
         volumetric, rate, entries, source = self._prepare_sources(
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
-        initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=NP_FLOAT)
-        case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=NP_FLOAT),ky=np.asarray(ky_field,dtype=NP_FLOAT),
-            kz=np.asarray(kz_field,dtype=NP_FLOAT),active=np.asarray(active),fixed=np.asarray(bc_mask),
-            values=np.asarray(bc_values,dtype=NP_FLOAT),source=source,initial=initial,
-            dx=self.dx,dy=self.dy,z_interfaces=np.asarray(z_interfaces,dtype=NP_FLOAT),
+        initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
+        case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
+            kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
+            values=np.asarray(bc_values,dtype=self._np_dtype),source=source,initial=initial,
+            dx=self.dx,dy=self.dy,z_interfaces=np.asarray(z_interfaces,dtype=self._np_dtype),
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,
             drn_mask=drn_mask,riv_conductance=riv_conductance,riv_stage=riv_stage,
             riv_bottom=riv_bottom,riv_mask=riv_mask,
-            drn_entries=drn_entries,riv_entries=riv_entries)
+            drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=reducing_wel_entries, evt_entries=evt_entries,
+            hfb_entries=hfb_entries, pass_through=pass_through)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
-        faces,unused=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
-            active=case.active,dx=self.dx,dy=self.dy)
-        session=ThreeDOperatorSession(faces=faces,active=case.active,bc_mask=case.fixed,bc_values=case.values,
+        assembly_started = perf_counter()
+        base_faces,geometry=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
+            active=case.active,dx=self.dx,dy=self.dy,pass_through=case.pass_through)
+        faces = modify_saturated_faces(faces=base_faces, entries=case.hfb_entries,
+            thickness=geometry['thickness'], dx=self.dx, dy=self.dy)
+        self._layered_operator_assembly_seconds = perf_counter() - assembly_started
+        session=ThreeDOperatorSession(faces=faces,face_dtype=self._np_dtype,active=case.active,bc_mask=case.fixed,bc_values=case.values,
             rhs=case.source,initial_head=case.initial,dx=self.dx,dy=self.dy,dz=self.dz,z_interfaces=case.z_interfaces,
             ghb_conductance=ghb_conductance,ghb_head=ghb_head,ghb_mask=ghb_mask,
             drn_conductance=drn_conductance,drn_elevation=drn_elevation,drn_mask=drn_mask,
             riv_conductance=riv_conductance,riv_stage=riv_stage,riv_bottom=riv_bottom,riv_mask=riv_mask,
-            drn_entries=drn_entries,riv_entries=riv_entries)
+            drn_entries=drn_entries, riv_entries=riv_entries,
+            reducing_wel_entries=case.reducing_wel_entries, evt_entries=case.evt_entries,
+            hfb_entries=case.hfb_entries, pass_through=case.pass_through,
+            vertical_links=geometry['vertical_links'])
+        if case.hfb_entries is not None:
+            session.hfb_base_faces = base_faces
+        session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
+        self._retain_sfr_states(packages=session.sfr_packages)
         # The layered contract already enforces positive active K; finite
         # inactive conductivity markers remain compatible with that schema.
         fields = self._validated_K_fields(kx_field=case.kx, ky_field=case.ky, kz_field=case.kz,
@@ -492,6 +531,149 @@ class WarpDarcySolver3D:
             raise ValueError("Terrain sessions do not support cell RIV; use a supported Cartesian NPF model")
         self._session.update_riv_entries(entries)
 
+    def update_reducing_wel_entries(self, *, entries) -> None:
+        """Replace the WEL entries that depend on the groundwater head.
+
+        :param entries: ``(cell, withdrawal, upper, lower)`` records or None.
+        """
+        if self._session is None:
+            raise RuntimeError("Build the model before updating flow-reducing wells")
+        if self.formulation != 'mf6_6_6_2_npf' or self.geometry == "terrain":
+            raise ValueError("Flow-reducing wells require a Cartesian NPF model")
+        self._session.update_reducing_wel_entries(entries=entries)
+
+    def update_evt_entries(self, *, entries) -> None:
+        """Replace the native groundwater EVT package for the next solve.
+
+        :param entries: EVT records as in :meth:`build_from_layers`, or None.
+        """
+        if self._session is None:
+            raise RuntimeError('Build the model before updating EVT')
+        if self.formulation != 'mf6_6_6_2_npf' or self.geometry == 'terrain':
+            raise ValueError('EVT requires a Cartesian NPF model')
+        self._session.update_evt_entries(entries=entries)
+
+    def _validate_sfr_packages(self, *, packages, session):
+        """Validate SFR package types and groundwater mappings.
+
+        :param packages: Iterable of steady SFR packages.
+        :param session: Owning groundwater grid and masks.
+        :return: Tuple of validated packages.
+        :raises ValueError: If the solver, package type or mapping is unsupported.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+
+        packages = tuple(packages)
+        if packages and (self.formulation != 'mf6_6_6_2_npf' or session.z_interfaces is None):
+            raise ValueError('SFR requires the mf6_6_6_2_npf groundwater formulation')
+        for package in packages:
+            if not isinstance(package, SFRPackage) or package.timestep is not None:
+                raise ValueError('Expected SFRPackage instances with no active trial timestep')
+            package.network.groundwater_mapping(active=session.active, fixed=session.bc_mask)
+        return packages
+
+    def update_sfr_packages(self, *, packages) -> None:
+        """Update SFR forcing or network geometry between groundwater solves.
+
+        :param packages: Iterable of SFR packages. An empty iterable clears SFR.
+        :return: None.
+        :raises ValueError: If the solver, package type or mapping is unsupported.
+        """
+        session = self._session
+        if session is None:
+            raise RuntimeError('Build the model before updating SFR')
+        validated = self._validate_sfr_packages(packages=packages, session=session)
+        if validated != session.sfr_packages:
+            self._retain_sfr_states(packages=validated)
+            session.sfr_packages = validated
+            session.revision += 1
+
+    def _retain_sfr_states(self, *, packages):
+        """Drop removed states and retain the identity of reordered networks.
+
+        :param packages: New ordered tuple of installed packages.
+        :return: None.
+        """
+        counts = {}
+        for package in packages:
+            counts[package.network] = counts.get(package.network, 0) + 1
+        old_by_network = {}
+        for (index, network), state in self._sfr_states.items():
+            old_by_network.setdefault(network, []).append(state)
+        retained = {}
+        for index, package in enumerate(packages):
+            network = package.network
+            if package.storage_weight is None:
+                continue
+            matches = old_by_network.get(network, ())
+            if len(matches) == counts[network] == 1:
+                retained[index, network] = matches[0]
+            elif (index, network) in self._sfr_states:
+                retained[index, network] = self._sfr_states[index, network]
+        self._sfr_states = retained
+
+    def sfr_state(self):
+        """Return immutable accepted channel states in current package order.
+
+        :return: Tuple of channel states or None entries for steady-only packages.
+        :raises RuntimeError: If the groundwater model has not been built.
+        """
+        if self._session is None:
+            raise RuntimeError('Build the model before reading SFR state')
+        states = []
+        for index, package in enumerate(self._session.sfr_packages):
+            state = self._sfr_states.get((index, package.network))
+            if state is None and package.storage_weight is not None:
+                state = package.initial_state()
+            states.append(state)
+        return tuple(states)
+
+    def restore_sfr_state(self, *, states) -> None:
+        """Replace accepted channel state from a matching earlier checkpoint.
+
+        :param states: Channel states from :meth:`sfr_state` in the same package and reach order.
+        :return: None.
+        :raises ValueError: If state coverage or reach counts do not match.
+        :raises RuntimeError: If the model has not been built.
+        """
+        from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+
+        if self._session is None:
+            raise RuntimeError('Build the model before restoring SFR state')
+        restored = {}
+        for index, (package, state) in enumerate(zip(self._session.sfr_packages, states, strict=True)):
+            if package.storage_weight is None and state is None:
+                continue
+            if (package.storage_weight is None or not isinstance(state, ChannelState)
+                    or len(state.upstream) != len(package.network.reaches)
+                    or state.network_id != package.network.fingerprint):
+                raise ValueError('SFR checkpoint does not match the ordered network or storage options')
+            restored[index, package.network] = state
+        self._sfr_states = restored
+
+    def update_hfb_entries(self, *, entries) -> None:
+        """Apply a new set of hydraulic barriers to the base layered operator.
+
+        :param entries: HFB records as in :meth:`build_from_layers`, or None.
+        """
+        from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces, validate_hfb_entries
+
+        session = self._session
+        if session is None or self.geometry != 'structured_dis_layered':
+            raise ValueError('HFB requires the layered structured DIS builder')
+        validated = validate_hfb_entries(entries=entries, active=session.active)
+        if validated == session.hfb_entries:
+            return
+        base_faces = session.hfb_base_faces
+        if base_faces is None:
+            base_faces = tuple(face.copy() for face in session.faces)
+        interfaces = session.z_interfaces
+        faces = modify_saturated_faces(faces=base_faces, entries=validated,
+            thickness=interfaces[:-1] - interfaces[1:], dx=self.dx, dy=self.dy)
+        session.update_face_conductance(faces=faces)
+        session.hfb_entries = validated
+        session.hfb_base_faces = base_faces if validated is not None else None
+
     def _verify_accepted_state(self, *, head, info, package):
         """Verify accepted-state ownership before releasing package rates.
 
@@ -512,9 +694,9 @@ class WarpDarcySolver3D:
         return verified_package_rates(session=self._session, head=head, info=info, package=package)
 
     def accepted_boundary_entry_rates(self, *, package, head, info) -> np.ndarray:
-        """Materialize independently owned accepted DRN/RIV entry discharges.
+        """Materialize independently owned accepted entry discharges.
 
-        :param package: DRN or RIV package name, case-insensitive.
+        :param package: ``DRN``, ``RIV``, ``REDUCING_WEL`` or ``EVT``.
         :param head: Groundwater heads belonging to the accepted period.
         :param info: Metadata belonging to that same accepted equation.
         :return: Owned per-entry rates, positive out of the groundwater model.
@@ -522,8 +704,8 @@ class WarpDarcySolver3D:
         :raises RuntimeError: If the accepted state is absent or unowned.
         """
         name = str(package).lower()
-        if name not in ('drn', 'riv'):
-            raise ValueError('Entry exchange is available for DRN or RIV')
+        if name not in ('drn', 'riv', 'reducing_wel', 'evt'):
+            raise ValueError('Entry exchange is available for DRN, RIV, REDUCING_WEL or EVT')
         if self._session is None:
             raise RuntimeError('The model has not been built')
         from DARCY_WARP_PACKAGE.solvers.accepted_npf_state import verified_package_rates
@@ -579,17 +761,28 @@ class WarpDarcySolver3D:
             raise ValueError("NPF requires positive physical conductivity in all active cells")
         if self.geometry == "structured_dis_layered":
             from DARCY_WARP_PACKAGE.physics.npf662_layers import build_layered_dis_faces
-            faces, unused = build_layered_dis_faces(z_interfaces=self._session.z_interfaces,
-                kx=fields[0], ky=fields[1], kz=fields[2], active=self._active, dx=self.dx, dy=self.dy)
+            faces, geometry = build_layered_dis_faces(z_interfaces=self._session.z_interfaces,
+                kx=fields[0], ky=fields[1], kz=fields[2], active=self._active, dx=self.dx, dy=self.dy,
+                pass_through=self._session.pass_through)
+            barriers = self._session.hfb_entries
+            if barriers is not None:
+                from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces
+
+                base_faces = faces
+                faces = modify_saturated_faces(faces=base_faces, entries=barriers,
+                    thickness=geometry['thickness'], dx=self.dx, dy=self.dy)
         else:
             faces = build_7point_face_conductance_from_k(kx_field=fields[0], ky_field=fields[1],
-                kz_field=fields[2], active=self._active, dx=self.dx, dy=self.dy, dz=self.dz)
+                kz_field=fields[2], active=self._active, dx=self.dx, dy=self.dy, dz=self.dz,
+                dtype=self._np_dtype)
         self._session.update_face_conductance(faces=faces)
+        if self.geometry == 'structured_dis_layered' and self._session.hfb_entries is not None:
+            self._session.hfb_base_faces = base_faces
         self._kx_field, self._ky_field, self._kz_field = fields
         self._tx_p, self._tx_m, self._ty_p, self._ty_m, self._tz_p, self._tz_m = self._session.faces
 
     def solve_transient_npf(self, *, dt, head_prev, ss, sy, source_factors=None,
-                            recharge_rates=None, wel_rates=None, **solver_options):
+                            recharge_rates=None, wel_rates=None, sfr_forcing=None, **solver_options):
         """Solve an NPF/STO history with intermediate heads retained on the GPU.
 
         K, geometry, cell types, storage and prescribed heads stay fixed within
@@ -608,22 +801,30 @@ class WarpDarcySolver3D:
         :param wel_rates: Optional sparse well schedule replacing the built
             entries. Supply None or one well-entry value per step in
             :meth:`build_from_K_fields` entry form.
+        :param sfr_forcing: Optional per-step SFR package settings for the built networks.
         :param solver_options: Additional options for the transient NPF solver.
         :return: History results and diagnostics from the transient solver.
         """
         from DARCY_WARP_PACKAGE.solvers.npf662_history import solve_transient_history
         return solve_transient_history(
             model=self, source_factors=source_factors, recharge_rates=recharge_rates,
-            wel_rates=wel_rates, dt=dt, head_prev=head_prev, ss=ss, sy=sy, **solver_options,
+            wel_rates=wel_rates, sfr_forcing=sfr_forcing, dt=dt, head_prev=head_prev, ss=ss, sy=sy, **solver_options,
         )
 
-    def solve(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
-        """Solve and time the public call, including independent acceptance.
+    def solve(self, **kwargs: Any) -> np.ndarray | tuple[np.ndarray, dict[str, Any]]:
+        """Solve and time the public call through final physical acceptance.
 
         Backend/event/synchronisation subintervals can overlap; this wall time
         is measured directly and is never assembled by adding those fields.
+
+        :param kwargs: Controls for the configured groundwater solver.
+        :return: Groundwater heads and diagnostics when requested.
+        :raises GroundwaterConvergenceError: If a head-only solution fails physical acceptance.
         """
         started = perf_counter()
+        head_only_legacy = not kwargs.get('return_info', True) and self.formulation != 'mf6_6_6_2_npf'
+        if head_only_legacy:
+            kwargs['return_info'] = True
         result = self._solve(**kwargs)
         if isinstance(result, tuple):
             budget = result[1].get('budget')
@@ -634,14 +835,17 @@ class WarpDarcySolver3D:
                     gross_source=self._gross_source_field(), active=self._active, fixed=self._bc_mask,
                     wel_entries=self._wel_entries, head=result[0], faces=accepted_faces)
                 result[1]['converged'] = bool(result[1]['converged'] and budget['physical_metrics_valid'])
-            if (getattr(self, '_track_well_sources', False)
+            if (not kwargs.get('_resident_head', False) and getattr(self, '_track_well_sources', False)
                     and not getattr(self, '_npf_history_running', False)):
                 from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_source_state
                 attach_accepted_source_state(model=self, head=result[0], info=result[1],
                     dt=kwargs.get('dt') if kwargs.get('transient', False) else None,
                     entries=self._wel_entries, budgets=self.physical_source_budgets())
             result[1]['public_total_seconds'] = perf_counter()-started
-            result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and independent final acceptance'
+            result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and final physical acceptance'
+            if head_only_legacy:
+                from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
+                return accepted_head_result(head=result[0], info=result[1], return_info=False)
         return result
 
     def _solve(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
@@ -728,14 +932,14 @@ class WarpDarcySolver3D:
         fixed = np.asarray(bc_mask)
         if active.shape != self.shape or fixed.shape != self.shape:
             raise ValueError(f"active and bc_mask must have shape {self.shape}")
-        volumetric = None if rhs is None else floating_field(value=rhs, name="rhs", dtype=NP_FLOAT)
+        volumetric = None if rhs is None else floating_field(value=rhs, name="rhs", dtype=self._np_dtype)
         rate = recharge_depth_rate(R_field=R_field, horizontal_shape=self.shape[1:])
         entries = validate_well_entries(entries=wel_entries, shape=self.shape, active=active)
         if rate is None and entries is None and volumetric is not None:
             source = volumetric
         else:
             source = self._assemble_source(rhs=volumetric, R_field=rate, entries=entries,
-                                           active=active, fixed=fixed, dtype=NP_FLOAT)
+                                           active=active, fixed=fixed, dtype=self._np_dtype)
         return volumetric, rate, entries, source
 
     def _assemble_source(self, *, rhs, R_field, entries, active, fixed, dtype):
@@ -764,7 +968,7 @@ class WarpDarcySolver3D:
     def _source_with_recharge(self, R_field, dtype=None):
         """Assemble a replacement recharge rate with the current other sources."""
         if dtype is None:
-            dtype = NP_FLOAT if R_field is not None else self._session.rhs.dtype
+            dtype = self._np_dtype if R_field is not None else self._session.rhs.dtype
         return self._assemble_source(rhs=self._volumetric_source, R_field=R_field,
             entries=self._wel_entries, active=self._active, fixed=self._bc_mask, dtype=dtype)
 
@@ -883,7 +1087,7 @@ class WarpDarcySolver3D:
         validated = validate_well_entries(entries=entries, shape=self.shape, active=self._active)
         source = self._assemble_source(rhs=self._volumetric_source, R_field=self._recharge_rate,
             entries=validated, active=self._active, fixed=self._bc_mask,
-            dtype=NP_FLOAT if self._recharge_rate is not None else self._session.rhs.dtype)
+            dtype=self._np_dtype if self._recharge_rate is not None else self._session.rhs.dtype)
         volumetric = self._volumetric_source
         if volumetric is self._rhs and validated is not None:
             # The session upload overwrites its owned RHS in place. Separate
@@ -921,9 +1125,22 @@ class WarpDarcySolver3D:
             return
         volumetric = floating_field(value=rhs, name="rhs", dtype=self._session.rhs.dtype)
         source = self._assemble_source(rhs=volumetric, R_field=self._recharge_rate,
-            entries=self._wel_entries, active=self._active, fixed=self._bc_mask, dtype=NP_FLOAT)
+            entries=self._wel_entries, active=self._active, fixed=self._bc_mask, dtype=self._np_dtype)
         self._session.update_rhs(source)
         self._volumetric_source = volumetric
+
+    def _update_rhs_and_wel(self, *, rhs, entries) -> None:
+        """Replace simultaneous volumetric and well forcing in one assembly.
+
+        :param rhs: Signed volumetric field supplied by the importer.
+        :param entries: Replacement explicit well entries or None.
+        :return: None.
+        """
+        volumetric, recharge, wells, source = self._prepare_sources(
+            rhs=rhs, R_field=self._recharge_rate, wel_entries=entries,
+            active=self._active, bc_mask=self._bc_mask)
+        self._session.update_rhs(source)
+        self._store_source_components(volumetric, recharge, wells)
 
     def update_initial_head(self, initial_head: np.ndarray | None) -> None:
         """Update the persistent initial guess without rebuilding faces."""
@@ -963,6 +1180,7 @@ class WarpDarcySolver3D:
         """Release stored host arrays."""
         if hasattr(self, '_accepted_well_states'):
             self._accepted_well_states.clear()
+        self._sfr_states.clear()
         if self._session is not None:
             self._session.close()
             self._session = None

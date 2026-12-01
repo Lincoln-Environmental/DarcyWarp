@@ -5,7 +5,6 @@ from time import perf_counter
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.config import WP_FLOAT
 from DARCY_WARP_PACKAGE.kernels_3d import (
     vertical_line_relaxation_7point_kernel, copy_field_3d_kernel,
     restrict_blockavg_axes_3d_kernel, prolong_bilinear_axes_3d_kernel,
@@ -15,7 +14,7 @@ from .fast_3d import _build_levels, _upload_levels
 from DARCY_WARP_PACKAGE.solvers_3d import (
     _choose_horizontal_coarsening, _coarsen_max_edge_axes, _coarsen_bc_mask_axes,
 )
-from .npf662_line import factor_lines, smooth_factored_lines
+from .npf662_line import factor_lines, factor_linked_lines, smooth_factored_lines, smooth_linked_lines
 from .npf662_kernels import combine_scalar_tiled
 from . import npf662_mixed_kernels as mixed
 from .face_kernels_3d_f64 import (
@@ -33,6 +32,8 @@ class NPF662KCycleControls:
     :param newton_diagonal: Include the upstream saturation derivative on the
         diagonal of the current-coefficient preconditioner for Newton steps.
         Ignored by saturated-coefficient preconditioning and Picard steps.
+    :param pass_through_line_factors: Retain long vertical links in the fine
+        cached line factors and fine-grid operator.
     """
     levels: int = 5
     min_coarse_n: int = 2
@@ -49,6 +50,7 @@ class NPF662KCycleControls:
     line_smoother: str = 'jacobi'
     device_hierarchy_build: bool = False
     newton_diagonal: bool = True
+    pass_through_line_factors: bool = False
 
     def validate(self):
         if not isinstance(self.device_hierarchy_build, (bool, np.bool_)):
@@ -65,6 +67,10 @@ class NPF662KCycleControls:
             raise ValueError('coefficient_state must be saturated or current')
         if not isinstance(self.newton_diagonal, (bool, np.bool_)):
             raise ValueError('newton_diagonal must be Boolean')
+        if not isinstance(self.pass_through_line_factors, (bool, np.bool_)):
+            raise ValueError('pass_through_line_factors must be Boolean')
+        if self.pass_through_line_factors and not self.cached_line_factors:
+            raise ValueError('Pass-through line factors require cached line factors')
         if self.line_smoother not in ('jacobi', 'red_black'):
             raise ValueError('line_smoother must be jacobi or red_black')
         if self.line_smoother == 'red_black' and not self.cached_line_factors:
@@ -83,11 +89,22 @@ class NPF662KCycleControls:
 
 @wp.kernel
 def scaled_rhs(v: wp.array(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
-               free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float64)):
+               free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float64),
+               slots: wp.array(dtype=wp.int32), compact: bool):
     i = wp.tid()
     out[i] = wp.float64(0.)
     if free[i] != 0:
-        out[i] = v[i] * diagonal[i]
+        slot = i
+        if compact:
+            slot = slots[i]
+        out[i] = v[slot] * diagonal[i]
+
+
+@wp.kernel
+def gather_correction(source: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+                     rows: wp.array(dtype=wp.int32)):
+    slot = wp.tid()
+    out[slot] = source[rows[slot]]
 
 
 @wp.kernel
@@ -105,6 +122,73 @@ def unpack_current_faces(coefficients: wp.array2d(dtype=wp.float64), left: wp.ar
     if left[i,0] >= 0: xm[i] = coefficients[left[i,0],0]
     if left[i,1] >= 0: ym[i] = coefficients[left[i,1],1]
     if left[i,2] >= 0: zm[i] = coefficients[left[i,2],2]
+
+
+@wp.kernel
+def pass_through_preconditioner(coefficients: wp.array2d(dtype=wp.float64),
+    left: wp.array2d(dtype=wp.int32), right: wp.array2d(dtype=wp.int32), stride: int,
+    zp: wp.array(dtype=wp.float64), zm: wp.array(dtype=wp.float64),
+    diagonal: wp.array(dtype=wp.float64)):
+    """Keep long vertical links as endpoint diagonal terms in the K-cycle only.
+
+    :param coefficients: Physical face conductances used by the Newton operator.
+    :param left: Upstream neighbor indices for each orientation.
+    :param right: Downstream neighbor indices for each orientation.
+    :param stride: Flat index stride of a single layer.
+    :param zp: Positive vertical faces of the structured preconditioner.
+    :param zm: Negative vertical faces of the structured preconditioner.
+    :param diagonal: Preconditioner diagonal contribution beyond its six faces.
+    """
+    i = wp.tid()
+    previous = left[i, 2]
+    extra = wp.float64(0.)
+    if right[i, 2] - i > stride:
+        extra += coefficients[i, 2]
+        zp[i] = wp.float64(0.)
+    if previous >= 0 and i - previous > stride:
+        extra += coefficients[previous, 2]
+        zm[i] = wp.float64(0.)
+    diagonal[i] += extra
+
+
+@wp.kernel
+def gather_vertical_links(upper: wp.array(dtype=wp.int32), faces: wp.array2d(dtype=wp.float64),
+                          conductance: wp.array(dtype=wp.float64)):
+    edge = wp.tid()
+    conductance[edge] = faces[upper[edge], 2]
+
+
+@wp.kernel
+def scatter_vertical_line_coefficients(upper: wp.array(dtype=wp.int32), lower: wp.array(dtype=wp.int32),
+                                       conductance: wp.array(dtype=wp.float64),
+                                       down: wp.array(dtype=wp.float64), up: wp.array(dtype=wp.float64)):
+    edge = wp.tid()
+    down[upper[edge]] = conductance[edge]
+    up[lower[edge]] = conductance[edge]
+
+
+@wp.kernel
+def add_vertical_link_residual(upper: wp.array(dtype=wp.int32), lower: wp.array(dtype=wp.int32),
+                               conductance: wp.array(dtype=wp.float64), active: wp.array(dtype=wp.int32),
+                               fixed: wp.array(dtype=wp.int32), x: wp.array(ndim=1),
+                               residual: wp.array(ndim=1)):
+    edge = wp.tid()
+    a, b = upper[edge], lower[edge]
+    g = type(x[0])(conductance[edge])
+    if active[a] != 0 and fixed[a] == 0:
+        wp.atomic_add(residual, a, g * x[b])
+    if active[b] != 0 and fixed[b] == 0:
+        wp.atomic_add(residual, b, g * x[a])
+
+
+@wp.kernel
+def add_vertical_link_energy(upper: wp.array(dtype=wp.int32), lower: wp.array(dtype=wp.int32),
+                             conductance: wp.array(dtype=wp.float64), correction: wp.array(ndim=1),
+                             partials: wp.array(dtype=wp.float64), block_span: int):
+    edge = wp.tid()
+    a, b = upper[edge], lower[edge]
+    cross = -wp.float64(2.) * conductance[edge] * wp.float64(correction[a]) * wp.float64(correction[b])
+    wp.atomic_add(partials, a // block_span, cross)
 
 
 @wp.kernel
@@ -233,10 +317,9 @@ def build_hierarchy_topology(*, faces, active, fixed, storage, controls):
 
 
 class NPF662KCycleWorkspace:
-    def __init__(self, *, faces, active, fixed, device, controls, storage_diag=None):
+    compact_input = True
+    def __init__(self, *, faces, active, fixed, device, controls, storage_diag=None, vertical_links=None):
         controls.validate()
-        if WP_FLOAT != wp.float64:
-            raise ValueError('NPF K-cycle requires DARCY_FLOAT=float64')
         start = perf_counter()
         self.device = str(device)
         self.controls = controls
@@ -253,6 +336,14 @@ class NPF662KCycleWorkspace:
                                  rhs=zeros, storage_diag=storage, max_levels=controls.levels,
                                  min_coarse_n=controls.min_coarse_n)
         self.levels = _upload_levels(host_levels=host, device=self.device)
+        if vertical_links is not None and controls.pass_through_line_factors:
+            upper, lower, values = vertical_links
+            fine = self.levels[0]
+            fine['long_links'] = (wp.array(data=upper, dtype=wp.int32, device=self.device),
+                wp.array(data=lower, dtype=wp.int32, device=self.device),
+                wp.array(data=values, dtype=wp.float64, device=self.device))
+            fine['line_faces'] = tuple(wp.zeros(shape=active.shape, dtype=wp.float64, device=self.device)
+                                       for unused in range(2))
         for level, host_level in zip(self.levels, host):
             level['boundary_springs'] = wp.array(data=host_level.get('boundary_springs',
                 np.zeros(shape=level['dim'])), dtype=wp.float64, device=self.device)
@@ -316,7 +407,7 @@ class NPF662KCycleWorkspace:
             and np.array_equal(self.snapshots[6], active) and np.array_equal(self.snapshots[7], fixed)
             and all(np.array_equal(old > 0., new > 0.) for old, new in zip(self.snapshots[:6], faces)))
 
-    def refresh(self, *, faces, active, fixed, storage_diag=None):
+    def refresh(self, *, faces, active, fixed, storage_diag=None, vertical_link_values=None):
         zeros = np.zeros(shape=active.shape, dtype=float)
         storage = zeros if storage_diag is None else np.asarray(storage_diag, dtype=float)
         if storage.shape != active.shape or np.any(~np.isfinite(storage)) or np.any(storage < 0.):
@@ -325,6 +416,8 @@ class NPF662KCycleWorkspace:
         if faces_changed:
             for target, values in zip(self.levels[0]['faces'], faces):
                 target.assign(values)
+        if vertical_link_values is not None:
+            self.levels[0]['long_links'][2].assign(vertical_link_values)
         self.levels[0]['storage'].assign(storage)
         self.refresh_storage_device(refresh_faces=faces_changed)
         self.snapshots = tuple(np.array(value, copy=True) for value in (*faces, active, fixed, storage))
@@ -388,6 +481,22 @@ class NPF662KCycleWorkspace:
         if self.mixed_invalid.numpy()[0]:
             raise ValueError('NPF coefficients cannot be represented by the FP32 preconditioner; use float64')
 
+    def add_pass_through_diagonal(self, *, workspace, coefficients):
+        """Refresh the K-cycle's diagonal approximation to long vertical links.
+
+        :param workspace: Groundwater workspace holding the physical graph.
+        :param coefficients: Current or saturated physical face coefficients.
+        :return: None.
+        """
+        fine = self.levels[0]
+        wp.launch(kernel=pass_through_preconditioner, dim=workspace.n, device=self.device,
+            inputs=[coefficients, workspace.left, workspace.right, workspace.shape[1] * workspace.shape[2],
+                    fine['faces'][4].flatten(), fine['faces'][5].flatten(), fine['storage'].flatten()])
+        if 'long_links' in fine:
+            upper, _, values = fine['long_links']
+            wp.launch(kernel=gather_vertical_links, dim=upper.size, device=self.device,
+                      inputs=[upper, coefficients, values])
+
     def refresh_current_operator(self, *, workspace, mode):
         """Refresh the symmetric approximate inverse for this correction.
 
@@ -406,28 +515,44 @@ class NPF662KCycleWorkspace:
                               fine['storage'].flatten()])
         else:
             wp.copy(dest=fine['storage'].flatten(), src=tangent)
+        if workspace.has_vertical_links:
+            self.add_pass_through_diagonal(workspace=workspace, coefficients=coefficients)
         self.refresh_storage_device(refresh_faces=True)
 
     def _factor_lines(self, *, level):
-        wp.launch(kernel=factor_lines, dim=level['dim'][1:], inputs=[level['diag'],
-            *level['faces'][4:], level['active'], level['bc_mask'], level['line_inverse'],
+        faces = level['faces'][4:]
+        factor = factor_lines
+        if 'long_links' in level:
+            factor = factor_linked_lines
+            for target, source in zip(level['line_faces'], faces, strict=True):
+                wp.copy(dest=target, src=source)
+            faces = level['line_faces']
+            wp.launch(kernel=scatter_vertical_line_coefficients, dim=level['long_links'][0].size,
+                      inputs=[*level['long_links'], *(face.flatten() for face in faces)], device=self.device)
+        wp.launch(kernel=factor, dim=level['dim'][1:], inputs=[level['diag'],
+            *faces, level['active'], level['bc_mask'], level['line_inverse'],
             level['c_prime'], level['line_lower']], device=self.device)
 
     def _smooth(self, *, level, sweeps):
         x, work = level['x'], level['work']
+        smoother = mixed.smooth_factored_lines if self.mixed else smooth_factored_lines
+        omega = self.controls.omega
+        if 'long_links' in level:
+            smoother = smooth_linked_lines
+            omega = wp.float64(omega)
         for unused in range(sweeps):
             if self.controls.cached_line_factors:
                 if self.controls.line_smoother == 'red_black':
                     for color in (0, 1):
-                        wp.launch(kernel=mixed.smooth_factored_lines if self.mixed else smooth_factored_lines,
+                        wp.launch(kernel=smoother,
                             dim=level['dim'][1:], inputs=[*level['faces'][:4], level['diag'], level['active'],
                                 level['bc_mask'], level['rhs'], x, level['line_inverse'], level['c_prime'],
-                                level['line_lower'], level['d_prime'], x, self.controls.omega, color], device=self.device)
+                                level['line_lower'], level['d_prime'], x, omega, color], device=self.device)
                     continue
-                wp.launch(kernel=mixed.smooth_factored_lines if self.mixed else smooth_factored_lines, dim=level['dim'][1:], inputs=[
+                wp.launch(kernel=smoother, dim=level['dim'][1:], inputs=[
                     *level['faces'][:4], level['diag'], level['active'], level['bc_mask'],
                     level['rhs'], x, level['line_inverse'], level['c_prime'], level['line_lower'],
-                    level['d_prime'], work, self.controls.omega, -1], device=self.device)
+                    level['d_prime'], work, omega, -1], device=self.device)
             else:
                 wp.launch(kernel=vertical_line_relaxation_7point_kernel, dim=level['nx'] * level['ny'],
                     inputs=[*level['faces'], level['active'], level['bc_mask'], level['storage'],
@@ -445,6 +570,10 @@ class NPF662KCycleWorkspace:
             inputs=[level['x'], level['rhs'], *level['faces'], level['storage'], level['active'],
                     level['bc_mask'], level['residual'], level['partials_a'],
                     level['nx'], level['ny'], level['nz'], BLOCK_SIZE_3D], device=self.device)
+        if 'long_links' in level:
+            wp.launch(kernel=add_vertical_link_residual, dim=level['long_links'][0].size, device=self.device,
+                      inputs=[*level['long_links'], level['active'].flatten(), level['bc_mask'].flatten(),
+                              level['x'].flatten(), level['residual'].flatten()])
 
     def _energy_add(self, *, level, base, correction, rhs):
         level['partials_a'].zero_()
@@ -455,6 +584,9 @@ class NPF662KCycleWorkspace:
         wp.launch(kernel=mixed.apply_a_dot_partials_3d_f64_kernel if self.mixed else apply_a_dot_partials_3d_f64_kernel, dim=level['n_cells'],
             inputs=[correction, *level['faces'], level['diag'], level['active'], level['bc_mask'],
                     level['partials_b'], level['nx'], level['ny'], level['nz'], BLOCK_SIZE_3D], device=self.device)
+        if 'long_links' in level:
+            wp.launch(kernel=add_vertical_link_energy, dim=level['long_links'][0].size, device=self.device,
+                      inputs=[*level['long_links'], correction.flatten(), level['partials_b'], BLOCK_SIZE_3D])
         for partial, scalar in (('partials_a', 'num'), ('partials_b', 'den')):
             wp.launch(kernel=combine_scalar_tiled if self.cuda else combine_partials_3d_f64_kernel, dim=256 if self.cuda else 1,
                 inputs=[level[partial], level[scalar], level['n_partials']], device=self.device, block_dim=256)
@@ -490,7 +622,11 @@ class NPF662KCycleWorkspace:
         wp.launch(kernel=mixed.prolong_bilinear_axes_3d_kernel if self.mixed else prolong_bilinear_axes_3d_kernel, dim=level['dim'],
             inputs=[correction, level['correction'], level['nx'], level['ny'], level['nz'],
                     coarse['nx'], coarse['ny'], coarse['nz'], level['coarsen_y'], level['coarsen_x']], device=self.device)
-        if level['project_correction']:
+        # In a V-cycle used as a right preconditioner, FGMRES selects the
+        # weight of the resulting vector and checks the true residual. Apply
+        # the masked prolongation directly. The K-cycle still minimizes the
+        # energy of its irregular coarse corrections within the cycle.
+        if self.controls.cycle_kind == 'k' and level['project_correction']:
             wp.launch(kernel=mixed.mask_correction_3d_kernel if self.mixed else mask_correction_3d_kernel, dim=level['dim'],
                       inputs=[level['correction'], level['active'], level['bc_mask']], device=self.device)
             self._energy_add(level=level, base=level['x'], correction=level['correction'], rhs=level['residual'])
@@ -505,25 +641,52 @@ class NPF662KCycleWorkspace:
         for unused in range(self.controls.cycles):
             self._cycle(index=0)
 
-    def apply(self, *, vector, out, diagonal, free):
-        if self.closed:
-            raise RuntimeError('K-cycle workspace is closed')
+    def enqueue_apply(self, *, vector, out, diagonal, free, enclosing_graph=True,
+                      rows=None, slots=None):
+        """Enqueue one preconditioner application for an enclosing CUDA graph.
+
+        :param vector: Scaled residual in grid order.
+        :param out: Destination for the preconditioned vector.
+        :param diagonal: Row scaling used by the Krylov operator.
+        :param free: Free-cell mask.
+        :param enclosing_graph: Inline the cycle in the containing graph.
+        :param rows: Optional grid indices for compact output.
+        :param slots: Optional compact slots for grid-ordered RHS assembly.
+        :return: None.
+        """
         fine = self.work_levels[0]
-        if self.cuda:wp.record_event(event=self.start_event)
-        wp.launch(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=vector.size,
-                  inputs=[vector, diagonal, free, fine['rhs'].flatten()], device=self.device)
-        if self.graph is not None:
+        compact = rows is not None
+        wp.launch(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
+                  inputs=[vector, diagonal, free, fine['rhs'].flatten(),
+                          slots if compact else free, compact], device=self.device)
+        if self.graph is not None and not enclosing_graph:
             wp.capture_launch(graph=self.graph)
-            self.graph_replays += 1
         else:
             self._enqueue()
         if self.mixed:
-            wp.launch(kernel=mixed.cast_correction, dim=out.size, inputs=[fine['x'].flatten(), out], device=self.device)
+            wp.launch(kernel=mixed.cast_correction, dim=out.size,
+                      inputs=[fine['x'].flatten(), out, rows if compact else free, compact], device=self.device)
+        elif compact:
+            wp.launch(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
+                      device=self.device)
         else:
             wp.copy(dest=out, src=fine['x'].flatten())
-        if self.cuda:wp.record_event(event=self.end_event)
-        self.applications += 1
-        self.cycles += self.controls.cycles
+
+    def record_applications(self, *, count, enclosing_graph=True):
+        self.applications += count
+        self.cycles += count * self.controls.cycles
+        if self.graph is not None and not enclosing_graph:
+            self.graph_replays += count
+
+    def apply(self, *, vector, out, diagonal, free):
+        if self.closed:
+            raise RuntimeError('K-cycle workspace is closed')
+        if self.cuda:
+            wp.record_event(event=self.start_event)
+        self.enqueue_apply(vector=vector, out=out, diagonal=diagonal, free=free, enclosing_graph=False)
+        if self.cuda:
+            wp.record_event(event=self.end_event)
+        self.record_applications(count=1, enclosing_graph=False)
 
     def collect_timing(self):
         """Called after Arnoldi's existing norm read; adds no synchronization."""

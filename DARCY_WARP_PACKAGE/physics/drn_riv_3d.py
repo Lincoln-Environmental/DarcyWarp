@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Reference DRN/RIV physics for structured 3D groundwater cells.
+"""Reference sparse head-dependent boundaries for structured 3D cells.
 
 Rates are positive out of the aquifer. Conductance is integrated [L2/T].
-The two packages retain separate fluxes even when they occupy the same cell.
-Sparse entry lists allow multiple reaches or drains in one cell; each entry's
+Packages retain separate fluxes even when they occupy the same cell.
+Sparse entry lists allow multiple stresses in one cell; each entry's
 physical flux is evaluated independently before the cell contributions sum.
 """
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 
 @dataclass(frozen=True)
 class BoundaryTerms3D:
-    """Physical cell discharge and its piecewise-linear operator terms.
+    """Physical cell discharge and its local linearisation.
 
     :param discharge: Signed aquifer outflow [L3/T].
     :param diagonal: Derivative of outward discharge with respect to head [L2/T].
@@ -35,10 +35,11 @@ class BoundaryEntryList:
 
     :param cells: Integer (m, 3) entry cells ``(layer, row, column)`` sorted in
         C order so equal cells are contiguous.
-    :param conductance: Integrated entry conductances [L2/T] of shape (m,).
+    :param conductance: Entry conductance [L2/T], or requested WEL withdrawal
+        [L3/T], of shape (m,).
     :param first_level: Entry activation elevation (DRN) [L] of shape (m,).
-    :param second_level: Entry stage (RIV) [L] of shape (m,).
-    :param third_level: Entry bed bottom (RIV) [L] of shape (m,).
+    :param second_level: River stage or upper WEL reduction threshold [L].
+    :param third_level: River bed bottom or lower WEL reduction threshold [L].
     :param offsets: CSR cell offsets of shape (n + 1) into the entry arrays.
     :param flat_cells: C-order flat cell index of each entry, shape (m,).
     """
@@ -140,7 +141,8 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
 
     :param entries: Sequence of ``(cell, conductance, levels...)`` records, a
         cell-to-values mapping, or an existing :class:`BoundaryEntryList`.
-    :param package: ``"DRN"`` or ``"RIV"``; selects the two required levels.
+    :param package: ``"DRN"``, ``"RIV"`` or ``"WEL"``. WEL entries carry
+        positive requested withdrawal and the upper and lower thresholds.
     :param shape: Owning (nz, ny, nx) grid shape.
     :param active: Binary active-cell grid.
     :param fixed: Binary prescribed-head grid.
@@ -159,7 +161,7 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
     levels = [np.asarray([record[2 + axis] for record in records], dtype=np.float64)
               for axis in range(level_count)]
     if not np.all(np.isfinite(conductance)) or np.any(conductance < 0.):
-        raise ValueError(f"{package} entry conductance must be finite and nonnegative")
+        raise ValueError(f"{package} entry coefficient must be finite and nonnegative")
     for level in levels:
         if not np.all(np.isfinite(level)):
             raise ValueError(f"{package} entry levels must be finite")
@@ -167,6 +169,8 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
             raise ValueError(f"Invalid conducting {package} entry level")
     if package == "RIV" and np.any((conductance > 0.) & (levels[0] < levels[1])):
         raise ValueError("RIV entry stage must be at or above its bed bottom")
+    if package == "WEL" and np.any(levels[0] <= levels[1]):
+        raise ValueError("WEL reduction interval must have positive width")
     active_grid = binary_mask(value=active, name="active", shape=shape)
     fixed_grid = binary_mask(value=fixed, name="fixed", shape=shape)
     selected = active_grid[tuple(cells.T)] != 0
@@ -221,12 +225,27 @@ def csr_from_boundary_field(*, conductance, levels, shape):
         offsets=offsets, flat_cells=flat.astype(np.int64))
 
 
+def _reducing_wel_rates(*, head, withdrawal, upper, lower):
+    """Evaluate the MF6 6.6.2 cubic rate and its exact head derivative.
+
+    :param head: Head per WEL entry.
+    :param withdrawal: Positive requested abstraction per entry.
+    :param upper: Elevation at which the withdrawal is fully realised.
+    :param lower: Elevation at which withdrawal reaches zero.
+    """
+    width = upper - lower
+    fraction = np.clip((head - lower) / width, 0., 1.)
+    rate = withdrawal * fraction**2 * (3. - 2. * fraction)
+    tangent = withdrawal * (6. * fraction * (1. - fraction)) / width
+    return rate, tangent
+
+
 def csr_entry_terms(*, head_flat, entries, package, shape):
     """Evaluate every entry's flux independently and sum the cell contributions.
 
     :param head_flat: C-order flat groundwater heads.
     :param entries: Owned :class:`BoundaryEntryList`.
-    :param package: ``"DRN"`` or ``"RIV"`` flux law.
+    :param package: ``"DRN"``, ``"RIV"`` or ``"WEL"`` flux law.
     :param shape: Owning (nz, ny, nx) grid shape.
     :return: ``(entry_discharge, cell_terms)`` with signed per-entry discharge
         [L3/T] and a :class:`BoundaryTerms3D` of summed cell contributions.
@@ -245,6 +264,11 @@ def csr_entry_terms(*, head_flat, entries, package, shape):
         entry_discharge[active] = c[active] * (h[active] - threshold[active])
         entry_tangent[active] = c[active]
         entry_rhs[active] = c[active] * threshold[active]
+    elif package == "WEL":
+        # MF6 6.6.2 wel_cf/wel_fn, SmoothingFunctions.sQSaturation.
+        entry_discharge, entry_tangent = _reducing_wel_rates(head=h, withdrawal=c,
+            lower=entries.third_level, upper=entries.second_level)
+        entry_rhs = entry_tangent * h - entry_discharge
     else:
         stage, bottom = entries.second_level, entries.third_level
         coupled = enabled & (h > bottom)
@@ -265,6 +289,21 @@ def csr_entry_terms(*, head_flat, entries, package, shape):
         raise ValueError("Boundary entry terms are not representable")
     terms = BoundaryTerms3D(discharge.reshape(shape), diagonal.reshape(shape), rhs.reshape(shape))
     return entry_discharge, terms
+
+
+def reducing_wel_roundoff_scale(*, head, entries):
+    """Sum the rate and elevation rounding scales of separate reducing wells.
+
+    :param head: Groundwater heads in cell order.
+    :param entries: Validated WEL entries, with their resolved thresholds.
+    :return: Per-cell scales with the same shape as ``head``.
+    """
+    selected_head = np.asarray(head).ravel()[entries.flat_cells]
+    upper, lower = entries.second_level, entries.third_level
+    rate, tangent = _reducing_wel_rates(head=selected_head, withdrawal=entries.conductance,
+        upper=upper, lower=lower)
+    scale = rate + tangent * (np.abs(selected_head) + np.abs(upper) + np.abs(lower))
+    return np.bincount(entries.flat_cells, weights=scale, minlength=np.size(head)).reshape(np.shape(head))
 
 
 def _owned_fields(*, package, conductance, levels, active, fixed, mask):
