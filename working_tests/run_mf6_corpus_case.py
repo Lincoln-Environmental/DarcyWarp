@@ -177,7 +177,9 @@ def run_cuda(
         )
         count += 1
         info = result[1]
-        accumulated["solver"] -= info.get("independent_acceptance_seconds", 0.0)
+        # A mandatory grounding or roundoff audit participates in final convergence.
+        if not info.get("acceptance_safeguard"):
+            accumulated["solver"] -= info.get("independent_acceptance_seconds", 0.0)
         print(
             "Step",
             count,
