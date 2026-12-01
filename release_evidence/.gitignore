@@ -3,3 +3,6 @@
 !NPF_GPU_PERFORMANCE.md
 !npf_gpu_comparison.json
 !source_manifest.json
+!v0.5.0/
+!v0.5.0/*.json
+!v0.5.0/*.csv
