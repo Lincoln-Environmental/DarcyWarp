@@ -673,3 +673,38 @@ def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
     audit = audit_stream_endpoint(package=package, result=result, head=head, active=active, fixed=fixed,
                                   absolute=1.e-11, relative=1.e-11)
     assert audit['accepted']
+
+
+def test_ims_stream_rejects_failed_independent_evaluation(solver_device, monkeypatch):
+    """Reject an IMS endpoint when its requested independent reach evaluation fails.
+
+    :param solver_device: Warp backend for the production route.
+    :param monkeypatch: Replace the separate reference evaluation only.
+    :return: None.
+    """
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
+
+    def failed_reference(self, **options):
+        """Simulate failed reference hydraulics after the production route.
+
+        :param self: Independent groundwater reference.
+        :param options: Endpoint evaluation arguments.
+        :raises SFRConvergenceError: The reach inversion failed.
+        :return: No endpoint is available.
+        """
+        raise SFRConvergenceError("independent reach did not converge")
+
+    reach = Reach(length=100., width=2., bed_top=10., bed_thickness=.5, bed_k=.02,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]),
+                         inflow=[2.5], lateral=[0.])
+    monkeypatch.setattr(NPF662Reference, "evaluate", failed_reference)
+    with build_history_model(solver_device=solver_device, package=package,
+                             initial=np.full((1, 1, 2), 9.)) as model:
+        _, info = model.solve(acceptance_mode="independent",
+                              npf_newton_controls=NPF662NewtonControls(ims_outer_dvclose=1.0))
+    checks = info["physical_acceptance"]
+    assert checks["ims_closed"] and not checks["accepted"] and not info["converged"]
+    assert checks["sfr_convergence_error"] == "independent reach did not converge"
+    assert info["stop_reason"] == "sfr_reach_convergence_failed"

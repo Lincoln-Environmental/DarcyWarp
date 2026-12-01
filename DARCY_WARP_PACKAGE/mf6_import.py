@@ -1568,6 +1568,7 @@ def _numeric_summary(values):
     """Retain scalar numerical diagnostics without copying full-grid histories.
 
     :param values: Solver diagnostic dictionary.
+    :return: Bounded scalar diagnostics and the selected policy or failure reason.
     """
     result = {}
     if isinstance(values, dict):
@@ -1576,6 +1577,8 @@ def _numeric_summary(values):
                 result[key] = bool(value)
             elif isinstance(value, (int, float, np.integer, np.floating)):
                 result[key] = float(value) if np.isfinite(value) else None
+            elif key in ("stopping_policy", "sfr_convergence_error") and isinstance(value, str):
+                result[key] = value
             elif isinstance(value, dict):
                 result[key] = _numeric_summary(value)
     return result
