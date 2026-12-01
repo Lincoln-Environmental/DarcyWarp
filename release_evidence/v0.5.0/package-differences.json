@@ -1,0 +1,314 @@
+{
+  "long-island-3ft-k": {
+    "DRN": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      },
+      "out": {
+        "abs_difference_m3_day": 5790.725938756019,
+        "kper": 65,
+        "kstp": 1,
+        "native_m3_day": 3596712.469751604,
+        "darcywarp_m3_day": 3602503.19569036
+      }
+    },
+    "GHB": {
+      "in": {
+        "abs_difference_m3_day": 127.39951864515024,
+        "kper": 65,
+        "kstp": 1,
+        "native_m3_day": 61972.73187257049,
+        "darcywarp_m3_day": 62100.13139121564
+      },
+      "out": {
+        "abs_difference_m3_day": 3339.0683171912096,
+        "kper": 65,
+        "kstp": 1,
+        "native_m3_day": 3926071.139752093,
+        "darcywarp_m3_day": 3929410.208069284
+      }
+    },
+    "RCH": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 7029299.475137062,
+        "darcywarp_m3_day": 7029299.475137062
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      }
+    },
+    "STO-SS": {
+      "in": {
+        "abs_difference_m3_day": 785.837478089059,
+        "kper": 65,
+        "kstp": 1,
+        "native_m3_day": 114443.33613492025,
+        "darcywarp_m3_day": 113657.49865683119
+      },
+      "out": {
+        "abs_difference_m3_day": 599.9920909337452,
+        "kper": 26,
+        "kstp": 1,
+        "native_m3_day": 54222.774101244155,
+        "darcywarp_m3_day": 54822.7661921779
+      }
+    },
+    "STO-SY": {
+      "in": {
+        "abs_difference_m3_day": 34328.4702360658,
+        "kper": 65,
+        "kstp": 1,
+        "native_m3_day": 5764177.362592409,
+        "darcywarp_m3_day": 5729848.892356344
+      },
+      "out": {
+        "abs_difference_m3_day": 2563.7543969582766,
+        "kper": 169,
+        "kstp": 1,
+        "native_m3_day": 8600691.410053242,
+        "darcywarp_m3_day": 8598127.655656284
+      }
+    },
+    "WEL": {
+      "in": {
+        "abs_difference_m3_day": 9.344548743683845e-07,
+        "kper": 84,
+        "kstp": 1,
+        "native_m3_day": 24344.747534509956,
+        "darcywarp_m3_day": 24344.74753544441
+      },
+      "out": {
+        "abs_difference_m3_day": 3420.4379619383253,
+        "kper": 56,
+        "kstp": 1,
+        "native_m3_day": 1967025.1741815652,
+        "darcywarp_m3_day": 1963604.7362196269
+      }
+    }
+  },
+  "humboldt-qualified-v": {
+    "DRN": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0010483205551281571,
+        "kper": 361,
+        "kstp": 1,
+        "native_m3_day": 174946.797145919,
+        "darcywarp_m3_day": 174946.79609759845
+      }
+    },
+    "EVT": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      },
+      "out": {
+        "abs_difference_m3_day": 0.009054072434082627,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 1290245.3252538969,
+        "darcywarp_m3_day": 1290245.3161998244
+      }
+    },
+    "RCH": {
+      "in": {
+        "abs_difference_m3_day": 5.854759365320206e-06,
+        "kper": 610,
+        "kstp": 1,
+        "native_m3_day": 369515.4392285298,
+        "darcywarp_m3_day": 369515.43922267505
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      }
+    },
+    "SFR": {
+      "in": {
+        "abs_difference_m3_day": 0.04296632566547487,
+        "kper": 99,
+        "kstp": 1,
+        "native_m3_day": 33211.384693214,
+        "darcywarp_m3_day": 33211.427659539666
+      },
+      "out": {
+        "abs_difference_m3_day": 0.12597368570277467,
+        "kper": 99,
+        "kstp": 1,
+        "native_m3_day": 173953.84195887027,
+        "darcywarp_m3_day": 173953.71598518456
+      }
+    },
+    "STO-SS": {
+      "in": {
+        "abs_difference_m3_day": 0.018662040500203148,
+        "kper": 361,
+        "kstp": 1,
+        "native_m3_day": 164222.62132722005,
+        "darcywarp_m3_day": 164222.63998926056
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0162160960608162,
+        "kper": 99,
+        "kstp": 1,
+        "native_m3_day": 87721.85731020878,
+        "darcywarp_m3_day": 87721.87352630484
+      }
+    },
+    "STO-SY": {
+      "in": {
+        "abs_difference_m3_day": 0.09463049052283168,
+        "kper": 361,
+        "kstp": 1,
+        "native_m3_day": 1076144.0519011095,
+        "darcywarp_m3_day": 1076144.1465316
+      },
+      "out": {
+        "abs_difference_m3_day": 0.07407317881006747,
+        "kper": 99,
+        "kstp": 1,
+        "native_m3_day": 433347.56865447,
+        "darcywarp_m3_day": 433347.6427276488
+      }
+    },
+    "WEL": {
+      "in": {
+        "abs_difference_m3_day": 1.061882358044386e-06,
+        "kper": 501,
+        "kstp": 1,
+        "native_m3_day": 5623.686924932947,
+        "darcywarp_m3_day": 5623.686923871064
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0007818518206477165,
+        "kper": 612,
+        "kstp": 1,
+        "native_m3_day": 1900814.008210764,
+        "darcywarp_m3_day": 1900814.0089926159
+      }
+    }
+  },
+  "three-layer-column": {
+    "CHD": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      },
+      "out": {
+        "abs_difference_m3_day": 4.789772901858669e-06,
+        "kper": 1,
+        "kstp": 9,
+        "native_m3_day": 7305.162295393312,
+        "darcywarp_m3_day": 7305.162300183085
+      }
+    },
+    "STO-SS": {
+      "in": {
+        "abs_difference_m3_day": 1.7679029795658607e-08,
+        "kper": 1,
+        "kstp": 9,
+        "native_m3_day": 4.346139345718988,
+        "darcywarp_m3_day": 4.346139363398017
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": -0.0
+      }
+    },
+    "STO-SY": {
+      "in": {
+        "abs_difference_m3_day": 3.0555239391105715e-05,
+        "kper": 1,
+        "kstp": 9,
+        "native_m3_day": 7300.816156045834,
+        "darcywarp_m3_day": 7300.816186601073
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": -0.0
+      }
+    }
+  },
+  "confined-shared-start": {
+    "CHD": {
+      "in": {
+        "abs_difference_m3_day": 6.348554506985238e-06,
+        "kper": 2,
+        "kstp": 1,
+        "native_m3_day": 1195.01155126696,
+        "darcywarp_m3_day": 1195.0115576155144
+      },
+      "out": {
+        "abs_difference_m3_day": 2.479860654602817e-06,
+        "kper": 1,
+        "kstp": 9,
+        "native_m3_day": 801.746997318312,
+        "darcywarp_m3_day": 801.7469948384513
+      }
+    },
+    "STO-SS": {
+      "in": {
+        "abs_difference_m3_day": 3.7622820627802867e-06,
+        "kper": 1,
+        "kstp": 3,
+        "native_m3_day": 999.1049802296412,
+        "darcywarp_m3_day": 999.1049839919233
+      },
+      "out": {
+        "abs_difference_m3_day": 4.1483028854940717e-07,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 1.297356658014337e-05,
+        "darcywarp_m3_day": 1.2558736291593963e-05
+      }
+    },
+    "WEL": {
+      "in": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 0.0,
+        "darcywarp_m3_day": 0.0
+      },
+      "out": {
+        "abs_difference_m3_day": 0.0,
+        "kper": 1,
+        "kstp": 1,
+        "native_m3_day": 1000.0,
+        "darcywarp_m3_day": 1000.0
+      }
+    }
+  }
+}

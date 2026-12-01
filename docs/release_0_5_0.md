@@ -39,9 +39,27 @@ The solution and source archives are external. Reviewers can invoke the [example
 
 ## Local release checks
 
-The final solver sources at `cf0ee8f` passed 266 CUDA checks and 250 CPU checks. The CPU run skipped 16 GPU-specific cases. The seven historical high-memory checks have a separate test marker; four additional CUDA truth comparisons, including the 1,000-square to 3,000-square grids, passed. An isolated 742 KiB wheel installed its base dependencies and ran the original 100-step well-reduction fixture on CPU without FloPy or checkout modules. Both installed audit command lines loaded; pip dependency checking and the Sphinx HTML build passed. [Machine-readable local results](../release_evidence/v0.5.0/regressions.json)
+The migration baseline at `cf0ee8f` passed 266 CUDA checks and 250 CPU checks. The CPU run skipped 16 GPU-specific cases. The seven historical high-memory checks have a separate test marker; four additional CUDA truth comparisons, including the 1,000-square to 3,000-square grids, passed. An isolated 742 KiB wheel installed its base dependencies and ran the original 100-step well-reduction fixture on CPU without FloPy or checkout modules. Both installed audit command lines loaded; pip dependency checking and the Sphinx HTML build passed. [Machine-readable local results](../release_evidence/v0.5.0/regressions.json)
 
 Humboldt passed the gross native listing-package comparison for all 661 budget times, including reconstructed storage. All 661 SFR endpoints passed. Maximum reach continuity residual was 5.96e-8 cubic feet/day; maximum groundwater/network exchange mismatch was 2.91e-11 cubic feet/day. Across 882 wet/dry cell-timestep disagreements the largest disputed saturated thickness was 0.00572 mm. The saved native cellwise binary evidence is limited by its recorded terms and times. Three-layer and confined shared-start native binary package comparisons passed all 50 and 11 saved times. [Release-run scopes, results and acceptance gates](../release_evidence/v0.5.0/regional-checks.json)
+
+## Release corrections and source identity
+
+The tested production files are pinned to `5677b03`. SHA-256 hashes cover every installed module and numerical profile. The earlier manifest records its historical source snapshot. [Current wheel and source manifest](../release_evidence/v0.5.0/source_manifest.json) · [Historical manifest](../release_evidence/source_manifest.json)
+
+| Defect | Correction | Evidence |
+| --- | --- | --- |
+| An existing rates file could be reused for a different run. | Cache identity includes the prepared file, run, report, accepted sequence and selected history. Stale results are reconstructed. | Reuse, changed report, changed setup, alternative heads and truncation tests. |
+| An interrupted comparison CSV or a rewritten prefix could supply incorrect head statistics. | Atomic receipts retain results, options and per-record hashes. Changed files require prefix verification. The CSV is regenerated from the receipt. | Interrupted write, append, rewrite, truncation, unit change and original report sequence tests. |
+| Relative setup paths failed during read-only SQLite access. | Prepared input and comparison paths are expanded and resolved before opening files. | Relative paths, absolute paths, home expansion and filenames containing spaces. |
+| The NPF graph switch left additional graph users active. | A run-wide switch governs Newton commits, SFR routing including parallel inlets, FGMRES and multigrid application and refresh. The narrower NPF option remains available. | Coupled CUDA comparison with capture and replay entry points instrumented to fail. |
+| Current capability descriptions and checkout-based CI did not cover the installed release. | The guide identifies importer-specific defaults and the supported package set. A separate CI job downloads only the wheel, model, native heads and smoke script. | Four accepted steps, maximum native head error 3.88e-9 m, fixed heads and local/global balance checks. |
+
+The corrections change verification and opt-in execution controls. With the default graph setting the same Newton, FGMRES, multigrid and stream calculations are selected on the qualified GPU. The platform check selects ordinary ordered routing on drivers without conditional graphs. Regional qualifications retain their original source and timing provenance.
+
+### Completed Long Island native reference
+
+Stock MF6 6.6.2 completed all 181 original periods at the authored 3 ft limit. It took 870 outer and 39,147 inner iterations. Active process CPU time was 3 h 42 min 43 s. Elapsed wall time was 4 h 13 min 4 s, including a requested pause. A matched native post-construction clock is unavailable for this reference. The release K-cycle run had a worst timestep RMS head difference of 2.411 mm, raw maximum of 2.116 m and jointly wet maximum of 0.517 m. Both raw-head and gross-package strict gates failed. Signed cumulative water-balance discrepancies were −0.000241% for MF6 and −0.002436% for DarcyWarp. This is a full interoperability result at the published closure. The largest gross package difference was specific-yield storage inflow at 34,328 m³/day. [Native completion and four-cycle comparisons](../release_evidence/v0.5.0/long-island-native.json) · [Per-package differences](../release_evidence/v0.5.0/package-differences.json)
 
 ## Review procedure
 

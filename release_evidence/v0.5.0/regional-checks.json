@@ -162,27 +162,27 @@
     },
     "accepted_head_file_identical_to_isolated_3ft_k": true,
     "native_comparison": {
-      "status": "awaiting native history",
-      "head_steps": 137,
-      "budget_steps": 138,
+      "status": "interoperability comparison complete",
+      "head_steps": 181,
+      "budget_steps": 181,
       "accepted_steps": 181,
       "head_max_m": 2.1156975155292974,
-      "head_rms_m": 0.0020258252299615153,
-      "wet_head_max_m": 0.36514786971871305,
-      "wet_head_rms_m": 0.00201337096674295,
-      "wet_dry_disagreements": 545,
-      "max_disagreeing_saturated_thickness_m": 0.24613900745098105,
+      "head_rms_m": 0.002410717910908377,
+      "wet_head_max_m": 0.5169394512574091,
+      "wet_head_rms_m": 0.0024191128162355403,
+      "wet_dry_disagreements": 633,
+      "max_disagreeing_saturated_thickness_m": 0.7202039930076266,
       "unmatched_head_sentinels": 0,
       "max_abs_budget_discrepancy_percent": [
         0.041862220309648035,
         0.4935734043157527
       ],
       "cumulative_budget_discrepancy_percent": [
-        -0.00029409443696982085,
-        -0.0033615223820273113
+        -0.00024071592626922854,
+        -0.0024362974532847583
       ],
       "gates": {
-        "all_original_times_compared": false,
+        "all_original_times_compared": true,
         "gross_package_tolerance": false,
         "raw_heads_within_high_accuracy_limits": false
       },
