@@ -1,0 +1,21 @@
+{
+  "case": "Middle Humboldt tr_mf6_sim",
+  "engine": "MODFLOW 6.6.2",
+  "configuration": "Tightly converged head and budget reference",
+  "native_engine_elapsed_seconds": 2330.166,
+  "timing_scope": "Elapsed run time reported by the native engine, through configured output",
+  "timesteps": 661,
+  "termination": "Normal termination of simulation.",
+  "run_started_local": "2026-11-30 20:37:40",
+  "run_finished_local": "2026-11-30 21:16:30",
+  "input_length_unit": "ft",
+  "input_time_unit": "day",
+  "outer_dvclose_ft": 0.0001,
+  "inner_dvclose_ft": 0.0001,
+  "inner_rclose_ft3_per_day": 0.001,
+  "source": {
+    "archive_run": "middle_humboldt_mf6_tight_retry.TUHUMQ",
+    "file": "native.log",
+    "sha256": "8a866a0e732e55ba95eac91e70b933606a8aa943a2ce283223aa475e6c7436eb"
+  }
+}

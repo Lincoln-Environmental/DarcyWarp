@@ -28,6 +28,8 @@ The SFR2 unsaturated wave modules, eight-point allocation, legacy infiltration k
 
 ## Numerical and timing evidence
 
+The [regional performance findings](regional_performance_v0_5_0.md) record the 74-model prepared Zell benchmark and the verified timing scopes for Humboldt and Long Island.
+
 The performance comparison clock includes synchronized solver preparation, preconditioner construction, dynamic forcing, necessary state transfers and production convergence checks, including mandatory grounding and roundoff verification. Input preparation, static construction, disk output and separate post-processing are outside this clock. Iteration-only and full-run observations have independent labels. A native process interrupted for CUDA comparisons can supply a numerical reference; its elapsed time includes those pauses.
 
 - **Humboldt.** Release V-cycle, maximum Krylov budget 128, strict closure, warm kernels and all 661 outputs. The release took 47.82 s in numerical iterations and 76.79 s full prepared with a concurrent native process. All 661 completed with zero sparse recoveries. Worst timestep RMS was 0.0018985 mm; maximum was 0.94620 mm against the saved tight MF6 history. The isolated development qualification reported 71.22 s full prepared, 87.76 s from the original workspace, 47.68 s in numerical iterations and 6.43 s in SFR. Native binary budgets only permit cellwise checks for the terms actually saved. [Original detailed receipt](../release_evidence/v0.5.0/humboldt-4997033.json)
