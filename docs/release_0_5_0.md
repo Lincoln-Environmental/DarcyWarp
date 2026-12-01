@@ -36,3 +36,13 @@ The performance comparison clock includes synchronized solver preparation, preco
 - **Other transient references.** The original official transient and shared-start comparisons retain their measured head, budget and balance gates. Release coverage includes all 50 three-layer and all 11 large confined shared-start head records. [Official transient evidence](../release_evidence/v0.5.0/transient-reference.csv) · [Shared-start evidence](../release_evidence/v0.5.0/shared-start-reference.csv)
 
 The solution and source archives are external. Reviewers can invoke the [example](../examples/run_mf6_model.py), [MF6 guide](../source/mf6_interoperability.rst), historical qualification tables and the selected scripts in `working_tests/`. An installed wheel contains the standalone head and native listing/binary budget comparison modules. Native budget file contents and time coverage are recorded separately from observed head parity.
+
+## Local release checks
+
+The final solver sources at `cf0ee8f` passed 266 CUDA checks and 250 CPU checks. The CPU run skipped 16 GPU-specific cases. The seven historical high-memory checks have a separate test marker; four additional CUDA truth comparisons, including the 1,000-square to 3,000-square grids, passed. An isolated 742 KiB wheel installed its base dependencies and ran the original 100-step well-reduction fixture on CPU without FloPy or checkout modules. Both installed audit command lines loaded; pip dependency checking and the Sphinx HTML build passed. [Machine-readable local results](../release_evidence/v0.5.0/regressions.json)
+
+Humboldt passed the gross native listing-package comparison for all 661 budget times, including reconstructed storage. All 661 SFR endpoints passed. Maximum reach continuity residual was 5.96e-8 cubic feet/day; maximum groundwater/network exchange mismatch was 2.91e-11 cubic feet/day. Across 882 wet/dry cell-timestep disagreements the largest disputed saturated thickness was 0.00572 mm. The saved native cellwise binary evidence is limited by its recorded terms and times. Three-layer and confined shared-start native binary package comparisons passed all 50 and 11 saved times. [Release-run scopes, results and acceptance gates](../release_evidence/v0.5.0/regional-checks.json)
+
+## Review procedure
+
+Review the release branch against `main`. Verify that the qualification records refer to the reviewed production sources and that the branch still contains the v0.4.1 base. After explicit approval, merge the reviewed head into `main` using a merge commit and tag the approved merge as `v0.5.0`. Reconcile `dev` separately, retaining its research-only history. Keep the release branch until the merge, tag and reconciliation have been verified and deletion has been authorized.

@@ -1,0 +1,30 @@
+{
+  "cpu": {
+    "tests": 266,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 16,
+    "passed": 250,
+    "seconds": 73.781
+  },
+  "cuda": {
+    "tests": 266,
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "passed": 266,
+    "seconds": 37.951
+  },
+  "revision": "cf0ee8fcc82183615ea825c5b24c40f65cff8f3e",
+  "command": "python -m pytest -q -m 'not regional_parity' tests",
+  "cuda_device": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "warp_version": "1.17.0",
+  "excluded_high_memory_cases": 7,
+  "large_2d_cuda_checks_passed": 4,
+  "wheel_sha256": "fbdb31d3ad30dd188c0435db0ab43efa4d55410fcdae19784212046893924ec1",
+  "installed_well_reduction_steps": 100,
+  "installed_flopy_present": false,
+  "installed_working_tests_present": false,
+  "pip_check": "passed",
+  "sphinx_html": "passed"
+}
