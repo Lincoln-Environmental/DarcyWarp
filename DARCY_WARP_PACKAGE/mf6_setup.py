@@ -26,6 +26,15 @@ _STATIC_ARRAYS = ('interfaces', 'active', 'initial', 'kx', 'ky', 'kz',
                   'cell_type', 'ss', 'sy', 'pass_through')
 
 
+def resolved_path(*, path):
+    """Expand user-relative paths and resolve them against the current directory.
+
+    :param path: Filesystem path supplied by the caller.
+    :return: Absolute path suitable for SQLite URIs and run identities.
+    """
+    return Path(path).expanduser().resolve()
+
+
 def _json_default(value):
     """Convert NumPy scalars used by boundary records to Python scalars.
 
@@ -245,13 +254,13 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     from DARCY_WARP_PACKAGE.mf6_import import _mf6_backtracking, _mf6_outer_dvclose, _schedules, import_simulation, load_mf6_workspace
 
     started = perf_counter()
-    path = Path(setup_file).expanduser().resolve()
+    path = resolved_path(path=setup_file)
     if not overwrite and path.exists():
         raise FileExistsError(path)
     if path.suffix.lower() != '.dw':
         raise ValueError('Use a .dw extension for a DarcyWarp setup file')
     path.parent.mkdir(parents=True, exist_ok=True)
-    simulation = load_mf6_workspace(directory=model_directory)
+    simulation = load_mf6_workspace(directory=resolved_path(path=model_directory))
     model = import_simulation(simulation=simulation)
     schedules = _schedules(model=model)
     backtracking = _mf6_backtracking(simulation=simulation)
@@ -275,7 +284,7 @@ class PreparedSetup:
     def __init__(self, *, path):
         from DARCY_WARP_PACKAGE.mf6_import import ImportedModel
 
-        self.path = path
+        self.path = resolved_path(path=path)
         with closing(self._connect()) as database:
             values = _SetupValues(database=database)
             metadata = json.loads(database.execute('SELECT metadata FROM setup').fetchone()[0])

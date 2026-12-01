@@ -7,7 +7,10 @@ import csv
 from contextlib import closing
 import json
 import sqlite3
-import os
+import hashlib
+
+from DARCY_WARP_PACKAGE.mf6_setup import resolved_path
+from DARCY_WARP_PACKAGE.validation._provenance import atomic_text, identity, json_digest, receipt, write_record
 
 import numpy as np
 
@@ -23,7 +26,7 @@ def dry_geometry(*, setup):
     from DARCY_WARP_PACKAGE.mf6_setup import _SetupValues
 
     with closing(
-        sqlite3.connect(setup.resolve().as_uri() + "?mode=ro", uri=True)
+        sqlite3.connect(resolved_path(path=setup).as_uri() + "?mode=ro", uri=True)
     ) as database:
         fields = json.loads(
             database.execute("SELECT metadata FROM setup").fetchone()[0]
@@ -34,9 +37,10 @@ def dry_geometry(*, setup):
         )
 
 
-def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None):
+def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None, digests=None):
     """Compare all layers using only a pair of horizontal fields in memory.
 
+    :param digests: Optional pair of SHA-256 objects updated with the exact compared bytes.
     :param geometry: Optional cell types and interfaces for wet/dry comparisons.
     :param native: Native binary stream at a completed timestep.
     :param candidate: DarcyWarp binary stream at the same timestep.
@@ -52,10 +56,9 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None):
     stamp = None
     for layer in range(1, layers + 1):
         fields = []
-        for stream in (native, candidate):
-            step, period, pertim, totim, text, cols, nrow, index = HEAD_HEADER.unpack(
-                stream.read(HEAD_HEADER.size)
-            )
+        for side, stream in enumerate((native, candidate)):
+            header = stream.read(HEAD_HEADER.size)
+            step, period, pertim, totim, text, cols, nrow, index = HEAD_HEADER.unpack(header)
             if (index, nrow, cols) != (layer, rows, columns) or text.strip() != b"HEAD":
                 raise ValueError(
                     "Head layout or record text differs from the requested grid"
@@ -66,7 +69,11 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None):
                 (pertim, totim), stamp[2:], atol=1.0e-10, rtol=1.0e-12
             ):
                 raise ValueError("Head records cover different model times")
-            fields.append(np.fromfile(stream, dtype="<f8", count=rows * columns))
+            field = np.fromfile(stream, dtype="<f8", count=rows * columns)
+            if digests is not None:
+                digests[side].update(header)
+                digests[side].update(field)
+            fields.append(field)
         left, right = fields
         if (
             left.size != rows * columns
@@ -131,6 +138,36 @@ def compare_record(*, native, candidate, shape, metres_per_unit, geometry=None):
     return result
 
 
+def _verified_prefix(*, stream, previous, current, digests, record_size):
+    """Validate consumed bytes after a history grows or its metadata changes.
+
+    :param stream: Open history.
+    :param previous: File identity when the records were last compared.
+    :param current: Current file identity.
+    :param digests: One SHA-256 per complete record.
+    :param record_size: Byte count per timestep.
+    :return: Whether the previously compared records can be retained.
+    """
+    if previous == current:
+        return True
+    if (any(previous.get(key) != current[key] for key in ("path", "device", "inode"))
+            or current["size"] < previous["size"]):
+        return False
+    stream.seek(0)
+    for expected in digests:
+        digest = hashlib.sha256()
+        remaining = record_size
+        while remaining:
+            block = stream.read(min(remaining, 1024 * 1024))
+            if not block:
+                return False
+            digest.update(block)
+            remaining -= len(block)
+        if digest.hexdigest() != expected:
+            return False
+    return True
+
+
 def append_completed(
     *, native_path, candidate_path, csv_path, shape, metres_per_unit, setup=None
 ):
@@ -144,39 +181,64 @@ def append_completed(
     :param metres_per_unit: Conversion from native head units.
     :return: Total completed pairs.
     """
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    if csv_path.exists():
-        with csv_path.open(newline="") as stream:
-            count = sum(1 for row in csv.DictReader(stream))
+    native_path = resolved_path(path=native_path)
+    candidate_path = resolved_path(path=candidate_path)
+    csv_path = resolved_path(path=csv_path)
+    receipt_path = csv_path.with_name(csv_path.name + ".provenance.json")
+    if len(shape) != 3 or min(shape) <= 0 or not np.isfinite(metres_per_unit) or metres_per_unit <= 0:
+        raise ValueError("Expected a positive structured shape and length conversion")
+    report_path = candidate_path.parent / "darcywarp_report.json"
+    inputs = {native_path, candidate_path, report_path}
+    if setup is not None:
+        inputs.add(resolved_path(path=setup))
+    if csv_path in inputs or receipt_path in inputs:
+        raise ValueError("Choose a separate comparison CSV to preserve the input histories")
+    options = dict(version=2, shape=list(shape), metres_per_unit=metres_per_unit,
+                   geometry=identity(path=setup) if setup is not None else None,
+                   report=identity(path=report_path) if report_path.is_file() else None)
+    saved = receipt(path=receipt_path)
+    records = saved.get("records", [])
     size = shape[0] * (HEAD_HEADER.size + 8 * shape[1] * shape[2])
     with native_path.open("rb") as native, candidate_path.open("rb") as candidate:
-        end = (
-            min(os.fstat(native.fileno()).st_size, os.fstat(candidate.fileno()).st_size)
-            // size
-        )
-        if end < count:
-            raise ValueError(
-                "A head history was replaced or truncated after comparison"
-            )
-        native.seek(count * size)
-        candidate.seek(count * size)
-        geometry = (
-            dry_geometry(setup=setup) if setup is not None and count < end else None
-        )
-        for index in range(count, end):
-            row = compare_record(
-                geometry=geometry,
-                native=native,
-                candidate=candidate,
-                shape=shape,
-                metres_per_unit=metres_per_unit,
-            )
-            with csv_path.open("a", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=list(row))
-                if index == 0:
-                    writer.writeheader()
-                writer.writerow(row)
+        streams = (native, candidate)
+        revisions = [identity(path=path, stream=stream) for path, stream in
+                     zip((native_path, candidate_path), streams, strict=True)]
+        end = min(item["size"] for item in revisions) // size
+        if (saved.get("options") != options or saved.get("digest") != json_digest(value=records)
+                or len(records) > end or not all(
+                    _verified_prefix(stream=stream, previous=old, current=new,
+                                     digests=[row["hashes"][side] for row in records], record_size=size)
+                    for side, (stream, old, new) in enumerate(zip(
+                        streams, saved["histories"], revisions, strict=True)))):
+            records = []
+        count = len(records)
+        for stream in streams:
+            stream.seek(count * size)
+        geometry = dry_geometry(setup=setup) if setup is not None and count < end else None
+        for _ in range(count, end):
+            digests = (hashlib.sha256(), hashlib.sha256())
+            row = compare_record(geometry=geometry, native=native, candidate=candidate,
+                                 shape=shape, metres_per_unit=metres_per_unit, digests=digests)
+            records.append(dict(result=row, hashes=[digest.hexdigest() for digest in digests]))
+        for side, (path, old, stream) in enumerate(zip((native_path, candidate_path), revisions, streams, strict=True)):
+            now = identity(path=path)
+            if not _verified_prefix(stream=stream, previous=old, current=now,
+                                    digests=[row["hashes"][side] for row in records],
+                                    record_size=size):
+                raise ValueError("Head history changed during comparison")
+        if setup is not None and identity(path=setup) != options["geometry"]:
+            raise ValueError("Prepared geometry changed during comparison")
+        report_now = identity(path=report_path) if report_path.is_file() else None
+        if report_now != options["report"]:
+            raise ValueError("Candidate report changed during comparison")
+    # The receipt is the source of truth. Recreate even a damaged CSV from it.
+    write_record(path=receipt_path, data=dict(options=options, histories=revisions,
+                                              records=records, digest=json_digest(value=records)))
+    with atomic_text(path=csv_path) as output:
+        if records:
+            writer = csv.DictWriter(output, fieldnames=list(records[0]["result"]))
+            writer.writeheader()
+            writer.writerows(record["result"] for record in records)
     return end
 
 

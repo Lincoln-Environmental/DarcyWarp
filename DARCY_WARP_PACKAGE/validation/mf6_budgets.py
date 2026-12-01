@@ -11,7 +11,8 @@ import numpy as np
 
 from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
-from tempfile import NamedTemporaryFile
+from DARCY_WARP_PACKAGE.mf6_setup import resolved_path
+from DARCY_WARP_PACKAGE.validation._provenance import atomic_text, identity, json_digest, receipt, write_record
 from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative
 
 
@@ -28,27 +29,6 @@ def metres_per_model_length(*, units, unspecified_length_m):
     if factor is None or factor <= 0.:
         raise ValueError(f"An explicit length conversion is required for {units!r}")
     return factor
-
-
-def write_record(*, path, data):
-    """Publish a complete receipt using a same-directory rename.
-
-    :param path: Destination.
-    :param data: JSON-compatible record.
-    :return: None.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(
-        mode="w", dir=path.parent, prefix=path.name, suffix=".pending", delete=False
-    ) as stream:
-        staging = Path(stream.name)
-        try:
-            json.dump(data, stream, indent=2, allow_nan=False)
-            stream.write("\n")
-        except BaseException:
-            staging.unlink(missing_ok=True)
-            raise
-    staging.replace(path)
 
 
 def gross_rates(*, values):
@@ -145,7 +125,7 @@ def binary_flows(*, path):
     from contextlib import closing
     from flopy.utils import CellBudgetFile
 
-    with closing(CellBudgetFile(path, precision="double")) as budget:
+    with closing(CellBudgetFile(resolved_path(path=path), precision="double")) as budget:
         return {
             (period + 1, step + 1): native_rates(budget=budget, key=(step, period))
             for step, period in budget.get_kstpkper()
@@ -164,7 +144,7 @@ def listing_flows(*, path):
     term = re.compile(r"^\s*([A-Z0-9-]+)\s*=\s*\S+\s+\1\s*=\s*([-+.\dEDed]+)\s+")
     completed = {}
     key = None
-    with path.open(errors="replace") as stream:
+    with resolved_path(path=path).open(errors="replace") as stream:
         for line in stream:
             match = start.search(line)
             if match:
@@ -199,20 +179,47 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
     :param candidate_head: Optional restored head file for an archived run.
     :return: Ordered per-timestep rates.
     """
-    if destination.exists():
-        return json.loads(destination.read_text())["steps"]
+    setup = resolved_path(path=setup)
+    run = resolved_path(path=run)
+    destination = resolved_path(path=destination)
+    report_path = run / "darcywarp_report.json"
+    heads = resolved_path(path=candidate_head if candidate_head is not None else run / "darcywarp.hds")
+    if destination in (setup, heads, report_path):
+        raise ValueError("Choose a separate rates cache to preserve the verification inputs")
+    provenance = dict(version=2, run=str(run), setup=identity(path=setup),
+                      heads=identity(path=heads), alternative=candidate_head is not None,
+                      report=identity(path=report_path))
+    report = json.loads(report_path.read_bytes())
+    steps = report["steps"]
+    sequence = [(row["kper"], row["kstp"], row["totim"]) for row in steps]
+    if len(steps) != report["accepted_steps"] or any(not row["converged"] for row in steps):
+        raise ValueError("Run report does not contain the declared accepted sequence")
+    provenance.update(setup_id=report.get("setup_id"), report_digest=json_digest(value=report),
+                      accepted_sequence=json_digest(value=sequence))
+    saved = receipt(path=destination)
+    if (saved.get("provenance") == provenance and isinstance(saved.get("steps"), list)
+            and saved.get("rates_digest") == json_digest(value=saved["steps"])):
+        return saved["steps"]
     prepared = PreparedSetup(path=setup)
+    if report.get("setup_id") is not None and report["setup_id"] != prepared.id:
+        raise ValueError("Prepared setup differs from the setup identified by the run report")
     model = prepared.model
-    steps = json.loads((run / "darcywarp_report.json").read_text())["steps"]
+    if tuple(report["shape"]) != model.shape or report["length_units"] != model.length_units:
+        raise ValueError("Run grid or units differ from the prepared model")
     previous = model.initial
     rows = []
     with (
-        (candidate_head or run / "darcywarp.hds").open("rb") as stream,
+        heads.open("rb") as stream,
         prepared.for_run(routing_backend="device") as reader,
     ):
         history = HeadRecords(stream=stream, shape=model.shape)
+        if list(history.offsets) != [(index - 1, period - 1) for period, index, _ in sequence]:
+            raise ValueError('Head history differs from the accepted timestep sequence')
         for step in steps:
             period, index = step["kper"], step["kstp"]
+            if not np.isclose(history.times[index - 1, period - 1], history.dtype.type(step["totim"]),
+                              rtol=1e-12, atol=1e-10):
+                raise ValueError("Head history differs from the accepted timestep time")
             head = history.read(step=(index - 1, period - 1))
             forcing, _ = reader.read(kper=period - 1, kstp=index - 1)
             rates = solved_rates(
@@ -227,7 +234,11 @@ def cache_rates(*, setup, run, destination, candidate_head=None):
                 )
             )
             previous = head
-    write_record(path=destination, data=dict(setup_id=prepared.id, steps=rows))
+    if any(identity(path=path) != provenance[key] for key, path in
+           (("heads", heads), ("report", report_path), ("setup", setup))):
+        raise ValueError("Verification inputs changed while reconstructing rates")
+    write_record(path=destination, data=dict(setup_id=prepared.id, provenance=provenance,
+                                             rates_digest=json_digest(value=rows), steps=rows))
     return rows
 
 
@@ -254,7 +265,7 @@ def compare(*, listing, steps, time_units_per_day, volume_factor, output):
     ]
     compared = 0
     factor = time_units_per_day * volume_factor
-    with output.open("w", newline="") as stream:
+    with atomic_text(path=output) as stream:
         writer = csv.writer(stream)
         writer.writerow(columns)
         for step in steps:
