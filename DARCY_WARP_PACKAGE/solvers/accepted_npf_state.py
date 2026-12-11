@@ -10,6 +10,41 @@ import weakref
 import numpy as np
 import warp as wp
 
+from DARCY_WARP_PACKAGE.solvers.npf662_kernels import saturation_pair
+
+
+@wp.kernel
+def accepted_saturated_thickness(
+    head: wp.array(dtype=wp.float64),
+    previous: wp.array(dtype=wp.float64),
+    bottom: wp.array(dtype=wp.float64),
+    thickness: wp.array(dtype=wp.float64),
+    types: wp.array(dtype=wp.int32),
+    free: wp.array(dtype=wp.int32),
+    fixed: wp.array(dtype=wp.int32),
+    transient: int,
+    physical_start: wp.array(dtype=wp.float64),
+    physical_end: wp.array(dtype=wp.float64),
+    hydraulic_start: wp.array(dtype=wp.float64),
+    hydraulic_end: wp.array(dtype=wp.float64),
+):
+    """Capture geometry with the same saturation function as accepted NPF fluxes."""
+    i = wp.tid()
+    if free[i] == 0 and fixed[i] == 0:
+        return
+    old = head[i]
+    if transient != 0:
+        old = previous[i]
+    depth_start = thickness[i]
+    depth_end = thickness[i]
+    if types[i] != 0:
+        depth_start = wp.clamp(old - bottom[i], wp.float64(0.0), thickness[i])
+        depth_end = wp.clamp(head[i] - bottom[i], wp.float64(0.0), thickness[i])
+    physical_start[i] = depth_start
+    physical_end[i] = depth_end
+    hydraulic_start[i] = thickness[i] * saturation_pair(old, bottom[i], thickness[i], types[i])[0]
+    hydraulic_end[i] = thickness[i] * saturation_pair(head[i], bottom[i], thickness[i], types[i])[0]
+
 
 @dataclass(frozen=True)
 class _RetainedStateOwner:
@@ -93,7 +128,7 @@ class AcceptedNPFState:
     enabled_packages: tuple
 
 
-def own_accepted_state(*, session, workspace, dt, resident_outputs):
+def own_accepted_state(*, session, workspace, dt, resident_outputs, record_transport=False):
     """Snapshot the solved equation without downloading resident grid fields.
 
     :param session: Unique owning operator session.
@@ -123,6 +158,17 @@ def own_accepted_state(*, session, workspace, dt, resident_outputs):
         field = getattr(workspace, name, None)
         if field is not None:
             fields[name] = wp.clone(src=field)
+    if record_transport:
+        fields['q'] = wp.clone(src=workspace.q)
+        fields['storage_rate'] = wp.clone(src=workspace.storage_rate)
+        thickness_names = ('physical_thickness_start', 'physical_thickness_end',
+                           'hydraulic_thickness_start', 'hydraulic_thickness_end')
+        for name in thickness_names:
+            fields[name] = wp.zeros(shape=workspace.n, dtype=wp.float64, device=workspace.device)
+        wp.launch(kernel=accepted_saturated_thickness, dim=workspace.n, device=workspace.device,
+            inputs=[workspace.head, workspace.storage_previous, workspace.bottom, workspace.thickness,
+                    workspace.types, workspace.free, workspace.fixed, int(dt is not None)],
+            outputs=[fields[name] for name in thickness_names])
     state = AcceptedNPFState(head=wp.clone(src=workspace.head), fields=fields,
         dt=dt, storage_factor=workspace.storage_factor, shape=workspace.shape,
         resident_outputs=resident_outputs,

@@ -846,10 +846,14 @@ class WarpDarcySolver3D:
             kwargs['return_info'] = True
         result = self._solve(**kwargs)
         if isinstance(result, tuple):
+            accepted_physics = result[1].pop('_accepted_water_physics', None)
+            accepted_faces = result[1].pop('_accepted_budget_faces', self._session.faces)
+            if receipt_context is not None:
+                receipt_context['accepted_physics'] = accepted_physics
+                receipt_context['faces'] = accepted_faces
             budget = result[1].get('budget')
             if budget is not None:
                 from DARCY_WARP_PACKAGE.physics.budget_3d import include_gross_source_throughput
-                accepted_faces = result[1].pop('_accepted_budget_faces', self._session.faces)
                 include_gross_source_throughput(budget=budget, source=self._rhs,
                     gross_source=self._gross_source_field(), active=self._active, fixed=self._bc_mask,
                     wel_entries=self._wel_entries, head=result[0], faces=accepted_faces)

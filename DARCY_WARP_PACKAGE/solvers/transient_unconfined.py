@@ -221,6 +221,7 @@ def solve_transient_unconfined_backend(
         ss_terms = None
         sy_crossing_terms = None
     period_infos: list[dict] = []
+    water_receipt_steps = []
     period_times = np.zeros(n_periods, dtype=np.float64)
     counters = {
         "host_to_device_full_grid_copies": 0,
@@ -1050,6 +1051,7 @@ def solve_transient_unconfined_backend(
             last_storage_diag_change_rms = float("nan")
             accepted_refresh = None
             accepted_substep_balances = []
+            period_water_receipts = []
             strict_picard_convergence_passed = False
             practical_picard_acceptance_passed = False
             production_acceptance_passed = False
@@ -1874,6 +1876,16 @@ def solve_transient_unconfined_backend(
                         if not adaptive_dt_enabled_b:
                             accepted_refresh = refreshed_result
                             break
+                        if getattr(self, "_record_water_receipts", False):
+                            from DARCY_WARP_PACKAGE.transport_receipts_2d import record_2d_history_step
+
+                            period_water_receipts.append(record_2d_history_step(
+                                model=self, previous=h_prev_wp.numpy(),
+                                head=refreshed_result["checked_head"], conductivity=k,
+                                bottom=bottom, top=top, sy=float(sy), ss=float(ss),
+                                dt=actual_dt_f, min_sat=min_sat_f,
+                                start_time=period_index * period_dt_f + period_dt_f - remaining_dt_f,
+                            ))
                         adaptive_dt_substep_dts.append(float(actual_dt_f))
                         accepted_substep_balances.append(refreshed_result["physical_period_balance"])
                         remaining_dt_f = max(0.0, remaining_dt_f - actual_dt_f)
@@ -2249,6 +2261,15 @@ def solve_transient_unconfined_backend(
             head_arr = np.asarray(h_iter_wp.numpy() if checked_head is None else checked_head, dtype=np.float64)
             head_download_seconds += _fast_path_phase_elapsed(head_download_t0)
             heads_per_period[period_index] = head_arr
+            if (getattr(self, "_record_water_receipts", False)
+                    and production_acceptance_passed and not adaptive_dt_enabled_b):
+                from DARCY_WARP_PACKAGE.transport_receipts_2d import record_2d_history_step
+
+                period_water_receipts.append(record_2d_history_step(
+                    model=self, previous=head_prev, head=head_arr, conductivity=k,
+                    bottom=bottom, top=top, sy=float(sy), ss=float(ss), dt=actual_dt_f,
+                    min_sat=min_sat_f, start_time=period_index * period_dt_f,
+                ))
             if save_diagnostics_b:
                 counters["device_to_host_full_grid_copies"] += 3
                 storage_ref_arr = head_arr.copy()
@@ -2400,6 +2421,13 @@ def solve_transient_unconfined_backend(
                 info_period["inner_block_counts"] = [int(v) for v in inner_block_counts]
             from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_well_state
             attach_accepted_well_state(model=self, head=head_arr, info=info_period, dt=dt_f)
+            if getattr(self, "_record_water_receipts", False):
+                info_period["water_receipt_steps"] = (
+                    period_water_receipts if production_acceptance_passed else []
+                )
+                water_receipt_steps.extend(info_period["water_receipt_steps"])
+                if len(info_period["water_receipt_steps"]) == 1:
+                    info_period["water_receipt_id"] = info_period["water_receipt_steps"][0]["water_receipt_id"]
             period_infos.append(info_period)
             last_info = info_period
             info_period["state"] = "accepted" if production_acceptance_passed else "rejected_trial"
@@ -2452,6 +2480,14 @@ def solve_transient_unconfined_backend(
             head_arr = np.asarray(head, dtype=np.float64)
             info_out = dict(info) if isinstance(info, dict) else {}
             period_accepted = bool(info_out.get("converged", False))
+            if getattr(self, "_record_water_receipts", False) and period_accepted:
+                receipt_step = dict(
+                    converged=True, dt=float(dt_f), head=np.array(head_arr, copy=True),
+                    start_time=float(period_index * dt_f), end_time=float((period_index + 1) * dt_f),
+                    water_receipt_id=info_out["water_receipt_id"],
+                )
+                info_out["water_receipt_steps"] = [receipt_step]
+                water_receipt_steps.append(receipt_step)
             if not period_accepted and not allow_rejected_trial:
                 raise RuntimeError(f"Unconfined transient period {period_index + 1} did not converge.")
             info_out["state"] = "accepted" if period_accepted else "rejected_trial"
@@ -2512,6 +2548,7 @@ def solve_transient_unconfined_backend(
         "heads_final": np.asarray(head_prev).copy(),
         "accepted_periods": accepted_periods,
         "accepted_time": accepted_periods * dt_f,
+        "water_receipt_steps": water_receipt_steps,
         "requested_periods": n_periods,
         "period_infos": period_infos,
         "last_info": last_info,

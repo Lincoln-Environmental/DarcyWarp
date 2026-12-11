@@ -7750,8 +7750,10 @@ class WarpDarcySolver:
         if form_mode not in {"confined", "unconfined"}:
             raise ValueError("formulation must be 'confined' or 'unconfined'.")
         from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_2d, attach_water_receipt
+        defer_water_receipt = bool(kwargs.pop("_defer_water_receipt", False))
         receipt_options = dict(kwargs, formulation=form_mode, transient=transient,
-            storage_coeff=storage_coeff, dt=dt, head_prev=head_prev, initial_head=initial_head)
+            storage_coeff=storage_coeff, dt=dt, head_prev=head_prev, initial_head=initial_head,
+            K_field=K_field, zbot_field=zbot_field, ztop_field=ztop_field)
         receipt_context = prepare_water_receipt_2d(model=self, options=receipt_options)
 
         if self.sfr_packages and solver is None and form_mode == "unconfined":
@@ -7803,7 +7805,10 @@ class WarpDarcySolver:
             from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_well_state
             attach_accepted_well_state(model=self, head=head, info=info_out,
                 dt=dt if transient else None)
-            attach_water_receipt(model=self, context=receipt_context, head=head, info=info_out)
+            if defer_water_receipt and receipt_context is not None:
+                info_out["_water_receipt_context"] = receipt_context
+            else:
+                attach_water_receipt(model=self, context=receipt_context, head=head, info=info_out)
             return self._own_cpu_head(result=(head, info_out))
         from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
         result = accepted_head_result(head=head, info=info, return_info=False)

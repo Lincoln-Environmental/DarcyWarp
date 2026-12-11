@@ -241,13 +241,13 @@ def test_horizontal_layer_interfaces_and_downward_flux_are_retained():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=1e-10)
 
 
-def test_recording_rejects_convertible_geometry_before_a_flow_solve():
-    with model_3d() as model:
-        with pytest.raises(ValueError, match="confined"):
-            model.solve(unconfined=True, top_elevation=1.0)
-        with pytest.raises(ValueError, match="storage_diag"):
-            model.solve(storage_diag=np.ones((1, 1, 1)))
-        assert not model._accepted_water_receipts
+def test_recording_includes_convertible_geometry_without_changing_the_solver():
+    with model_3d(ghb_conductance=1.0, ghb_head=0.5) as model:
+        head, info = model.solve(unconfined=True, top_elevation=1.0)
+        receipt = model.accepted_water_receipt(head=head, info=info)
+        assert receipt.api_version == 2
+        np.testing.assert_allclose(receipt.saturated_thickness_end, 0.5, atol=1e-9)
+        np.testing.assert_array_equal(receipt.cell_type, 1)
 
 
 def test_rejected_history_candidate_does_not_get_a_water_receipt():

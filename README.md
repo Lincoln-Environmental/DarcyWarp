@@ -16,9 +16,13 @@ includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
 An opt-in [accepted-water receipt API](docs/transport-receipts.md) exposes
-confined 2D/3D steady and transient face flows, gross package transfers and
-hydraulic storage for external particle tracking. Mobile porosity remains an
-independent input to the tracker.
+accepted confined and unconfined 2D/3D flows for external particle tracking.
+Version 2 includes physical and hydraulic saturated thickness, varying-column
+DIS geometry, pass-through connections, applied package exchanges and stream
+reach identity. Transient histories preserve actual accepted substeps. Recording
+leaves the hydraulic solve unchanged; mobile porosity remains an independent
+input to the tracker. Stream exchanges identify groundwater capture and release,
+without inventing along-channel particle trajectories.
 
 Version 0.5.0 imports structured MODFLOW 6 groundwater workspaces, compiles portable `.dw` models and couples groundwater to native streamflow routing on CPU or CUDA. The NPF/STO solver retains the v0.4.1 dry-cell and preconditioner fixes. The MF6 importer defaults to mixed-fast precision and K-cycle. V-cycle is an explicit alternative. [MF6, stream routing and configuration guide](source/mf6_interoperability.rst)
 
