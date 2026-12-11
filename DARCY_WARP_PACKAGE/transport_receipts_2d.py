@@ -257,6 +257,7 @@ def accepted_2d_physics(*, model, context, head, info):
             results=info["sfr_results"],
             active=active[None],
             prescribed=prescribed[None],
+            timestep=context["dt"],
         )
         components["sfr"] = entry_source_rates(entries=entries["sfr"], shape=shape)
     return {

@@ -190,10 +190,48 @@ reach indices, accepted stage/depth, upstream and downstream discharges,
 external outlet discharge and channel storage. Rates on disconnected reaches
 are zero, with `cells=-1`.
 
-These records support labelled groundwater capture into a reach and release
-from a reach into groundwater. They do not by themselves trace particles along
-the channel, choose a physical crossing point on the streambed, or provide a
-channel dispersion model. Native channel flow remains available separately.
+### Additive SFR channel metadata
+
+Receipts remain API version 2. Per-reach
+`channel_tracking_metadata_version=1` identifies additional owned channel data
+for along-reach consumers. Recording is still optional and does not change the
+native flow equations or acceptance checks.
+
+| Metadata | Definition in native length/time units |
+|---|---|
+| `connection_indices` | Native connection indices for this reach's outgoing edges |
+| `downstream_reaches` | Target reach indices aligned with the outgoing connections |
+| `connection_rates` | Actual accepted `NetworkResult.connection_flows` allocations, after diversion priority and supply limits |
+| `connection_kinds` | `ordinary` or `diversion:<priority>` labels aligned with those allocations |
+| `external_inflow_rate` | Actual active upstream package inflow; excludes distributed rainfall and runoff |
+| `rainfall_rate`, `runoff_rate`, `evaporation_rate` | Separate actual surface rates; runoff is signed into the channel and evaporation is nonnegative removal |
+| `reach_status` | Native inactive, active or prescribed-stage status |
+| `wetted_area` | Physical wetted cross-sectional area at the accepted midpoint depth |
+| `channel_storage_rate` | Native numerical channel storage release, positive into the channel |
+| `channel_balance_residual_rate`, `courant` | Accepted native routing diagnostics |
+| `routing_timestep`, `routing_storage_weight` | Accepted routing timestep and native storage weighting, when applicable |
+
+Both endpoint allocation identities can be checked without rerouting: upstream
+discharge equals external upstream inflow plus incoming connection allocations;
+downstream discharge equals outgoing allocations plus external outlet flow.
+The snapshots retain the actual allocations rather than requiring a consumer
+to apply diversion settings again.
+
+For a rectangular reach, `wetted_area = width * depth`. For a tabulated section,
+it is the native wetted trapezoid area integral. It is not generally
+`storage_volume / length`: native reported storage volume uses its wetted
+surface-width convention, and numerical kinematic storage release has its own
+time weighting. Consumers should keep physical velocity area and numerical
+storage diagnostics distinct.
+
+These records support labelled groundwater capture/release and ordinary
+distance-along-reach tracking in the downstream universal solver. Stable reach
+and connection identifiers permit chronological routing, including actual
+diversion and merge flows. The records do not supply reach polylines, a physical
+streambed contact point or a channel dispersion model. A consumer must explicitly
+choose any release location when transferring a marker between groundwater
+and a reach. Older API2 records without the channel metadata remain valid for
+their original groundwater receipt use.
 
 ## Supported native paths
 
@@ -222,6 +260,7 @@ The focused native checks are in:
 - `tests/test_transport_receipts.py`
 - `tests/test_transport_receipts_2d.py`
 - `tests/test_transport_receipts_unconfined_3d.py`
+- `tests/test_transport_receipts_sfr_channels.py`
 
 They exercise actual native solves: confined and nonlinear equations, every
 legacy 3D storage mode, accepted NPF fluxes, varying-column geometry,
@@ -229,6 +268,9 @@ pass-through connections, physical dry geometry, changed CHD heads, ordinary
 and reducing wells, EVT, opposing river/stream entries, immutable histories,
 adaptive 2D chronology and exclusion of rejected candidates. NPF histories also
 check reversing SFR exchange with each period's own preserved reach metadata.
+The channel metadata regression independently checks actual diversion
+allocations, surface components, inactive reaches, physical tabulated-section
+area and isolation from later mutation of returned SFR results.
 
 The downstream `universal_fd_fv_fe_solver_gpu` integration adds analytical
 pathlines, forward/backward recovery, NumPy/Warp comparisons and mass-carrying

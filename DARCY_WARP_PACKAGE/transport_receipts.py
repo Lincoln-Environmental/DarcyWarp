@@ -210,8 +210,10 @@ def _dense_entries(*, name, rate, selected=None):
     )
 
 
-def sfr_package_entries(*, packages, results, active, prescribed):
+def sfr_package_entries(*, packages, results, active, prescribed, timestep=None):
     """Freeze actual per-reach groundwater exchange and accepted channel metadata."""
+    from DARCY_WARP_PACKAGE.physics.sfr import _tabular_geometry
+
     cells = []
     rates = []
     identifiers = []
@@ -224,6 +226,9 @@ def sfr_package_entries(*, packages, results, active, prescribed):
         exchange = np.asarray(result.exchange, dtype=np.float64)
         if exchange.shape != mapped.shape:
             raise ValueError("Accepted SFR exchange does not match its reach network")
+        connection_rates = np.asarray(result.connection_flows, dtype=np.float64)
+        if connection_rates.shape != network.connection_sources.shape:
+            raise ValueError("Accepted SFR allocations do not match their network")
         for reach_index, base_reach in enumerate(network.reaches):
             reach = package.hydraulic_reach(index=reach_index)
             cell = int(mapped[reach_index])
@@ -232,9 +237,25 @@ def sfr_package_entries(*, packages, results, active, prescribed):
             identifiers.append(
                 f"sfr:{package_index}:{network.fingerprint}:reach:{reach_index}"
             )
-            downstream = network.connection_targets[
-                network.connection_sources == reach_index
-            ]
+            outgoing = np.flatnonzero(network.connection_sources == reach_index)
+            downstream = network.connection_targets[outgoing]
+            depth = float(result.depth[reach_index])
+            wetted_area = float(reach.width) * max(depth, 0.0)
+            if reach.cross_section:
+                _unused_width, section_areas, _unused_perimeter = _tabular_geometry(
+                    depth=max(depth, 0.0), table=reach.cross_section
+                )
+                wetted_area = float(np.sum(section_areas, dtype=np.float64))
+            connection_kinds = []
+            for edge in outgoing:
+                kind = "ordinary"
+                if not network.ordinary_edges[edge]:
+                    target = int(network.connection_targets[edge])
+                    for source, destination, priority in network.diversions:
+                        if source == reach_index and destination == target:
+                            kind = f"diversion:{priority.lower()}"
+                            break
+                connection_kinds.append(kind)
             metadata.append(
                 {
                     "package_index": package_index,
@@ -250,13 +271,37 @@ def sfr_package_entries(*, packages, results, active, prescribed):
                     "manning_n": float(reach.manning_n),
                     "cross_section": reach.cross_section,
                     "downstream_reaches": tuple(int(value) for value in downstream),
+                    "channel_tracking_metadata_version": 1,
+                    "connection_indices": tuple(int(value) for value in outgoing),
+                    "connection_rates": tuple(
+                        float(connection_rates[value]) for value in outgoing
+                    ),
+                    "connection_kinds": tuple(connection_kinds),
+                    "reach_status": int(package.reach_status[reach_index]),
+                    "wetted_area": wetted_area,
                     "stage": float(result.stage[reach_index]),
-                    "depth": float(result.depth[reach_index]),
+                    "depth": depth,
                     "upstream_rate": float(result.upstream[reach_index]),
                     "downstream_rate": float(result.outflow[reach_index]),
                     "outlet_rate": float(result.outlet[reach_index]),
+                    "external_inflow_rate": (
+                        float(package.inflow[reach_index])
+                        if package.reach_status[reach_index] != 0
+                        else 0.0
+                    ),
+                    "rainfall_rate": float(result.rainfall[reach_index]),
+                    "runoff_rate": float(result.runoff[reach_index]),
+                    "evaporation_rate": float(result.evaporation[reach_index]),
                     "storage_volume": float(result.storage_volume[reach_index]),
                     "channel_storage_rate": float(result.storage[reach_index]),
+                    "channel_balance_residual_rate": float(
+                        result.kinematic_residual[reach_index]
+                    ),
+                    "courant": float(result.courant[reach_index]),
+                    "routing_timestep": (
+                        timestep if package.storage_weight is not None else None
+                    ),
+                    "routing_storage_weight": package.storage_weight,
                 }
             )
     return WaterPackageEntries(
@@ -739,6 +784,7 @@ def _accepted_3d_physics(*, model, context, head, info):
             results=results,
             active=context["active"],
             prescribed=context["prescribed"],
+            timestep=context["dt"],
         )
         components["sfr"] = entry_source_rates(entries=entries["sfr"], shape=shape)
     physics["source_components"] = components
