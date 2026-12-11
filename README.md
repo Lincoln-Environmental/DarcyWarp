@@ -15,6 +15,11 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
+An opt-in [accepted-water receipt API](docs/transport-receipts.md) exposes
+confined 2D/3D steady and transient face flows, gross package transfers and
+hydraulic storage for external particle tracking. Mobile porosity remains an
+independent input to the tracker.
+
 Version 0.5.0 imports structured MODFLOW 6 groundwater workspaces, compiles portable `.dw` models and couples groundwater to native streamflow routing on CPU or CUDA. The NPF/STO solver retains the v0.4.1 dry-cell and preconditioner fixes. The MF6 importer defaults to mixed-fast precision and K-cycle. V-cycle is an explicit alternative. [MF6, stream routing and configuration guide](source/mf6_interoperability.rst)
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
