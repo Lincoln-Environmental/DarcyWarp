@@ -384,6 +384,7 @@ def solve_transient_unconfined_experimental(
     period_infos: list[dict] = []
     period_budgets: list[dict] = []
     timestep_records: list[dict] = []
+    water_receipt_steps = []
     period_times = np.zeros(n_periods, dtype=np.float64)
 
     head_accepted = np.asarray(h0, dtype=np.float64).copy()
@@ -462,6 +463,7 @@ def solve_transient_unconfined_experimental(
                 dt=dt_try,
                 head_prev=head_accepted,
                 return_info=True,
+                _defer_water_receipt=True,
                 **attempt_kwargs,
             )
             try:
@@ -474,6 +476,7 @@ def solve_transient_unconfined_experimental(
             counters["head_downloads"] += 1
             counters["device_to_host_full_grid_copies"] += 1
             info = dict(info) if isinstance(info, dict) else {}
+            receipt_context = info.pop("_water_receipt_context", None)
             last_info = info
 
             converged = bool(info.get("converged", False))
@@ -555,6 +558,17 @@ def solve_transient_unconfined_experimental(
             }
 
             if accepted:
+                if receipt_context is not None:
+                    from DARCY_WARP_PACKAGE.transport_receipts import attach_water_receipt
+
+                    attach_water_receipt(model=model, context=receipt_context, head=head_trial, info=info)
+                    receipt_step = dict(
+                        converged=True, dt=float(dt_try), head=np.array(head_trial, copy=True),
+                        start_time=float(simulation_time), end_time=float(simulation_time + dt_try),
+                        water_receipt_id=info["water_receipt_id"],
+                    )
+                    record["water_receipt_step"] = receipt_step
+                    water_receipt_steps.append(receipt_step)
                 if model.sfr_packages:
                     model.restore_sfr_state(states=info["sfr_state"])
                     model._sfr_accepted_head = np.asarray(head_trial).copy()
@@ -669,6 +683,13 @@ def solve_transient_unconfined_experimental(
         }
         from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_well_state
         attach_accepted_well_state(model=model, head=head_accepted, info=period_info, dt=period_dt)
+        if getattr(model, "_record_water_receipts", False):
+            period_info["water_receipt_steps"] = [
+                record["water_receipt_step"] for record in accepted_records
+                if "water_receipt_step" in record
+            ]
+            if len(period_info["water_receipt_steps"]) == 1:
+                period_info["water_receipt_id"] = period_info["water_receipt_steps"][0]["water_receipt_id"]
         period_infos.append(period_info)
 
         if save_diagnostics_b:
@@ -712,6 +733,7 @@ def solve_transient_unconfined_experimental(
         ),
         "nonlinear_period_driver_backend": str(backend_name),
         "experimental_timestep_records": timestep_records,
+        "water_receipt_steps": water_receipt_steps,
         "experimental_period_budgets": period_budgets,
         "simulation_time": float(simulation_time),
     }

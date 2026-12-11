@@ -2955,11 +2955,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             sparse_host_to_device=sum(3 * router.host_routing_calls + router.host_endpoint_copies
                                       for router in workspace.sfr_routers))
     accepted_state = None
-    if retain_accepted_state and converged and (workspace.has_head_dependent_boundary or getattr(model, '_track_well_sources', False)):
+    if retain_accepted_state and converged and (workspace.has_head_dependent_boundary or getattr(model, '_track_well_sources', False)
+                                               or getattr(model, '_record_water_receipts', False)):
         from .accepted_npf_state import own_accepted_state
         accepted_state = own_accepted_state(session=model._session,
             workspace=workspace, dt=float(reference.dt) if workspace.transient else None,
-            resident_outputs=resident_outputs)
+            resident_outputs=resident_outputs,
+            record_transport=getattr(model, '_record_water_receipts', False))
     if not converged and workspace.transient and not resident_outputs:
         wp.copy(dest=workspace.head, src=workspace.storage_previous)
     result['krylov_workspace_reused']=krylov_reused

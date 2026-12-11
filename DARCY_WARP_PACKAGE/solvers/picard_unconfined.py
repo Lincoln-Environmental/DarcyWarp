@@ -955,6 +955,23 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
                 "storage_reference_head_last_linearization_array": last_storage_reference_head_array,
             }
         )
+    if getattr(self, "_record_water_receipts", False) and production_acceptance_passed:
+        storage_rate = np.zeros(shape0, dtype=np.float64)
+        if transient:
+            if current_picard_storage:
+                from DARCY_WARP_PACKAGE.physics.storage_2d import exact_unconfined_storage_terms
+
+                storage_depth, unused_sy, unused_ss = exact_unconfined_storage_terms(
+                    head_new=h_iter, head_old=head_prev, bottom=zbot_arr, top=ztop_arr,
+                    specific_yield=sy_f, specific_storage=ss_f, dt=dt,
+                )
+            else:
+                storage_depth = np.asarray(storage_coeff) * (h_iter - head_prev) / dt
+            storage_rate = np.where(free_mask0, storage_depth * float(self.dx)**2, 0.0)
+        info_out["_water_receipt_physics"] = {
+            "transmissivity": np.array(final_T, dtype=np.float64, copy=True),
+            "storage_rate": storage_rate,
+        }
     return (h_iter, info_out) if return_info else h_iter
 
 

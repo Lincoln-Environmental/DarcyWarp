@@ -491,6 +491,10 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     case = case_from_model(model=model, top=options.get('top_elevation', 0.), cell_type=types)
     initial = storage_previous_heads(case=case, previous=head_prev, ss=ss, sy=sy)
     base = replace(case, source=source_host, initial=initial)
+    from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_3d, attach_history_water_receipts
+    receipt_options = dict(options, transient=True, dt=float(times[0]), head_prev=head_prev, ss=ss, sy=sy)
+    receipt_context = prepare_water_receipt_3d(
+        model=model, options=receipt_options, history_sources=sources, index=0)
     periods = []
     workspace = None
     head_readbacks = 0
@@ -595,6 +599,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         heads = prefix.reshape((count, *base.active.shape))
         completed = sum(row['converged'] for row in periods)
         accepted_head = heads[completed - 1] if completed else initial
+        attach_history_water_receipts(model=model, context=receipt_context, sources=sources,
+            times=times, initial=initial, heads=heads, periods=periods, ss=ss, stream_steps=stream_steps)
         if not periods[-1]['converged']:
             # Keep the rejected candidate as a diagnostic history record.
             # The resident physical state resumes from the accepted endpoint.

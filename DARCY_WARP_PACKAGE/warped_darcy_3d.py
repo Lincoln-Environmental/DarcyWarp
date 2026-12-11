@@ -781,6 +781,21 @@ class WarpDarcySolver3D:
         self._kx_field, self._ky_field, self._kz_field = fields
         self._tx_p, self._tx_m, self._ty_p, self._ty_m, self._tz_p, self._tz_m = self._session.faces
 
+    def enable_water_receipts(self, enabled=True):
+        """Record immutable confined finite-volume transfers on accepted solves.
+
+        Receipts distinguish hydraulic storage from mobile pore-water volume.
+        Unsupported moving layers, convertible cells and nonlocal pass-through
+        connections are rejected before a recorded solve starts.
+        """
+        from DARCY_WARP_PACKAGE.transport_receipts import enable_water_receipts
+        enable_water_receipts(model=self, enabled=enabled)
+
+    def accepted_water_receipt(self, *, head, info):
+        """Return a verified independent copy of one accepted water receipt."""
+        from DARCY_WARP_PACKAGE.transport_receipts import accepted_water_receipt
+        return accepted_water_receipt(model=self, head=head, info=info)
+
     def solve_transient_npf(self, *, dt, head_prev, ss, sy, source_factors=None,
                             recharge_rates=None, wel_rates=None, sfr_forcing=None, **solver_options):
         """Solve an NPF/STO history with intermediate heads retained on the GPU.
@@ -822,15 +837,23 @@ class WarpDarcySolver3D:
         :raises GroundwaterConvergenceError: If a head-only solution fails physical acceptance.
         """
         started = perf_counter()
+        from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_3d, attach_water_receipt
+        receipt_context = None
+        if not getattr(self, '_npf_history_running', False):
+            receipt_context = prepare_water_receipt_3d(model=self, options=kwargs)
         head_only_legacy = not kwargs.get('return_info', True) and self.formulation != 'mf6_6_6_2_npf'
         if head_only_legacy:
             kwargs['return_info'] = True
         result = self._solve(**kwargs)
         if isinstance(result, tuple):
+            accepted_physics = result[1].pop('_accepted_water_physics', None)
+            accepted_faces = result[1].pop('_accepted_budget_faces', self._session.faces)
+            if receipt_context is not None:
+                receipt_context['accepted_physics'] = accepted_physics
+                receipt_context['faces'] = accepted_faces
             budget = result[1].get('budget')
             if budget is not None:
                 from DARCY_WARP_PACKAGE.physics.budget_3d import include_gross_source_throughput
-                accepted_faces = result[1].pop('_accepted_budget_faces', self._session.faces)
                 include_gross_source_throughput(budget=budget, source=self._rhs,
                     gross_source=self._gross_source_field(), active=self._active, fixed=self._bc_mask,
                     wel_entries=self._wel_entries, head=result[0], faces=accepted_faces)
@@ -841,6 +864,7 @@ class WarpDarcySolver3D:
                 attach_accepted_source_state(model=self, head=result[0], info=result[1],
                     dt=kwargs.get('dt') if kwargs.get('transient', False) else None,
                     entries=self._wel_entries, budgets=self.physical_source_budgets())
+            attach_water_receipt(model=self, context=receipt_context, head=result[0], info=result[1])
             result[1]['public_total_seconds'] = perf_counter()-started
             result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and final physical acceptance'
             if head_only_legacy:
@@ -1178,6 +1202,8 @@ class WarpDarcySolver3D:
 
     def close(self) -> None:
         """Release stored host arrays."""
+        if hasattr(self, '_accepted_water_receipts'):
+            self._accepted_water_receipts.clear()
         if hasattr(self, '_accepted_well_states'):
             self._accepted_well_states.clear()
         self._sfr_states.clear()
