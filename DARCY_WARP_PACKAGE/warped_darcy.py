@@ -9,6 +9,7 @@ import time
 import warnings
 
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
+from DARCY_WARP_PACKAGE.transport_support import NativeTransportMethods
 from DARCY_WARP_PACKAGE.model_builder import (
     _build_domain,
     _build_dirichlet_boundary_mask,
@@ -4184,7 +4185,7 @@ def head_update_rms_and_snapshot_kernel(
     wp.atomic_max(dh_max_buf, 0, abs_dh)
 
 
-class WarpDarcySolver:
+class WarpDarcySolver(NativeTransportMethods):
     """
     GPU based solver for 2D steady Darcy flow using Warp.
     Supports PCG and a 2-level multigrid V cycle (Jacobi on fine, PCG on coarse).
@@ -7672,6 +7673,20 @@ class WarpDarcySolver:
             raise ValueError("Install 2D stream packages before restoring a checkpoint")
         self._stream_state.restore(states=states)
 
+    def enable_water_receipts(self, enabled=True):
+        """Record accepted confined face transfers, external flows and storage.
+
+        The 2D equation does not define mobile porosity or saturated thickness;
+        consumers provide these separately when forming particle velocities.
+        """
+        from DARCY_WARP_PACKAGE.transport_receipts import enable_water_receipts
+        enable_water_receipts(model=self, enabled=enabled)
+
+    def accepted_water_receipt(self, *, head, info):
+        """Return an independently owned receipt after verifying accepted heads."""
+        from DARCY_WARP_PACKAGE.transport_receipts import accepted_water_receipt
+        return accepted_water_receipt(model=self, head=head, info=info)
+
     def solve(
         self,
         formulation: str = "confined",
@@ -7735,6 +7750,12 @@ class WarpDarcySolver:
         form_mode = str(formulation).strip().lower()
         if form_mode not in {"confined", "unconfined"}:
             raise ValueError("formulation must be 'confined' or 'unconfined'.")
+        from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_2d, attach_water_receipt
+        defer_water_receipt = bool(kwargs.pop("_defer_water_receipt", False))
+        receipt_options = dict(kwargs, formulation=form_mode, transient=transient,
+            storage_coeff=storage_coeff, dt=dt, head_prev=head_prev, initial_head=initial_head,
+            K_field=K_field, zbot_field=zbot_field, ztop_field=ztop_field)
+        receipt_context = prepare_water_receipt_2d(model=self, options=receipt_options)
 
         if self.sfr_packages and solver is None and form_mode == "unconfined":
             solver = "unconfined_semismooth_newton_kcycle"
@@ -7785,6 +7806,10 @@ class WarpDarcySolver:
             from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_well_state
             attach_accepted_well_state(model=self, head=head, info=info_out,
                 dt=dt if transient else None)
+            if defer_water_receipt and receipt_context is not None:
+                info_out["_water_receipt_context"] = receipt_context
+            else:
+                attach_water_receipt(model=self, context=receipt_context, head=head, info=info_out)
             return self._own_cpu_head(result=(head, info_out))
         from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
         result = accepted_head_result(head=head, info=info, return_info=False)
@@ -7808,6 +7833,8 @@ class WarpDarcySolver:
         "reserved" memory. :contentReference[oaicite:2]{index=2}
         """
         self._steady_grounding = None
+        if hasattr(self, '_accepted_water_receipts'):
+            self._accepted_water_receipts.clear()
         if hasattr(self, '_accepted_well_states'):
             self._accepted_well_states.clear()
         # 1) Break graph references first, because graphs can keep arrays alive.

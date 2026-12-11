@@ -35,6 +35,36 @@ def _component_sum(labels, values):
     return np.bincount(labels.ravel(), weights=values.ravel())[1:]
 
 
+def confined_face_fields(*, T_field, head, active):
+    """Evaluate the native harmonic conductances and signed internal face rates.
+
+    The returned fields are east conductance, south conductance, eastward flow
+    and southward flow. South means increasing native row index. Rates are
+    volumetric: square-cell transmissivity already includes the area/distance
+    ratio. This routine is shared by physical budgets and accepted receipts.
+    """
+    T = np.asarray(T_field, dtype=np.float64)
+    h = np.asarray(head, dtype=np.float64)
+    act = np.asarray(active) != 0
+    conductances = []
+    rates = []
+    for axis in (1, 0):
+        first = [slice(None)] * 2
+        second = [slice(None)] * 2
+        first[axis], second[axis] = slice(None, -1), slice(1, None)
+        first, second = tuple(first), tuple(second)
+        left, right = T[first], T[second]
+        valid = act[first] & act[second] & (left > 0.0) & (right > 0.0)
+        coefficient = np.zeros_like(left)
+        smaller = np.minimum(left[valid], right[valid])
+        coefficient[valid] = smaller * (2.0 / (1.0 + smaller / np.maximum(left[valid], right[valid])))
+        difference = np.zeros_like(coefficient)
+        np.subtract(h[first], h[second], out=difference, where=valid)
+        conductances.append(coefficient)
+        rates.append(coefficient * difference)
+    return conductances[0], conductances[1], rates[0], rates[1]
+
+
 def compute_mass_balance_budget(
     T_field: np.ndarray,
     R_field: np.ndarray,
@@ -129,13 +159,8 @@ def compute_mass_balance_budget(
     act_l = act[:, :-1]
     act_r = act[:, 1:]
     conn_e = act_l & act_r
-    t_l = T[:, :-1]
-    t_r = T[:, 1:]
-    cond_e = np.zeros((ny, nx - 1), dtype=np.float64)
-    valid_e = conn_e & (t_l > 0.0) & (t_r > 0.0)
-    smaller = np.minimum(t_l[valid_e], t_r[valid_e])
-    cond_e[valid_e] = smaller * (2.0 / (1.0 + smaller / np.maximum(t_l[valid_e], t_r[valid_e])))
-    q_l_to_r = cond_e * (h_use[:, :-1] - h_use[:, 1:])
+    cond_e, cond_s, q_l_to_r, q_t_to_b = confined_face_fields(
+        T_field=T, head=h_use, active=act)
     bc_l = bc[:, :-1]
     bc_r = bc[:, 1:]
     q_int_to_bc_l = np.where(conn_e & (~bc_l) & bc_r, q_l_to_r, 0.0)
@@ -146,13 +171,6 @@ def compute_mass_balance_budget(
     act_t = act[:-1, :]
     act_b = act[1:, :]
     conn_s = act_t & act_b
-    t_t = T[:-1, :]
-    t_b = T[1:, :]
-    cond_s = np.zeros((ny - 1, nx), dtype=np.float64)
-    valid_s = conn_s & (t_t > 0.0) & (t_b > 0.0)
-    smaller = np.minimum(t_t[valid_s], t_b[valid_s])
-    cond_s[valid_s] = smaller * (2.0 / (1.0 + smaller / np.maximum(t_t[valid_s], t_b[valid_s])))
-    q_t_to_b = cond_s * (h_use[:-1, :] - h_use[1:, :])
     bc_t = bc[:-1, :]
     bc_b = bc[1:, :]
     q_int_to_bc_t = np.where(conn_s & (~bc_t) & bc_b, q_t_to_b, 0.0)

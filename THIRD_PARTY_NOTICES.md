@@ -91,3 +91,22 @@ the official USGS MODFLOW-NWT 1.3.0 source, `src/gwf2sfr7_NWT.f`, at
 The NWT repository declares [CC0](https://github.com/MODFLOW-ORG/mfnwt#disclaimer).
 See [the SFR verification report](docs/SFR_PORT.md) for the sources, numerical
 scope and remaining work.
+
+
+## Native transport and tracking components
+
+`DARCY_WARP_PACKAGE/_transport_core` is a repository-owned port of the
+validated transport/particle implementation from the development repository
+`pdurney93/universal_fd_fv_fe_solver_gpu` at revision
+`f24af278a8cb1e77d95db9c2ccedc9e9a6564b65`. That repository is not a runtime
+or installation dependency. Its independent transport and tracking algorithms
+are now maintained and packaged natively here.
+
+The Warp transport stage/spatial/coupling implementation retains its FloodWarp
+adaptation notices and **AGPL-3.0-only** grant. The Warp FGMRES implementation
+retains its DarcyWarp Krylov adaptation notices and **AGPL-3.0-or-later** grant.
+These component grants are preserved separately from the pre-existing native
+DarcyWarp files. See the bundled
+[component provenance](DARCY_WARP_PACKAGE/_transport_core/PROVENANCE.md) and
+[licence directory](DARCY_WARP_PACKAGE/_transport_core/licenses); both are
+included in the installed wheel.

@@ -125,13 +125,45 @@ execution device. The independent CPU reference is available with
 
 The [SFR verification report](docs/SFR_PORT.md) lists the MF6 SFR inputs
 implemented, model dependencies and measured comparisons. Legacy SFR2 model
-execution, UZF, transport and comprehensive drying and rewetting parity
-remain outside the supported scope.
+execution, UZF and comprehensive drying and rewetting parity remain outside
+the supported groundwater scope. Native solute and particle capabilities have
+their own [transport scope and verification](docs/transport.md).
 
 See [2D solver selection](source/capabilities.rst),
 [structured 3D models](docs/3D_CARTESIAN_NPF.md) and
 [current 3D NPF GPU execution](source/npf_gpu_native.rst) for API and
 validation details. Transformed terrain is archived research, outside the maintained solver tree. See the [development archive](docs/DEVELOPMENT_ARCHIVE.md).
+
+## Native solute transport and particle tracking
+
+The `dev` package now includes conservative advection–dispersion transport,
+ordinary forward/backward groundwater particles, mass-carrying random walks
+and ordinary SFR channel markers. Their implementations are installed inside
+DarcyWarp and consume its actual accepted water histories. The native package
+is self-contained; a universal solver checkout is not required.
+
+```bash
+python -m pip install .
+python -m examples.run_native_solute_transport
+python -m examples.run_native_darcywarp_layered_random_walk
+python -m examples.run_native_sfr_channels
+```
+
+Use `DARCY_WARP_PACKAGE.transport`, `.particles`, `.random_walk` and
+`.channel_particles`. Both groundwater model classes expose accepted-flow
+conversion helpers such as `model.solute_interval(...)` and
+`model.random_walk_interval(...)`. Recording is opt-in with
+`model.enable_water_receipts()` before the hydraulic solve.
+
+Eulerian transport retains its strict mobile-water closure and fixed-grid
+requirements. Random walks support layered/moving saturation and independent
+hydraulic storage with the explicit `mobile_pore_volume` convention. SFR
+tracking consumes accepted diversion allocations and physical wetted area.
+The [native transport guide](docs/transport.md) gives examples, units, source
+and sink semantics, mass accounting, and the remaining restrictions. The
+[receipt contract](docs/transport-receipts.md) explains accepted 2D/3D histories.
+NumPy and Warp CPU tests cover this integration; actual CUDA qualification
+remains a separate step.
 
 ## Quick start
 

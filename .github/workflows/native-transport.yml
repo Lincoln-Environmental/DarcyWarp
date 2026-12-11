@@ -1,0 +1,53 @@
+name: Native transport wheel
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+jobs:
+  isolated-cpu:
+    runs-on: ubuntu-latest
+    env:
+      DARCY_FLOAT: float64
+      CUDA_VISIBLE_DEVICES: '-1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and install native wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel
+          python -m pip install dist/*.whl pytest flopy filelock
+      - name: Check installed ownership and bundled notices
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          from importlib import resources, util
+          from pathlib import Path
+          import DARCY_WARP_PACKAGE
+          from DARCY_WARP_PACKAGE import transport
+          assert 'site-packages' in Path(DARCY_WARP_PACKAGE.__file__).parts
+          assert util.find_spec('gpu_solvers') is None
+          assert util.find_spec('universal_fd_fv_fe_solver_gpu') is None
+          for name in ('TransportSolver', 'TransientTransportSolver', 'ParticleTracker', 'RandomWalkTransportSolver', 'ChannelParticleTracker'):
+              assert getattr(transport, name).__module__.startswith('DARCY_WARP_PACKAGE.')
+          core = resources.files('DARCY_WARP_PACKAGE._transport_core')
+          assert core.joinpath('PROVENANCE.md').is_file()
+          assert any(core.joinpath('licenses').iterdir())
+          PY
+      - name: Run native CPU integration outside the checkout
+        run: |
+          native_check_dir="$RUNNER_TEMP/darcywarp-native-check"
+          mkdir -p "$native_check_dir/tests" "$native_check_dir/examples"
+          cp tests/test_transport_receipts*.py "$native_check_dir/tests/"
+          cp tests/test_native_transport_conversion.py tests/test_native_transport_integration.py tests/test_native_channel_transport.py tests/test_native_transport_core.py "$native_check_dir/tests/"
+          cp examples/__init__.py examples/run_native_*.py "$native_check_dir/examples/"
+          cd "$native_check_dir"
+          env -u PYTHONPATH python -m pytest -q tests

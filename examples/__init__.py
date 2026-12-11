@@ -1,1 +1,1 @@
-"""Small, self-contained DarcyWarp examples."""
+"""Runnable DarcyWarp flow, transport and particle examples."""

@@ -1,0 +1,122 @@
+"""Repository-owned transport, particle and coupling implementation.
+
+This package has no dependency on the original development repository.
+"""
+
+from .backend import PrecisionPolicy
+from .mesh import StructuredGrid3D
+from .transport import (
+    hydrodynamic_dispersion,
+    pore_velocity,
+    FlowInterval,
+    CoupledAdvanceReport,
+    CoupledTransportSolver,
+    ExchangeLinks,
+    TransportProblem,
+    TransportBudget,
+    TransportResult,
+    TransportSolver,
+    TransientAdvanceReport,
+    TransientTransportResult,
+    TransientTransportSolver,
+)
+from .particles import (
+    ParticleAdvanceReport,
+    ParticleResult,
+    ParticleSnapshot,
+    ParticleStatus,
+    ParticleTracker,
+    ParticleFlowInterval,
+    LayeredParticleGrid,
+    ParticleCellGeometry,
+    DarcyWarpExchange,
+    darcywarp_capture_candidates,
+    darcywarp_particle_interval,
+    darcywarp_particle_positions,
+    darcywarp_random_walk_interval,
+    darcywarp_transport_grid,
+    darcywarp_transport_interval,
+)
+from .random_walk import (
+    RandomWalkAdvanceReport,
+    RandomWalkResult,
+    RandomWalkSnapshot,
+    RandomWalkStatus,
+    RandomWalkFlowInterval,
+    RandomWalkTransportSolver,
+)
+from .channel_particles import (
+    ChannelAdvanceReport,
+    ChannelExchange,
+    ChannelFlowInterval,
+    ChannelNetwork,
+    ChannelParticleResult,
+    ChannelParticleSnapshot,
+    ChannelParticleStatus,
+    ChannelTermination,
+    channel_exchange_candidates,
+    darcywarp_channel_handoff_candidates,
+    darcywarp_channel_interval,
+    darcywarp_channel_network,
+    ChannelParticleTracker,
+)
+
+__all__ = [
+    "PrecisionPolicy",
+    "StructuredGrid3D",
+    "hydrodynamic_dispersion",
+    "pore_velocity",
+    "FlowInterval",
+    "CoupledAdvanceReport",
+    "CoupledTransportSolver",
+    "ExchangeLinks",
+    "TransportProblem",
+    "TransportBudget",
+    "TransportResult",
+    "TransportSolver",
+    "TransientAdvanceReport",
+    "TransientTransportResult",
+    "TransientTransportSolver",
+    "ParticleAdvanceReport",
+    "ParticleResult",
+    "ParticleSnapshot",
+    "ParticleStatus",
+    "ParticleTracker",
+    "ParticleFlowInterval",
+    "LayeredParticleGrid",
+    "ParticleCellGeometry",
+    "DarcyWarpExchange",
+    "darcywarp_capture_candidates",
+    "darcywarp_particle_interval",
+    "darcywarp_particle_positions",
+    "darcywarp_random_walk_interval",
+    "darcywarp_transport_grid",
+    "darcywarp_transport_interval",
+    "RandomWalkAdvanceReport",
+    "RandomWalkResult",
+    "RandomWalkSnapshot",
+    "RandomWalkStatus",
+    "RandomWalkFlowInterval",
+    "RandomWalkTransportSolver",
+    "ChannelAdvanceReport",
+    "ChannelExchange",
+    "ChannelFlowInterval",
+    "ChannelNetwork",
+    "ChannelParticleResult",
+    "ChannelParticleSnapshot",
+    "ChannelParticleStatus",
+    "ChannelTermination",
+    "channel_exchange_candidates",
+    "darcywarp_channel_handoff_candidates",
+    "darcywarp_channel_interval",
+    "darcywarp_channel_network",
+    "ChannelParticleTracker",
+]
+
+from .interchange import (
+    import_transport_grid,
+    import_flow_interval,
+    import_exchange_links,
+)
+
+__all__ += ["import_transport_grid", "import_flow_interval", "import_exchange_links"]

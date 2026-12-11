@@ -18,10 +18,20 @@ __all__ = [
     "Model3DInputs",
     "NPF662NewtonControls",
     "NPF662KCycleControls",
+    "TransportSolver",
+    "TransientTransportSolver",
+    "ParticleTracker",
+    "RandomWalkTransportSolver",
+    "ChannelParticleTracker",
 ]
 
 
 def __getattr__(name: str):
+    if name in {"TransportSolver", "TransientTransportSolver", "ParticleTracker", "RandomWalkTransportSolver", "ChannelParticleTracker"}:
+        from importlib import import_module
+
+        module = import_module("DARCY_WARP_PACKAGE.transport")
+        return getattr(module, name)
     if name == "GroundwaterConvergenceError":
         from DARCY_WARP_PACKAGE.solvers.acceptance import GroundwaterConvergenceError
 
