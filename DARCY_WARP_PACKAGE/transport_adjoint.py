@@ -119,9 +119,8 @@ class NPFTransportStep(NativeProducts):
                  mass_loading=0.0, evaporation_fraction=0.0):
         receipt = model.accepted_water_receipt(head=head, info=info)
         if (model.formulation != "mf6_6_6_2_npf" or receipt.dimension != 3
-                or receipt.dt is not None or np.any(receipt.cell_type[receipt.active] != 0)
-                or "sfr" in receipt.package_entries):
-            raise NotImplementedError("Requires steady confined 3-D NPF with no routed SFR")
+                or receipt.dt is not None or np.any(receipt.cell_type[receipt.active] != 0)):
+            raise NotImplementedError("Requires steady confined 3-D NPF")
         if tracer.backend_name != "warp" or tracer.backend is None:
             raise ValueError("Initialise the native Warp transport solver before binding")
         packet = darcywarp_transport_interval(
@@ -181,6 +180,18 @@ class NPFTransportStep(NativeProducts):
                 raise ValueError(f"Hydraulic and receipt {name} entries use distinct ordering")
             self._entries(name, cells, entries.rates, -1.0, boundary=True)
             self.controls.add(name)
+        if "sfr" in r.package_entries:
+            # The routed aquifer exchange is positive out of the aquifer,
+            # opposite to the receipt sign. Preserve the packed reach index
+            # even when a disconnected reach contributes no aquifer water.
+            entries = r.package_entries["sfr"]
+            n = entries.cells.size
+            if op.streams is None or op.streams.outputs["sfr"].shape != (n, 3):
+                raise ValueError("Hydraulic and receipt SFR reach layouts differ")
+            linked = np.flatnonzero(entries.cells >= 0)
+            self._entries("sfr", entries.cells[linked], entries.rates[linked], -1.0,
+                          boundary=True, size=(n, 3), indices=3 * linked + 2)
+            self.controls.update(k for k in op.fields if k == "sfr" or k.startswith("sfr_"))
         for name in self.controls:
             self.inputs[name] = self._vector(op.fields[name].shape)
         raw = r.source_components["volumetric"]
@@ -241,7 +252,7 @@ class NPFTransportStep(NativeProducts):
         if not reverse:
             parts.zero_()
         for fixed, values in entries.values():
-            _map(_signed_entries, fixed[0].size, fixed, [values], [parts], reverse)
+            _map(_signed_entries, fixed[0].size, fixed, [values.flatten()], [parts], reverse)
 
     def _project(self, reverse):
         _map(_transfer, self.n, self.transfer, [self.flux], [self.flow], reverse)

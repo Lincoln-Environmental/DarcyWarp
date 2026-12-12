@@ -119,7 +119,17 @@ Inputs and their gradients are in native top-first DIS order, with a
 trailing three components for K. Concentration and mass outputs are in
 ascending transport order. The converter handles horizontal row reversal.
 
-Only steady confined orthogonal 3-D NPF without SFR, with zero dispersion
+Routed SFR uses the native pressure and routing solve. The aquifer receipt
+uses minus the signed exchange with the stream. A reach without a connected
+cell still routes water downstream, and multiple connected reaches can
+share an aquifer cell. Use the packed `sfr` controls and related fields
+from `NPFLinearization`. Stream inflows to groundwater carry the specified
+cell injection concentration. Channel solute transport is outside this
+interface. On a confluence with an unconnected reach, a fixed stage and
+two connections to one cell, the isolated SFR perturbation gave relative
+errors below 3.6e-7 against full-forward concentration and mass changes.
+
+Only steady confined orthogonal 3-D NPF with zero dispersion
 and one accepted transport update, is supported in this interface. The
 production converter's restrictions on moving geometry and unmatched elastic
 storage still apply. Zero signed source entries select the injection branch.
@@ -127,7 +137,7 @@ A zero signed face rate selects the transport left donor. At a switching
 point validate that branch with a one-sided perturbation.
 
 `tests/test_npf_transport.py` exercises the actual receipt converter, opposing
-wells, GHB, CHD, DRN, RIV, recharge, hydraulic and direct tracer fields on
+wells, GHB, CHD, DRN, RIV, SFR, recharge, hydraulic and direct tracer fields on
 a two-layer grid with inactive cells. Warp CPU directional relative errors
 were below 1.3e-10 for joint controls and 1.5e-8 for isolated hydraulic
 changes. An equal-head vertical face test gave 9.4e-8 or better on the

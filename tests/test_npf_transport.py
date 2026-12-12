@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.transport import TransientTransportSolver
 from DARCY_WARP_PACKAGE.transport_adjoint import NPFTransportStep
 
 
-def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False):
+def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, streams=False):
     wp.init()
     rng = np.random.default_rng(775)
     shape = (2, 4, 8)
@@ -47,6 +47,27 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False):
         # Native downward flux becomes negative. Transport's upward flux
         # becomes positive and therefore uses its owner at the zero-flow tie.
         d["fixed"][1] = 0.04
+    packages = ()
+    if streams:
+        from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+
+        d["sfr"] = rng.normal(size=(5, 5)) * [0.06, 0.03, 0.012, 0.012, 0.002]
+        d["sfr_evaporation"] = rng.normal(size=5) * 0.005
+        d["sfr_stage"] = np.array([0., 0.02, 0., 0., 0.])
+        for key in d:
+            if not key.startswith("sfr"):
+                d[key].fill(0.0)
+        rates = np.array([.2, .06, .02, .09, .03]) + eps * d["sfr"]
+        rates[:2, 0] += 1.8
+        cells = [(0, 1, 1), (0, 1, 2), None, (0, 1, 3), (0, 1, 3)]
+        reaches = [Reach(2., 1.7, 8.4 - .07*i, .5, rates[i, 3], .002, rates[i, 4], cell)
+                   for i, cell in enumerate(cells)]
+        network = SFRNetwork(reaches=reaches, connections=[(0, 2, 1.), (1, 2, 1.), (2, 3, 1.), (3, 4, 1.)])
+        package = SFRPackage(network=network, inflow=rates[:, 0], lateral=rates[:, 1],
+                             rainfall=rates[:, 2], evaporation=.01 + eps * d["sfr_evaporation"],
+                             reach_status=np.array([1, -1, 1, 1, 1]),
+                             constant_stage=8.95 + eps * d["sfr_stage"], depth_tolerance=1.e-12)
+        packages = (package,)
     k += eps * d["conductivity"]
     wells = np.array([0.08, -0.12]) + eps * d["wel"]
     river = np.array([[0.05, 9.5, 6.0], [0.1, 8.1, 5.0]]) + eps * d["riv"]
@@ -64,7 +85,7 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False):
         wel_entries=[((0, 2, 3), rate) for rate in wells],
         ghb_conductance=ghb * 0.1 + eps * d["ghb_conductance"],
         ghb_head=8.6 + eps * d["ghb_head"], drn_entries=[((1, 1, 2), *drain[0])],
-        riv_entries=[((0, 1, 5), *entry) for entry in river],
+        riv_entries=[((0, 1, 5), *entry) for entry in river], sfr_packages=packages,
     )
     head, info = solver.solve(npf_cell_type=0, unconfined=False, return_info=True,
                               npf_final_relative_tolerance=1e-12, acceptance_mode="independent")
@@ -94,10 +115,13 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False):
     return solver, NPFTransportStep(solver, tracer, head=head, info=info, **options), d
 
 
-@pytest.mark.parametrize("method,order", [("ssprk2", "increasing_y"), ("backward_euler", "decreasing_y")])
-def test_npf_transport(method, order):
+@pytest.mark.parametrize("method,order,streams", [
+    ("ssprk2", "increasing_y", False), ("backward_euler", "decreasing_y", False),
+    ("ssprk2", "decreasing_y", True),
+])
+def test_npf_transport(method, order, streams):
     hydraulic_only = method == "backward_euler"
-    solver, op, d = case(method, order, hydraulic_only=hydraulic_only)
+    solver, op, d = case(method, order, hydraulic_only=hydraulic_only, streams=streams)
     try:
         rng = np.random.default_rng(767)
         weights = {key: rng.normal(size=op.n) for key in op.values}
@@ -107,8 +131,8 @@ def test_npf_transport(method, order):
         right = sum(grad[k].numpy().ravel() @ value.ravel() for k, value in d.items())
         np.testing.assert_allclose(left, right, atol=1e-10, rtol=1e-10)
         for step in (1e-4, 1e-5):
-            plus = case(method, order, step, hydraulic_only=hydraulic_only)
-            minus = case(method, order, -step, hydraulic_only=hydraulic_only)
+            plus = case(method, order, step, hydraulic_only=hydraulic_only, streams=streams)
+            minus = case(method, order, -step, hydraulic_only=hydraulic_only, streams=streams)
             for key, field in (("mass", "solute_mass"), ("concentration", "concentration")):
                 fd = (plus[field] - minus[field]).ravel() / (2.0 * step)
                 error = np.linalg.norm(tangent[key].numpy() - fd) / np.linalg.norm(fd)
