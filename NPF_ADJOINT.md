@@ -127,3 +127,27 @@ convertible/confined cells and 94 reaches. Preparation took .0088 s, forward
 .517 s, binding .0034 s, tangent .285 s and reverse .282 s (34 Krylov
 iterations). Total .802 s excludes preparation and diagnostic tangent.
 The joint head and flow error was 1.32e-6, with 1.65e-10 for stream outputs.
+
+## Larger independent CPU checks
+
+From an importable checkout call `check_network()` and
+`check_network(512, 256)` in `working_tests.npf_adjoint`. Both use a
+transient two-layer heterogeneous NPF aquifer with convertible upper cells,
+steady routing, a confluence, groundwater pumping and a repeated stream cell.
+The script measures one pullback of a weighted sum of heads and flows and
+checks it against two independent full forwards. The centred direction
+perturbs all supported base fields together, including the stream controls.
+These are solver tests, with no optimiser, prior or ensemble construction.
+
+| Cells | Free cells | Reaches | Build s | Forward s | Bind s | JVP s | Reverse s | Forward + bind + reverse s | Peak process MiB | Joint relative error | Stream relative error |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 65,536 | 65,022 | 254 | .157 | 3.042 | .025 | 1.909 | 1.867 | 4.933 | 476 | 1.16e-6 | 8.84e-11 |
+| 262,144 | 261,118 | 510 | .235 | 12.091 | .094 | 7.568 | 7.912 | 20.097 | 999 | 1.23e-6 | 1.10e-10 |
+
+Both cases used one transpose solve of 37 Krylov iterations. The larger
+case had 1,305,590 free-cell entries across Kx, Ky, Kz, Ss and source alone.
+The script reports 2,623,990 allocated control slots when counting every
+field including inactive or fixed entries. These counts do not establish
+identifiability. Peak RSS uses Linux ru_maxrss through the gradient, including
+the Python process and warmed kernels. The single CPU was shared with
+regression work. Timings include other work on the CPU and should only be used to assess scale.

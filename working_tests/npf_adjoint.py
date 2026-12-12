@@ -125,7 +125,13 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     lhs += sum(np.sum(stress_weights[key]*values) for key, values in output.items())
     rhs = sum(np.sum(d[key]*g[key]) for key in d)
     np.testing.assert_allclose(lhs, rhs, atol=2.e-9, rtol=5.e-9)
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    except ImportError:
+        rss = None
     print(dict(shape=shape, convertible=convertible, transient=transient, controls=sum(a.size for a in d.values()),
+               free_cells=int((active & ~fixed).sum()), maxrss=rss,
                prepare=prep, forward=forward, setup=setup, tangent=tangent, adjoint=adjoint,
                total=forward+setup+adjoint, iterations=op.diagnostics["iterations"],
                relative_residual=op.diagnostics["true_residual"]/op.diagnostics["initial_residual"],
@@ -133,6 +139,21 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     op.close()
     s.close()
     return y, np.concatenate([v[active], q.ravel(), *[a.ravel() for a in output.values()]])
+
+
+def check_network(nx=256, ny=128, step=1.e-4):
+    """Warm the smaller test case before measuring. Run full independent perturbations."""
+    run(8, 4, streams=True, gradients=True)
+    _, tangent = run(nx, ny, streams=True, gradients=True)
+    hi = run(nx, ny, streams=True, perturb=step)
+    lo = run(nx, ny, streams=True, perturb=-step)
+    fd = (hi-lo)/(2.*step)
+    count = 3*(nx-2)
+    error = np.linalg.norm(fd-tangent)/np.linalg.norm(fd)
+    stream_error = np.linalg.norm((fd-tangent)[-count:])/np.linalg.norm(fd[-count:])
+    print(dict(reaches=nx-2, step=step, joint=error, stream=stream_error))
+    if not (error < 1.e-5 and stream_error < 1.e-5):
+        raise ArithmeticError("Investigate the stream or groundwater directional derivative")
 
 
 if __name__ == "__main__":
