@@ -28,23 +28,45 @@ def test_cuda():
 
 
 def test_stress_observations_and_barriers():
-    _, tangent = run(gradients=True, packages=True)
+    _, tangent = run(gradients=True, packages=True, restore=True)
     eps = 1.e-4
     fd = (run(perturb=eps, packages=True)-run(perturb=-eps, packages=True))/(2.*eps)
     assert np.linalg.norm(tangent-fd) < 1.e-5*np.linalg.norm(fd)
-    np.testing.assert_allclose(tangent[-70:], fd[-70:], rtol=2.e-5, atol=1.e-8)
+    np.testing.assert_allclose(tangent[-73:], fd[-73:], rtol=2.e-5, atol=1.e-8)
 
-@pytest.mark.parametrize("transient", [False, True])
-def test_routed_sfr(transient):
-    options = dict(transient=transient, streams=True)
-    base, tangent = run(**options, gradients=True)
+
+@pytest.mark.parametrize("transient,storage,structures,dt", [
+    (False, False, False, .25), (True, False, False, .25),
+    (False, True, True, .25), (True, True, False, .25), (True, True, True, 4.),
+])
+def test_routed_sfr(transient, storage, structures, dt):
+    options = dict(transient=transient, streams=True, storage=storage, structures=structures, dt=dt)
+    count = 30 if storage else 18
+    base, tangent = run(**options, gradients=True, restore=storage)
     errors = []
     for step in (1.e-3, 1.e-4):
         hi = run(**options, perturb=step)
         lo = run(**options, perturb=-step)
         fd = (hi-lo)/(2*step)
         assert np.linalg.norm(tangent-fd) < 1.e-5*np.linalg.norm(fd)
+        print("SFR relative error", np.linalg.norm((tangent-fd)[-count:])/np.linalg.norm(fd[-count:]))
         # Six reaches, including a confluence and a repeated cell.
-        assert np.linalg.norm((tangent-fd)[-18:]) < 1.e-5*np.linalg.norm(fd[-18:])
-        errors.append(np.linalg.norm((hi-base-step*tangent)[-18:]))
+        assert np.linalg.norm((tangent-fd)[-count:]) < 1.e-5*np.linalg.norm(fd[-count:])
+        errors.append(np.linalg.norm((hi-base-step*tangent)[-count:]))
     assert errors[1] < .03*errors[0]
+
+
+def test_stored_stream_transition():
+    options = dict(transient=False, streams=True, storage=True, structures=True, packages=True, advance=True, dt=4.)
+    _, tangent = run(**options, gradients=True)
+    step = 1.e-4
+    fd = (run(**options, perturb=step)-run(**options, perturb=-step))/(2.*step)
+    relative = np.linalg.norm(fd-tangent)/np.linalg.norm(fd)
+    print("Steady to transient relative error", relative)
+    assert relative < 1.e-5
+    assert np.linalg.norm((fd-tangent)[-30:]) < 1.e-5*np.linalg.norm(fd[-30:])
+
+
+def test_nonzero_dry_history_direction_rejected():
+    with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
+        run(streams=True, storage=True, dt=4., dry_start=True, gradients=True)

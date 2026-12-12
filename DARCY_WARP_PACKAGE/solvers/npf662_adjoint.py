@@ -12,7 +12,7 @@ import warp as wp
 
 from . import npf662_kernels as hydraulic
 from .npf662_fgmres import RestartedFGMRES3D
-from .npf662_stress_adjoint import StressActions
+from .npf662_stress_adjoint import StressActions, StressState
 
 
 @wp.kernel(enable_backward=False)
@@ -118,6 +118,18 @@ def _balance(left: wp.array2d(dtype=wp.int32), free: wp.array(dtype=wp.int32),
 
 
 @wp.kernel(enable_backward=False)
+def _weighted_seed(residual: wp.array(dtype=wp.float64), weights: wp.array(dtype=wp.float64),
+                   scalar: wp.float64, weighted: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    weight = scalar
+    if weights.shape[0]:
+        weight = weights[i]
+    value = weight*residual[i]
+    weighted[i] = value
+    residual[i] = weight*value
+
+
+@wp.kernel(enable_backward=False)
 def _mask(value: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
           free: wp.array(dtype=wp.int32), scale: wp.array(dtype=wp.float64)):
     i = wp.tid()
@@ -163,10 +175,15 @@ class StepState:
     ghb: wp.array
     stage: wp.array
     diagonal: wp.array
+    stress: StressState
+    streams: object | None
 
     @property
     def memory_bytes(self):
-        return sum(field.capacity for field in (
+        extra = self.stress.memory_bytes
+        if self.streams is not None:
+            extra += self.streams.memory_bytes
+        return extra + sum(field.capacity for field in (
             self.head, self.previous, self.ss, self.sy, self.ghb, self.stage, self.diagonal))
 
 
@@ -211,8 +228,6 @@ class NPFLinearization:
         w = holder.get("workspace")
         if w is None or w.closed or w.multigrid is None:
             raise ValueError("Run a converged native NPF662 K-cycle solve first")
-        if w.has_reducing_wel:
-            raise ValueError("Head-dependent well reduction requires a separate adjoint")
         return w
 
     def _barriers(self):
@@ -244,14 +259,17 @@ class NPFLinearization:
         self.stress = StressActions(self)
         # A converged trial can be accepted without another Newton iteration.
         # Always request the physical derivatives at the final accepted head.
-        w.evaluate(trial=False, linearize=True, ordered=w.has_sfr)
-        self.revision = w.residual_evaluations
-        self.dl, self.dr, self.c, self.diagonal = w.dl, w.dr, w.c, w.operator_tangent
-        self.fields.pop("sfr", None)
-        self.streams = None
+        self._clear_streams()
         if w.has_sfr:
-            from .npf662_sfr_adjoint import StreamActions
-            self.streams = StreamActions(self)
+            from .npf662_sfr_adjoint import ReachState, StreamActions, entry_channel
+            with entry_channel(w) as (package, router):
+                w.evaluate(trial=False, linearize=True, ordered=True)
+                self.streams = StreamActions(self, ReachState(package, router))
+        else:
+            w.evaluate(trial=False, linearize=True, ordered=False)
+            self.diagonal = w.operator_tangent
+        self.revision = w.residual_evaluations
+        self.dl, self.dr, self.c = w.dl, w.dr, w.c
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
                             self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
@@ -259,23 +277,31 @@ class NPFLinearization:
                                w.ghb_conductance if w.ghb_conductance is not None else self.empty,
                                w.ghb_head if w.ghb_head is not None else self.empty]
 
+    def _clear_streams(self):
+        for key in tuple(self.fields):
+            if key == "sfr" or key.startswith("sfr_"):
+                del self.fields[key]
+        self.streams = None
+
     def checkpoint(self):
         """Save an accepted step after refresh, for fixed geometry and K fields."""
         w = self.w
-        if self.streams is not None:
-            raise ValueError("Replay routed SFR steps from hydraulic head checkpoints")
-        if self.stress.records:
-            raise ValueError("Replay changing DRN, RIV and EVT records through the forward session")
         if self.revision != w.residual_evaluations or self.balance_inputs[3] is not w.head:
             raise RuntimeError("Refresh before capturing the current accepted step")
         def saved(field):
             return wp.clone(field) if field is not None else self.empty
 
+        streams = None
+        if self.streams is not None:
+            from .npf662_sfr_adjoint import ReachState, entry_channel
+            with entry_channel(w) as (package, router):
+                streams = ReachState(package, router, snapshot=True)
         return StepState(self, self.solver._session.face_revision, saved(w.head),
                          saved(w.storage_previous) if w.transient else self.empty,
                          saved(w.storage_ss) if w.transient else self.empty,
                          saved(w.storage_sy) if w.transient else self.empty, w.storage_factor,
-                         saved(w.ghb_conductance), saved(w.ghb_head), saved(w.operator_tangent))
+                         saved(w.ghb_conductance), saved(w.ghb_head), saved(self.diagonal),
+                         StressState(self, snapshot=True), streams)
 
     def restore(self, state):
         """Rebuild face slopes in one private scratch, leaving forward heads untouched.
@@ -292,6 +318,11 @@ class NPFLinearization:
             self.workspace = tuple(wp.zeros_like(w.q) for _ in range(4))
         q, self.c, self.dl, self.dr = self.workspace
         self.diagonal = state.diagonal
+        self.stress = StressActions(self, state.stress)
+        self._clear_streams()
+        if state.streams is not None:
+            from .npf662_sfr_adjoint import StreamActions
+            self.streams = StreamActions(self, state.streams, restored=True)
         wp.launch(hydraulic.physical_faces, dim=w.active_rows.size or w.n, device=w.device,
                   inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
                           self.dl, self.dr, w.thickness, 1, w.active_rows])
@@ -302,6 +333,20 @@ class NPFLinearization:
 
     def objective_gradient(self, residual, weights, *, fields=None, device=False):
         """Weighted least squares, supplied residual = simulated minus observed."""
+        if isinstance(residual, wp.array) or isinstance(weights, wp.array):
+            self._set(self.rhs, residual)
+            field, scalar = self.empty, 1.
+            if isinstance(weights, wp.array) or np.ndim(weights):
+                self._set(self.value, weights)
+                field = self.value
+            else:
+                scalar = float(weights)
+            wp.launch(_weighted_seed, dim=self.n, device=self.device,
+                      inputs=[self.rhs, field, scalar, self.delta])
+            cost = .5*float(wp.utils.array_inner(self.delta, self.delta))
+            if not np.isfinite(cost):
+                raise ArithmeticError("Nonfinite weighted head residual")
+            return cost, self.vjp(self.rhs, fields=fields, device=device)
         residual = np.asarray(residual, float)
         weights = np.asarray(weights, float)
         if residual.shape != self.shape or weights.shape not in ((), self.shape):
@@ -337,6 +382,8 @@ class NPFLinearization:
                                                 max_iterations=self.max_iterations,
                                                 absolute_tolerance=self.rtol*norm)
         self.diagnostics = dict(self.krylov.last_info, transpose=reverse, preconditioner="K-cycle")
+        if self.streams is not None:
+            self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_history is not None
         if not np.isfinite(error) or error > target:
             raise ArithmeticError(f"NPF derivative FGMRES failed after {used} columns ({error} > {target})")
 
@@ -375,7 +422,7 @@ class NPFLinearization:
         _apply(_faces, self.face_inputs, [self.fields["conductivity"], heads, self.fields.get("hfb", self.empty)], self.flux, reverse)
 
     def _packed(self, key):
-        return key in self.stress.records or key in ("hfb", "sfr")
+        return key in self.stress.records or key in ("hfb", "sfr") or key.startswith("sfr_")
 
     def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
         self._reset()
@@ -401,7 +448,8 @@ class NPFLinearization:
             observations = self.stress.apply(self, 1, self.delta, device=device)
             if self.streams is not None:
                 self.streams.apply(self.delta, self.value, mode=2, reverse=False)
-                observations["sfr"] = self._get(self.streams.flow, device, packed=True)
+                for key, output in self.streams.outputs.items():
+                    observations[key] = self._get(output, device, packed=True)
             outputs.append(observations)
         return tuple(outputs) if len(outputs) > 1 else outputs[0]
 
@@ -414,9 +462,13 @@ class NPFLinearization:
         if face_forcing is not None:
             self._set(self.flux, face_forcing)
             self._faces(self.value, True)
-        if self.streams is not None and boundary_forcing is not None and "sfr" in boundary_forcing:
+        if self.streams is not None and boundary_forcing and self.streams.outputs.keys() & boundary_forcing.keys():
             boundary_forcing = dict(boundary_forcing)
-            self._set(self.streams.flow, boundary_forcing.pop("sfr"), packed=True)
+            for key, output in self.streams.outputs.items():
+                if key in boundary_forcing:
+                    self._set(output, boundary_forcing.pop(key), packed=True)
+                else:
+                    output.zero_()
             self.streams.apply(self.delta, self.value, mode=2, reverse=True)
         self.stress.apply(self, 2, self.value, forcing=boundary_forcing)
         self._solve(True)

@@ -8,7 +8,8 @@ from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 
-def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False, streams=False):
+def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
+        streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -39,12 +40,16 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         d["riv"] = np.array([[.007, .04, .05], [.01, .02, -.03]])
         d["drn"] = np.array([[.003, -.08], [.015, .01]])
         d["evt"] = np.array([[.008, -.1, .07, .025], [.005, .05, -.06, .03]])
+        # Duplicate-cell withdrawals below, within, and above the reduction interval.
+        d["reducing_wel"] = np.array([[.03, .04, -.1], [.02, -.03, .08], [-.02, .09, .06]])
+        wells = [[.1, 9., 8.], [.13, 8., 6.], [.05, 6., 5.]]+perturb*d["reducing_wel"]
         barriers = [.15, -.6]+perturb*d["hfb"]
         drn = [[.1, 6.], [.04, 8.]]+perturb*d["drn"]
         riv = [[.2, 7.3, 5.8], [.07, 8.5, 8.]]+perturb*d["riv"]
         evt = [[.09, 7.6, 2., .85], [.12, 7.9, 1.9, 1.]]+perturb*d["evt"]
         stresses.update(hfb_entries=[((0, 1, 2), (0, 1, 3), barriers[0]),
                                      ((1, 0, 4), (1, 1, 4), barriers[1])],
+                        reducing_wel_entries=[((0, 1, 3), *v) for v in wells],
                         drn_entries=[((0, 1, 3), *v) for v in drn],
                         riv_entries=[((1, 1, 3), *v) for v in riv],
                         evt_entries=[((0, 1, 2), *evt[0, :3], [.6], [.45], evt[0, 3]),
@@ -61,9 +66,32 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         reaches = [Reach(2., 1.7, 6.85-.8*i/n, .5, inputs[i, 3], .002, inputs[i, 4],
                          (0, 1, 1+i-int(i == 3))) for i in reach_ids]
         links = [(0, 2, 1.), (1, 2, 1.)]+[(i, i+1, 1.) for i in range(2, n-1)]
-        network = SFRNetwork(reaches=reaches, connections=links)
+        routing = {}
+        diversions = ()
+        if storage:
+            routing["storage_weight"] = .65
+            d["sfr_previous"] = rng.normal(size=(n, 2))*.09
+            previous = np.full((n, 2), 3.)+perturb*d["sfr_previous"]
+            if dry_start:
+                previous[0, 0] = 0.
+        if structures:
+            from dataclasses import replace
+            table = ((0., 3., 1.), (.5, 0., 1.), (1.1, 0., 1.2), (1.7, 3., 1.))
+            if not advance:
+                reaches[0] = replace(reaches[0], cross_section=table)
+            d["sfr_evaporation"] = rng.normal(size=n)*.005
+            d["sfr_stage"] = np.zeros(n)
+            d["sfr_stage"][1] = .12
+            status = np.ones(n, dtype=int)
+            status[1] = -1
+            diversions = ((0, 3, "fraction"), (0, 4, "upto"))
+            d["sfr_diversion"] = np.array([-.07, .02])
+            routing.update(evaporation=.01+perturb*d["sfr_evaporation"], reach_status=status,
+                           constant_stage=7.6+perturb*d["sfr_stage"],
+                           diversion_values=[.1, .2]+perturb*d["sfr_diversion"])
+        network = SFRNetwork(reaches=reaches, connections=links, diversions=diversions)
         package = SFRPackage(network=network, inflow=inputs[:, 0], lateral=inputs[:, 1],
-                             rainfall=inputs[:, 2], depth_tolerance=1.e-12)
+                             rainfall=inputs[:, 2], depth_tolerance=1.e-12, **routing)
         stresses.update(sfr_packages=(package,))
     s.build_from_layers(z_interfaces=z, kx_field=k[..., 0], ky_field=k[..., 1], kz_field=k[..., 2],
                         active=active, bc_mask=fixed, bc_values=h+perturb*d["fixed"], initial_head=h,
@@ -72,8 +100,12 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                         ghb_head=6.9+perturb*d["ghb_head"], **stresses)
     options = dict(unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
                    npf_final_relative_tolerance=1.e-11, acceptance_mode="independent", return_info=True)
+    if storage:
+        from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
+        initial = ChannelState(upstream=previous[:, 0], downstream=previous[:, 1], network_id=network.fingerprint)
+        s.restore_sfr_state(states=(initial,))
     if transient:
-        options.update(transient=True, dt=.25, head_prev=h+.08+perturb*d["previous"],
+        options.update(transient=True, dt=dt, head_prev=h+.08+perturb*d["previous"],
                        ss=.0009+perturb*d["ss"], sy=.15+perturb*d["sy"])
     else:
         for key in ("previous", "ss", "sy"):
@@ -85,46 +117,105 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     forward = perf_counter()-start
     if not info["converged"]:
         raise RuntimeError(info["stop_reason"])
+    # Differentiate two actual accepted steps across a steady/transient
+    # switch. A single saved endpoint supplies the earlier transpose solve.
+    final_direction = d
+    if advance:
+        from dataclasses import replace
+        if not storage or transient:
+            raise ValueError("The transition test starts with a steady channel storage step")
+        if gradients:
+            op = NPFLinearization(s)
+            snapshot = op.checkpoint()
+            v0, output0 = op.jvp(d, boundary_flows=True)
+            final_direction = dict(d, previous=v0, sfr_previous=output0["sfr_state"])
+        changed = replace(package, lateral=package.lateral+.06, inflow=package.inflow+.3,
+                          bed_k_values=inputs[:, 3]+.005, evaporation=package.evaporation+.001)
+        s.update_sfr_packages(packages=(changed,))
+        if packages:
+            changed_wells = [((0, 1, 3), *(v+[.03, .2, -.1])) for v in wells]
+            s.update_reducing_wel_entries(entries=changed_wells)
+        heads, info = s.solve(**options, transient=True, dt=dt, head_prev=heads, ss=.0009, sy=.15)
+        if not info["converged"]:
+            raise RuntimeError(info["stop_reason"])
     w = s._session._npf662_workspace_holder["workspace"]
     fluxes = w.q.numpy().copy().reshape((*shape, 3))
     exchanges = {}
     if packages:
         exchanges = dict(drn=w.drn_entry_rate.numpy().copy(), riv=w.riv_entry_rate.numpy().copy(),
                          evt=w.evt_entry_rate.numpy().copy(),
+                         reducing_wel=w.reducing_wel_entry_rate.numpy().copy(),
                          ghb=(w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy())
     if streams:
         if not packages:
             exchanges["ghb"] = (w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy()
         router = w.sfr_routers[0]
         exchanges["sfr"] = np.column_stack((router.depth.numpy(), router.outflow.numpy(), router.exchange.numpy()))
+        if storage:
+            channel = s.sfr_state()[0]
+            exchanges["sfr_state"] = np.column_stack((channel.upstream, channel.downstream))
+            print("Courant", router.diagnostics.numpy()[:, 2].min(), router.diagnostics.numpy()[:, 2].max())
     y = np.concatenate([heads[active], fluxes.ravel(), *[a.ravel() for a in exchanges.values()]])
     if not gradients:
         s.close()
         return y
     start = perf_counter()
-    op = NPFLinearization(s)
+    if advance:
+        op.refresh(conductivity_changed=False)
+    else:
+        op = NPFLinearization(s)
+    if storage:
+        np.testing.assert_array_equal(channel.upstream, router.channel.upstream.numpy())
+        np.testing.assert_array_equal(channel.downstream, router.channel.downstream.numpy())
     if restore:
         snapshot = op.checkpoint()
         op.restore(snapshot)
-        assert snapshot.memory_bytes <= 7*heads.nbytes
+        if not streams and not packages:
+            assert snapshot.memory_bytes <= 7*heads.nbytes
+        print("Checkpoint bytes", snapshot.memory_bytes)
     setup = perf_counter()-start
     weight = rng.normal(size=shape)*active
     flow_weight = rng.normal(size=fluxes.shape)*.01
     start = perf_counter()
     output = {}
+    if dry_start:
+        try:
+            op.jvp(d)
+        finally:
+            op.close()
+            s.close()
+        raise AssertionError("Expected rejection of a nonzero dry history direction")
     if packages or streams:
-        v, q, output = op.jvp(d, face_flows=True, boundary_flows=True)
+        v, q, output = op.jvp(final_direction, face_flows=True, boundary_flows=True)
     else:
         v, q = op.jvp(d, face_flows=True)
     tangent = perf_counter()-start
     start = perf_counter()
     stress_weights = {key: rng.normal(size=a.shape) for key, a in output.items()}
-    g = op.vjp(weight, face_forcing=flow_weight, boundary_forcing=stress_weights, fields=d)
+    g = op.vjp(weight, face_forcing=flow_weight, boundary_forcing=stress_weights, fields=final_direction)
+    if advance:
+        op.restore(snapshot)
+        g0 = op.vjp(g["previous"], boundary_forcing={"sfr_state": g["sfr_previous"]}, fields=d)
+        for key in d:
+            if key == "sfr_previous":
+                g[key] = g0[key]
+            else:
+                g[key] += g0[key]
+        np.testing.assert_array_equal(channel.upstream, router.channel.upstream.numpy())
+        np.testing.assert_array_equal(channel.downstream, router.channel.downstream.numpy())
     adjoint = perf_counter()-start
     lhs = np.sum(weight*v)+np.sum(flow_weight*q)
     lhs += sum(np.sum(stress_weights[key]*values) for key, values in output.items())
     rhs = sum(np.sum(d[key]*g[key]) for key in d)
     np.testing.assert_allclose(lhs, rhs, atol=2.e-9, rtol=5.e-9)
+    if restore and packages:
+        # Device-resident least squares must include prescribed and free heads.
+        residual = np.where(active, heads-7., 0.)
+        precision_root = wp.array(weight.reshape(-1), dtype=wp.float64, device=device)
+        cost, gradient = op.objective_gradient(residual, precision_root, fields=("source",), device=True)
+        reference = op.vjp(weight*weight*residual, fields=("source",))
+        np.testing.assert_allclose(cost, .5*np.sum((weight*residual)**2), rtol=1.e-12)
+        np.testing.assert_allclose(gradient["source"].numpy(), reference["source"].ravel(), atol=1.e-10)
     try:
         import resource
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -141,14 +232,15 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     return y, np.concatenate([v[active], q.ravel(), *[a.ravel() for a in output.values()]])
 
 
-def check_network(nx=256, ny=128, step=1.e-4):
+def check_network(nx=256, ny=128, step=1.e-4, *, storage=False):
     """Warm the smaller test case before measuring. Run full independent perturbations."""
-    run(8, 4, streams=True, gradients=True)
-    _, tangent = run(nx, ny, streams=True, gradients=True)
-    hi = run(nx, ny, streams=True, perturb=step)
-    lo = run(nx, ny, streams=True, perturb=-step)
+    options = dict(streams=True, storage=storage)
+    run(8, 4, **options, gradients=True)
+    _, tangent = run(nx, ny, **options, gradients=True)
+    hi = run(nx, ny, **options, perturb=step)
+    lo = run(nx, ny, **options, perturb=-step)
     fd = (hi-lo)/(2.*step)
-    count = 3*(nx-2)
+    count = (5 if storage else 3)*(nx-2)
     error = np.linalg.norm(fd-tangent)/np.linalg.norm(fd)
     stream_error = np.linalg.norm((fd-tangent)[-count:])/np.linalg.norm(fd[-count:])
     print(dict(reaches=nx-2, step=step, joint=error, stream=stream_error))

@@ -44,11 +44,12 @@ def _evt_slope(h: wp.float64, j: int, evt: physical.EvtData):
 def _records(mode: int, kind: int, h: wp.array(dtype=wp.float64),
              offsets: wp.array(dtype=wp.int32), c: wp.array(dtype=wp.float64),
              level: wp.array(dtype=wp.float64), bed: wp.array(dtype=wp.float64),
-             evt: physical.EvtData, controls: wp.array2d(dtype=wp.float64),
+             evt: physical.EvtData, wells: wp.array(dtype=wp.vec3d),
+             controls: wp.array2d(dtype=wp.float64),
              state: wp.array(dtype=wp.float64), flows: wp.array(dtype=wp.float64)):
     i = wp.tid()
     for j in range(offsets[i], offsets[i+1]):
-        # 0 = drain, 1 = river, 2 = evapotranspiration.
+        # 0 = drain, 1 = river, 2 = evapotranspiration, 3 = reducing well.
         dh = wp.float64(0.)
         slopes = wp.vec4d(wp.float64(0.))
         if kind == 0:
@@ -60,8 +61,15 @@ def _records(mode: int, kind: int, h: wp.array(dtype=wp.float64),
             slopes[0] = wp.max(h[i], bed[j])-level[j]
             slopes[1] = -c[j]
             slopes[2] = c[j]-dh
-        else:
+        elif kind == 2:
             dh, slopes = _evt_slope(h[i], j, evt)
+        else:
+            well = wells[j]
+            dh = physical.reducing_wel_flow(h[i], well)[1]
+            fraction = wp.clamp((h[i]-well[2])/(well[1]-well[2]), wp.float64(0.), wp.float64(1.))
+            slopes[0] = fraction*fraction*(wp.float64(3.)-wp.float64(2.)*fraction)
+            slopes[1] = -fraction*dh
+            slopes[2] = (fraction-wp.float64(1.))*dh
         if mode < 2:
             direct = wp.float64(0.)
             for column in range(controls.shape[1]):
@@ -92,25 +100,55 @@ def _ghb(h: wp.array(dtype=wp.float64), c: wp.array(dtype=wp.float64), level: wp
         dl[i] -= c[i]*flow[i]
 
 
+class StressState:
+    """Packed physical records, with no derivative buffers or matrices."""
+
+    def __init__(self, op, *, snapshot=False):
+        w = op.w
+        self.memory_bytes = 0
+
+        def keep(array):
+            if not snapshot or not array.size:
+                return array
+            result = wp.clone(array)
+            self.memory_bytes += result.capacity
+            return result
+
+        self.evt = physical.EvtData()
+        self.evt.cell_offsets = keep(w.evt.cell_offsets)
+        self.evt.knot_offsets = keep(w.evt.knot_offsets)
+        self.evt.knots = keep(w.evt.knots)
+        self.evt.parameters = keep(w.evt.parameters)
+        self.wells = keep(w.well_entries)
+        self.records = {}
+        if w.has_drn_riv and w.drn_entry_c.size:
+            level = keep(w.drn_entry_elev)
+            self.records["drn"] = (0, keep(w.drn_offsets), keep(w.drn_entry_c), level, level)
+        if w.has_drn_riv and w.riv_entry_c.size:
+            self.records["riv"] = (1, keep(w.riv_offsets), keep(w.riv_entry_c),
+                                   keep(w.riv_entry_stage), keep(w.riv_entry_bottom))
+        if w.has_evt:
+            self.records["evt"] = (2, self.evt.cell_offsets, op.empty, op.empty, op.empty)
+        if w.has_reducing_wel:
+            self.records["reducing_wel"] = (3, keep(w.well_offsets), op.empty, op.empty, op.empty)
+
+
 class StressActions:
     """Records follow the native stable cell sort and retain duplicates."""
 
-    def __init__(self, op):
-        w = op.w
-        self.records = {}
+    def __init__(self, op, state=None):
+        self.state = StressState(op) if state is None else state
+        self.records = self.state.records
         self.flows = {}
-        for name in ("drn", "riv", "evt"):
+        for name in ("drn", "riv", "evt", "reducing_wel"):
             op.fields.pop(name, None)
-        if w.has_drn_riv and w.drn_entry_c.size:
-            self.records["drn"] = (0, w.drn_offsets, w.drn_entry_c, w.drn_entry_elev, w.drn_entry_elev)
-        if w.has_drn_riv and w.riv_entry_c.size:
-            self.records["riv"] = (1, w.riv_offsets, w.riv_entry_c, w.riv_entry_stage, w.riv_entry_bottom)
-        if w.has_evt:
-            self.records["evt"] = (2, w.evt.cell_offsets, op.empty, op.empty, op.empty)
         for name, args in self.records.items():
-            n = w.evt.parameters.size if name == "evt" else args[2].size
-            op.fields[name] = wp.zeros((n, 2+args[0]), dtype=wp.float64, device=w.device)
-            self.flows[name] = wp.empty(n, dtype=wp.float64, device=w.device)
+            n = self.state.evt.parameters.size if name == "evt" else args[2].size
+            if name == "reducing_wel":
+                n = self.state.wells.size
+            columns = (2, 3, 4, 3)[args[0]]
+            op.fields[name] = wp.zeros((n, columns), dtype=wp.float64, device=op.device)
+            self.flows[name] = wp.empty(n, dtype=wp.float64, device=op.device)
 
     def apply(self, op, mode, state, *, forcing=None, device=False):
         if mode == 2 and forcing is None:
@@ -137,7 +175,7 @@ class StressActions:
             else:
                 kind, offsets, cond, stage, bed = self.records[name]
                 wp.launch(_records, dim=op.n, device=op.device, inputs=[mode, kind, head, offsets, cond,
-                    stage, bed, op.w.evt, op.fields[name], state, flow])
+                    stage, bed, self.state.evt, self.state.wells, op.fields[name], state, flow])
             if mode == 1:
                 result[name] = op._get(flow, device, packed=True)
         return result

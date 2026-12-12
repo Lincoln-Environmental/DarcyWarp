@@ -24,8 +24,8 @@ FGMRES checks the true row-scaled residual. The transpose is assembled as
 an action on both directed face contributions before row scaling.
 A single scalar gradient needs one linear solve, independent of field count.
 The derivative is local to the accepted active set. Check perturbations near
-switches. See below for supported stream reaches. Wells with automatic
-head-dependent reduction are outside this interface.
+switches. The stress and routed stream interfaces below include both
+state-mediated and direct flux derivatives.
 
 ## Reproduction and measured scope
 
@@ -55,20 +55,30 @@ same solver workspace, followed by `state = op.checkpoint()`. Calling
 The current forward solution is unchanged. Keep grid, NPF cell types, active
 and prescribed masks and conductivity fixed across this window. Cell fields
 include head, previous pressure head when transient, storage properties,
-GHB fields and the local combined restraint. No face matrix, Krylov basis or
-factorisation is saved per step. Use `state.memory_bytes` to measure device
-storage. The same approximate preconditioner is applied across the window.
-For changing topology or long schedules replay from head checkpoints instead.
+GHB fields and the local combined restraint. Each checkpoint also saves
+changing DRN, RIV, reducing WEL and EVT records, plus SFR hydraulic inputs,
+entry channel histories, converged endpoints and branch diagnostics. Restore
+recomputes local reach slopes. It leaves the forward channel state intact.
+Keep HFB characteristics, face connectivity and the stream graph fixed.
+No face matrix, Krylov basis or factorisation is saved per step.
+`state.memory_bytes` counts owned Warp array capacities, excluding shared
+graph topology, session scratch and Python overhead. The same approximate
+preconditioner is applied across the window. Bound the number of checkpoints
+and replay the forward session from head and channel checkpoints for longer
+schedules. The single-step interface leaves scheduling to its caller.
 
 `op.objective_gradient(residual, weights)` takes the simulated minus observed
-head grid and inverse standard deviations. For general observation operators
-apply their transpose to the weighted residual and call `op.vjp` directly.
+head grid and inverse standard deviations. Either array can be a flattened
+FP64 Warp field. The device path reuses the solve scratch for weighting and
+reads back a scalar objective. Set `device=True` to retain the gradients on
+the device. For general observations apply their transpose to the weighted
+residual and call `op.vjp` directly.
 
 ## Boundary discharges and barriers
 
 With `boundary_flows=True`, JVP appends a dictionary of realised discharge
 changes, positive out of groundwater. For the VJP supply a matching
-`boundary_forcing` dictionary. GHB uses the flattened grid. DRN, RIV and EVT
+`boundary_forcing` dictionary. GHB uses the flattened grid. DRN, RIV, reducing WEL and EVT
 use the solver's stable cell-sorted record order including repeated locations.
 Each flux includes direct parameter effects as well as the head response.
 
@@ -76,19 +86,22 @@ Each flux includes direct parameter effects as well as the head response.
 * `riv` controls are conductance, stage and riverbed elevation.
 * `evt` controls are maximum volumetric extraction, surface elevation,
   extinction depth and surface fraction. Internal segment knots stay fixed.
+* `reducing_wel` controls are positive requested withdrawal, upper and lower
+  thresholds. In the cubic transition with normalized height t, the control
+  slopes are t²(3−2t), −t times the head slope, and (t−1) times that slope.
+  The returned discharge is realised withdrawal, positive out of the aquifer.
 * `hfb` takes one signed hydraulic characteristic per input record in its
   original order. The derivative includes either added series resistance or a
   negative-characteristic multiplier. Zero and repeated faces raise errors.
 
-Use forward replay for DRN, RIV and EVT records. The short fixed-geometry
-checkpoint is restricted to steps without those lists. The independent
-joint test changes active and inactive drains, river regimes, linear and
-segmented evaporation, two barrier orientations, GHB and hydraulic fields.
+The independent joint test changes active and inactive drains, river regimes,
+linear and segmented evaporation, three withdrawals on the same cell spanning
+all reduction regimes, two barrier orientations, GHB and hydraulic fields.
 
 ## Routed streams
 
-One rectangular SFR network with steady routing can exchange water with
-a steady or transient NPF aquifer. Supply, exchange and discharge propagate
+One device-routed SFR network can exchange water with a steady or transient
+NPF aquifer. Wide and tabular sections are supported on wet branches. Supply, exchange and discharge propagate
 through the full reach graph. Distributaries use the authored fractions.
 Repeated groundwater-cell indices accumulate exchange. Pass an `sfr` field
 of shape (reaches, 5) with columns for external inflow, runoff, rainfall
@@ -114,10 +127,58 @@ and add the full routed derivative or its transpose. The original Newton
 assembly still evaluates its own local perturbation. The new derivative
 sweep does not use it to approximate routing.
 
-All reaches must be active and wet above the smoothing interval, with
-positive supply and outflow. Channel storage, evaporation, diversions,
-tabular sections, fixed stages, dry or supply-clipped reaches and host
-routing on a different device raise errors. Recompute routing on replay.
+Additional packed controls are `sfr_evaporation` (potential depth rate per
+reach), `sfr_stage` (per reach, fixed stages only), and `sfr_diversion` in
+network diversion order. Rates allocated by EXCESS, FRACTION, THRESHOLD and
+UPTO use the remaining supply after preceding diversions. Linearization
+selects the accepted branch, including runoff and evaporation limits.
+Tabular area, perimeter, top width and conveyance slopes include sloping
+segments and adjacent walls. Section geometry, routing topology and ordinary
+edge fractions are fixed.
+
+With channel storage, `sfr_previous` has columns for entry upstream and
+downstream endpoint discharges. The corresponding observation `sfr_state`
+contains the two accepted endpoints. Pass its JVP to the next step as
+`sfr_previous`. Pass the next step's `sfr_previous` cotangent back as
+`boundary_forcing={"sfr_state": seed}`. Link head history separately via
+`previous`. A steady step resets head history and passes the original
+upstream endpoint through unchanged. Initial endpoints supplied to this
+operator are independent. Include the initial-stage to discharge derivative
+separately if that mapping depends on the calibrated parameters.
+
+For old inlet and outlet a, b and new values u, v, differentiate the
+accepted kinematic residual multiplied by reach length L. Write A(x) for
+the area at inverse Manning depth D(x), w for storage weight and dt for the
+accepted step. The residuals in order of increasing Courant regime are
+
+    w(v−u)+(1−w)(b−a) + L/(2dt) [A(u)+A(v)−A(a)−A(b)] − l − g
+    v−u + L/dt [A(u)−A(a)] − l − g                       (Courant > 1)
+
+Both use d = [D(u)+D(v)]/2, including the dependence of D on roughness.
+The active Courant branch is fixed. Differentiate the local continuity
+equation implicitly for v and then d, including evaporation and exchange.
+Only the small reach-local derivatives are reused across Krylov iterations.
+
+Active midpoint and positive endpoint depths must exceed the 1e−5 smoothing
+interval. Dry or singular active reaches and separate host routing raise
+errors. Inactive reaches have fixed zero hydraulic output. Zero entry
+discharges used by the active equation are fixed, since the inverse depth
+slope at zero can be infinite. Their cotangents are zero and a nonzero JVP
+direction there raises an error. Check `op.diagnostics["sfr_fixed_dry_history"]`.
+Do not interpret local slopes across switches in hydraulic status, section
+stations, diversion thresholds, saturation, or the Courant regime.
+
+With channel storage, the six-reach CPU full-forward checks at step 1e−4
+gave relative stream and endpoint errors of 6.53e−10 at Courant 0.26–0.45,
+1.84e−8 on the high Courant branch and 5.06e−9 for steady initialization.
+The latter two cases include a sloping tabular section, wet evaporation,
+a specified stage and sequential FRACTION and UPTO diversions. The two-step
+rectangular restart test changes reducing wells, streambed K and forcing
+between steady and transient solves and restores the earlier checkpoint for
+the reverse sweep. Joint relative error was 5.70e−7 and the absolute
+transpose discrepancy was 1.05e−12. A separate restart with the same
+tabular section failed forward reach convergence at depth tolerance 1e−12.
+No derivative was accepted on that failed forward state.
 
 The six-reach test checks two merging arms and a repeated cell. Relative
 directional errors for the stream outputs at a 1e-4 perturbation were
@@ -151,3 +212,22 @@ field including inactive or fixed entries. These counts do not establish
 identifiability. Peak RSS uses Linux ru_maxrss through the gradient, including
 the Python process and warmed kernels. The single CPU was shared with
 regression work. Timings include other work on the CPU and should only be used to assess scale.
+
+
+## Transient channel storage benchmarks
+
+Run `check_network(96, 48, storage=True)` and
+`check_network(256, 128, storage=True)` in the same module. Each row measures
+one accepted coupled transient step on Warp 1.17 CPU after warmup. The last
+two columns use full forward central differences at 1e−4. Slots include
+fixed, inactive and history entries. Timings are single shared-CPU runs,
+excluding calibration, full trajectory replay and independent perturbations.
+
+| Cells | Reaches | Slots | Build s | Forward s | Bind s | Tangent s | Reverse s | Total s | Krylov iterations | Peak process MiB | Joint error | Stream error |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9,216 | 94 | 92,818 | .009 | .455 | .005 | .250 | .262 | .722 | 34 | 364 | 1.32e−6 | 5.88e−11 |
+| 65,536 | 254 | 657,138 | .049 | 2.327 | .015 | 1.735 | 1.717 | 4.060 | 37 | 520 | 1.16e−6 | 5.01e−11 |
+
+Total is forward + binding + reverse for a weighted scalar sum. Reverse
+cost was 0.58 and 0.74 times forward time respectively, with one transposed
+hydraulic solve per scalar gradient. No CUDA measurements were made.
