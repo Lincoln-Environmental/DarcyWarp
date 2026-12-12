@@ -9,7 +9,8 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
-        streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False):
+        streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
+        dry_reaches=False, depth_control=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -31,6 +32,9 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
              source=.01*rng.normal(size=shape)*active*~fixed)
     s = WarpDarcySolver3D(nx=nx, ny=ny, nz=2, dx=2., dy=3., device=device,
                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
+    if depth_control:
+        for direction in d.values():
+            direction.fill(0.)
     k += perturb*d["conductivity"]
     z = np.broadcast_to(np.array([10., 4., 0.])[:, None, None], (3, ny, nx)).copy()
     z[1] += .04*np.sin(col[0]*.3)
@@ -61,6 +65,8 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         # exchanges with the same groundwater cell below the confluence.
         reach_ids = np.arange(n)
         d["sfr"] = rng.normal(size=(n, 5))*[.06, .03, .012, .012, .002]
+        if depth_control:
+            d["sfr"].fill(0.)
         inputs = np.broadcast_to([.1, .06, .02, .09, .03], (n, 5))+perturb*d["sfr"]
         inputs[:2, 0] += 1.8
         reaches = [Reach(2., 1.7, 6.85-.8*i/n, .5, inputs[i, 3], .002, inputs[i, 4],
@@ -71,13 +77,22 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         if storage:
             routing["storage_weight"] = .65
             d["sfr_previous"] = rng.normal(size=(n, 2))*.09
+            if depth_control:
+                d["sfr_previous"].fill(0.)
             previous = np.full((n, 2), 3.)+perturb*d["sfr_previous"]
+            if depth_control:
+                # Endpoint storage uses _depth, whose wide inverse takes
+                # unsmoothed Manning flow. Perturb the *implied* depth.
+                d["sfr_previous_depth"] = np.zeros((n, 2))
+                d["sfr_previous_depth"][0] = [.45, .22]
+                multiplier = 1.7*np.sqrt(.002)/.03
+                previous[0] = multiplier*(perturb*d["sfr_previous_depth"][0])**(5./3.)
             if dry_start:
                 previous[0, 0] = 0.
         if structures:
             from dataclasses import replace
             table = ((0., 3., 1.), (.5, 0., 1.), (1.1, 0., 1.2), (1.7, 3., 1.))
-            if not advance:
+            if tabular:
                 reaches[0] = replace(reaches[0], cross_section=table)
             d["sfr_evaporation"] = rng.normal(size=n)*.005
             d["sfr_stage"] = np.zeros(n)
@@ -89,6 +104,29 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
             routing.update(evaporation=.01+perturb*d["sfr_evaporation"], reach_status=status,
                            constant_stage=7.6+perturb*d["sfr_stage"],
                            diversion_values=[.1, .2]+perturb*d["sfr_diversion"])
+        if dry_reaches:
+            # The first reach stays dry, the second loses its entire
+            # supply. Reach 2 rewets from runoff with zero inlet. The next
+            # two have stages below the bed and in its smoothing interval.
+            reaches[0] = replace(reaches[0], bed_top=8.7)
+            reaches[1] = replace(reaches[1], bed_top=9.5)
+            inputs[0, :3] = 0.
+            d["sfr"][0, :3] = 0.
+            inputs[1, 0] -= 1.8
+            inputs[2, 0] = 0.
+            d["sfr"][2, 0] = 0.
+            inputs[2, 1] += 1.
+            if storage:
+                previous[0] = 0.
+                previous[2, 0] = 0.
+                d["sfr_previous"][0] = 0.
+                d["sfr_previous"][2, 0] = 0.
+            status[3:5] = -1
+            stage = routing["constant_stage"]
+            stage[1] += 2.9
+            d["sfr_stage"][3:5] = [.1, 2.e-6]
+            stage[3] = reaches[3].bed_top-.45+perturb*d["sfr_stage"][3]
+            stage[4] = reaches[4].bed_top+5.e-6+perturb*d["sfr_stage"][4]
         network = SFRNetwork(reaches=reaches, connections=links, diversions=diversions)
         package = SFRPackage(network=network, inflow=inputs[:, 0], lateral=inputs[:, 1],
                              rainfall=inputs[:, 2], depth_tolerance=1.e-12, **routing)
@@ -151,6 +189,12 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
             exchanges["ghb"] = (w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy()
         router = w.sfr_routers[0]
         exchanges["sfr"] = np.column_stack((router.depth.numpy(), router.outflow.numpy(), router.exchange.numpy()))
+        if dry_reaches:
+            stream = exchanges["sfr"]
+            np.testing.assert_array_equal(stream[0], 0.)
+            np.testing.assert_array_equal(stream[1, :2], 0.)
+            assert stream[1, 2] < 0. and stream[2, 0] > 0.
+            assert stream[3, 0] == 0. and 0. < stream[4, 0] < 1.e-5
         if storage:
             channel = s.sfr_state()[0]
             exchanges["sfr_state"] = np.column_stack((channel.upstream, channel.downstream))

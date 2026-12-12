@@ -101,7 +101,7 @@ all reduction regimes, two barrier orientations, GHB and hydraulic fields.
 ## Routed streams
 
 One device-routed SFR network can exchange water with a steady or transient
-NPF aquifer. Wide and tabular sections are supported on wet branches. Supply, exchange and discharge propagate
+NPF aquifer. Wide and tabular sections are supported. Supply, exchange and discharge propagate
 through the full reach graph. Distributaries use the authored fractions.
 Repeated groundwater-cell indices accumulate exchange. Pass an `sfr` field
 of shape (reaches, 5) with columns for external inflow, runoff, rainfall
@@ -159,26 +159,54 @@ The active Courant branch is fixed. Differentiate the local continuity
 equation implicitly for v and then d, including evaporation and exchange.
 Only the small reach-local derivatives are reused across Krylov iterations.
 
-Active midpoint and positive endpoint depths must exceed the 1e−5 smoothing
-interval. Dry or singular active reaches and separate host routing raise
-errors. Inactive reaches have fixed zero hydraulic output. Zero entry
-discharges used by the active equation are fixed, since the inverse depth
-slope at zero can be infinite. Their cotangents are zero and a nonzero JVP
-direction there raises an error. Check `op.diagnostics["sfr_fixed_dry_history"]`.
-Do not interpret local slopes across switches in hydraulic status, section
-stations, diversion thresholds, saturation, or the Courant regime.
+Dry and nearly dry channels use the native branch rules. A prescribed stage
+below the bed passes its supply downstream. A depleted fixed stage loses all
+available supply to the aquifer and cancels evaporation. Inactive reaches have
+fixed zero hydraulic outputs. The bed conductance and wetted surface width
+use their distinct smoothing derivatives. At a zero downstream discharge,
+the tangent uses the endpoint depth as the unknown, with the right-hand
+area slope from the bottom width and zero discharge slope.
+
+At zero discharge the inverse Manning slope can be infinite. On a dormant
+reach hold that inlet and any exactly balanced zero supply fixed. At a dry
+history endpoint hold its discharge fixed. Nonzero JVP directions through
+these switches raise an error and the corresponding cotangents are projected
+out. Inspect `op.diagnostics["sfr_fixed_dry_history"]` for this restriction.
+For a transient channel, the optional `sfr_previous_depth` control instead
+perturbs the two **hydraulic depths implied by the old discharges**, holding
+current geometry and roughness fixed. For a wet endpoint, use either this
+control or `sfr_previous` for the same physical perturbation. For a dry
+endpoint use a one-sided increase in depth. Even where the implied discharge
+changes only at higher order, the area can have a finite first derivative.
+This is not an initial-stage parameter. When initializing from stages,
+apply the derivative of the actual initial-stage to discharge mapping,
+including any smoothing. A dormant pointed bed or onset of groundwater
+emergence can lack a regular depth root. Opening such a branch is rejected.
+Host routing on a different device is unsupported.
+
+Depth inversion of tabular sections now interpolates within the final
+bisection bracket, preserving the same Manning certificate and all downstream
+acceptance criteria. This avoids a zero wave speed caused by the two nearby
+discharges in the native Courant calculation returning the same rounded
+depth. In a CPU sweep of 1,001 wet discharges from 1 to 2.8 on the test
+trapezoid at depth tolerance 1e−12, zero wave speed occurrences fell from
+493 to zero. Maximum discharge residual fell from 1.18e−12 to 1.33e−15.
 
 With channel storage, the six-reach CPU full-forward checks at step 1e−4
 gave relative stream and endpoint errors of 6.53e−10 at Courant 0.26–0.45,
-1.84e−8 on the high Courant branch and 5.06e−9 for steady initialization.
+8.42e−9 on the high Courant branch and 5.06e−9 for steady initialization.
 The latter two cases include a sloping tabular section, wet evaporation,
 a specified stage and sequential FRACTION and UPTO diversions. The two-step
 rectangular restart test changes reducing wells, streambed K and forcing
 between steady and transient solves and restores the earlier checkpoint for
 the reverse sweep. Joint relative error was 5.70e−7 and the absolute
-transpose discrepancy was 1.05e−12. A separate restart with the same
-tabular section failed forward reach convergence at depth tolerance 1e−12.
-No derivative was accepted on that failed forward state.
+transpose discrepancy was 1.05e−12. The same restart on the
+tabular section now passes at unchanged depth tolerance 1e−12, with joint
+relative error 5.70e−7 and transpose discrepancy 5.59e−13. A separate network
+with a dry upstream arm, depleted fixed stage, runoff-fed zero inlet and
+shallow wetted section gave stream errors of 1.12e−8 without channel storage
+and 9.24e−9 with storage. A one-sided full-forward test at zero previous
+discharge gave 3.26e−8 relative error for the hydraulic depth control.
 
 The six-reach test checks two merging arms and a repeated cell. Relative
 directional errors for the stream outputs at a 1e-4 perturbation were

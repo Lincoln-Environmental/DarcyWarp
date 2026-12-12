@@ -78,6 +78,7 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
     # finite bracket in that case instead of accepting the dry-start overshoot.
     lower = wp.float64(0.0)
     upper = wp.float64(1.0)
+    q_lower = wp.float64(0.0)
     q_upper = _discharge(upper, reach)
     for iteration in range(limit):
         if q_upper >= flow:
@@ -88,11 +89,23 @@ def _depth(flow: wp.float64, reach: ReachHydraulics, tolerance: wp.float64, limi
         return failed
     for iteration in range(limit):
         depth = wp.float64(0.5) * (lower + upper)
-        if _discharge(depth, reach) >= flow:
+        discharge = _discharge(depth, reach)
+        if discharge >= flow:
             upper = depth
+            q_upper = discharge
         else:
             lower = depth
+            q_lower = discharge
         if upper - lower <= tolerance:
+            # A midpoint quantised to the depth tolerance can map two
+            # distinct nearby flows to the same area. That makes both the
+            # wave speed and the transient storage slope spuriously zero.
+            # Interpolate inside the final bracket, retaining certification.
+            if q_upper > q_lower:
+                fraction = (flow - q_lower) / (q_upper - q_lower)
+                depth = lower + fraction * (upper - lower)
+                if lower <= depth and depth <= upper and _manning_bracket(flow, depth, reach, tolerance):
+                    return depth
             depth = wp.float64(0.5) * (lower + upper)
             if _manning_bracket(flow, depth, reach, tolerance):
                 return depth

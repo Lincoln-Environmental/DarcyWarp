@@ -12,7 +12,7 @@ import warp as wp
 
 from ..physics.sfr_kernels import (
     ChannelData, ReachConnections, ReachModes, SurfaceWater, _depth, _exchange,
-    _reach_hydraulics,
+    _reach_hydraulics, _smooth, _surface_wetting,
 )
 from ..physics.sfr_xsections import PackedSections, ReachHydraulics, section_terms
 from .npf662_kernels import stream_cell
@@ -92,18 +92,60 @@ def _section_slopes(d: wp.float64, reach: ReachHydraulics, discharge: wp.float64
 
 
 @wp.func
+def _bed_width(reach: ReachHydraulics):
+    """Right derivative of area at the first wetted depth."""
+    if reach.last-reach.first < 2:
+        return reach.width
+    width = wp.float64(0.)
+    for j in range(reach.first, reach.last-1):
+        left, right = reach.points[j], reach.points[j+1]
+        if left[1] == wp.float64(0.) and right[1] == wp.float64(0.):
+            width += right[0]-left[0]
+    return width
+
+
+@wp.func
+def _smooth_slope(d: wp.float64):
+    """Derivative of the SFR bed and discharge wetting function."""
+    threshold = wp.float64(1.e-5)
+    if d > threshold-wp.float64(1.e-14):
+        return wp.float64(0.)
+    return wp.float64(2.)*(wp.float64(1.)-d/threshold)/threshold
+
+
+@wp.func
+def _surface_slope(d: wp.float64):
+    """Derivative of the distinct evaporation width interpolation."""
+    threshold = wp.float64(1.e-5)
+    interval = threshold*wp.float64(1.e-5)
+    if d <= wp.float64(0.) or d >= threshold:
+        return wp.float64(0.)
+    if interval <= d and d < threshold-interval:
+        return wp.float64(1.)/threshold
+    x = wp.min(d, threshold-d)/interval
+    return x*(wp.float64(4.)-wp.float64(3.)*x)
+
+
+@wp.func
 def _endpoint(q: wp.float64, reach: ReachHydraulics, rough: wp.float64,
               tolerance: wp.float64, limit: int):
     """Depth and area derivatives in endpoint discharge and Manning n."""
     if q == wp.float64(0.):
-        # A dry initial condition is fixed. The inverse at zero has no
-        # finite derivative for a perturbation into the wet branch.
+        # Hold a dry endpoint fixed in discharge coordinates. Depth
+        # coordinates instead use the right derivative of its wetted area.
         return wp.vec4d(wp.float64(0.))
     d = _depth(q, reach, tolerance, limit)
-    if d <= wp.float64(1.e-5):
+    if d <= wp.float64(0.):
         return wp.vec4d(wp.float64(-1.))
     slopes = _section_slopes(d, reach, q)
-    dq = wp.float64(1.)/slopes[3]
+    rating = slopes[3]
+    # _depth uses the unsmoothed closed form for wide sections and
+    # inverts the smoothed Manning equation for tabular sections.
+    if reach.last-reach.first >= 2 and d <= wp.float64(1.e-5):
+        rating = _smooth(d)*rating+_smooth_slope(d)*section_terms(d, reach, True)[3]
+    if rating <= wp.float64(0.):
+        return wp.vec4d(wp.float64(-1.))
+    dq = wp.float64(1.)/rating
     dn = dq*q/rough
     return wp.vec4d(dq, dn, slopes[0]*dq, slopes[0]*dn)
 
@@ -111,7 +153,8 @@ def _endpoint(q: wp.float64, reach: ReachHydraulics, rough: wp.float64,
 @wp.struct
 class ReachLinearization:
     # Partial of (depth, downstream discharge, groundwater exchange)
-    # wrt (head, inlet, runoff, rain, bed K, n, old inlet, old outlet, ET, stage).
+    # wrt (head, inlet, runoff, rain, bed K, n, old inlet, old outlet, ET, stage,
+    #  previous inlet depth, previous outlet depth).
     partial: wp.array2d(dtype=wp.vec3d)
     advance: wp.array(dtype=wp.int32)
     fixed_history: wp.array(dtype=wp.int32)
@@ -133,7 +176,7 @@ def _prepare(geometry: wp.array2d(dtype=wp.float64), mapping: wp.array(dtype=wp.
     d, u, q = depth[i], inlet[i], outlet[i]
     if status == 0:
         return
-    if errors[i] != 0 or d <= wp.float64(1.e-5):
+    if errors[i] != 0 or d < zero or not wp.isfinite(d):
         wp.atomic_max(invalid, 0, i+1)
         return
 
@@ -157,44 +200,75 @@ def _prepare(geometry: wp.array2d(dtype=wp.float64), mapping: wp.array(dtype=wp.
     rough = geometry[i, 6]
     reach = _reach_hydraulics(i, geometry, mapping[i] >= 0, units, sections)
     terms = section_terms(d, reach, True)
-    slopes = _section_slopes(d, reach, terms[3])
+    slopes = wp.vec4d(wp.float64(0.))
+    if d > zero:
+        slopes = _section_slopes(d, reach, terms[3])
     forcing = surface.forcing[i]
-    surface_supply = wp.max(u+forcing[0]+forcing[1], zero)
-    exhausted = surface_supply <= forcing[2]*length*terms[2]
+    supply = wp.max(u+forcing[0]+forcing[1], zero)
+    wet = _surface_wetting(d)
+    surface_area = length*terms[2]*wet
+    exhausted = supply <= forcing[2]*surface_area
     lateral_d = wp.float64(0.)
     if not exhausted:
-        lateral_d = -forcing[2]*length*slopes[2]
-    capped = _exchange(d, head[i], reach) < -(surface_supply-surface.budget[i][2])
+        lateral_d = -forcing[2]*length*(slopes[2]*wet+terms[2]*_surface_slope(d))
+
+    # A fixed-stage reach can be dry either because its specified stage
+    # lies below the bed or because leakage depleted the entire supply.
+    # Only the latter consumes all available inflow and cancels evaporation.
+    depleted_stage = status < 0 and d == zero and modes.stage[i] > reach.top
+    capped = depleted_stage or _exchange(d, head[i], reach) < -(supply-surface.budget[i][2])
     gain_h, gain_k, gain_d = zero, zero, zero
+    bed_wetting = _smooth(d)
     if capped:
         gain_d = -lateral_d
-    elif mapping[i] >= 0:
+    elif mapping[i] >= 0 and d > zero:
         drop = wp.max(head[i], reach.top-reach.thickness)-reach.top-d
         if head[i] > reach.top-reach.thickness:
-            gain_h = reach.bed_factor*terms[1]
-        gain_k = length/reach.thickness*terms[1]*drop
-        gain_d = reach.bed_factor*(slopes[1]*drop-terms[1])
+            gain_h = reach.bed_factor*terms[1]*bed_wetting
+        gain_k = length/reach.thickness*terms[1]*drop*bed_wetting
+        perimeter_d = slopes[1]*bed_wetting+terms[1]*_smooth_slope(d)
+        gain_d = reach.bed_factor*(perimeter_d*drop-terms[1]*bed_wetting)
+
+    # A zero inlet is a prescribed dry endpoint. A perturbation through
+    # zero discharge has no finite inverse Manning derivative. Record
+    # restricted directions and check them in the routed tangent sweep.
+    transient = status == 1 and channel.dt[0] > zero
+    if status == 1 and (transient or d == zero) and u == zero:
+        op.fixed_history[i] = 4
+    if status == 1 and d == zero:
+        if u != zero or q != zero:
+            wp.atomic_max(invalid, 0, i+1)
+            return
+        if forcing[0]+forcing[1] == zero:
+            op.fixed_history[i] += 8
+        if not transient:
+            wp.atomic_max(invalid, 1, i+1)
+            return
+    if op.fixed_history[i] != 0:
+        wp.atomic_max(invalid, 1, i+1)
 
     # Eliminate depth and discharge from the implicit continuity equation.
     # These coefficients are evaluated once per accepted step, never in Krylov.
     coupled = lateral_d+gain_d
-    transient = status == 1 and channel.dt[0] > zero
     di, do, dn = zero, zero, zero
     ci, co, ca, cb, cn = zero, zero, zero, zero, zero
+    old_di, old_do = zero, zero
+    discharge = terms[3]
     denominator = wp.float64(1.)
     if transient:
         op.advance[i] = 1
         if channel.upstream[i] == zero:
-            op.fixed_history[i] = 1
+            op.fixed_history[i] += 1
             wp.atomic_max(invalid, 1, i+1)
         a = _endpoint(channel.upstream[i], reach, rough, tolerance, limit)
         c = _endpoint(u, reach, rough, tolerance, limit)
         e = _endpoint(q, reach, rough, tolerance, limit)
-        if a[0] < zero or c[0] <= zero or e[0] <= zero:
+        if a[0] < zero or c[0] < zero or e[0] < zero:
             wp.atomic_max(invalid, 0, i+1)
             return
         di, do, dn = half*c[0], half*e[0], half*(c[1]+e[1])
         scale = length/channel.dt[0]
+        area_scale = scale
         if diagnostics[i][2] > one:
             ci, co, ca = -one+scale*c[2], one, -scale*a[2]
             cn = scale*(c[3]-a[3])
@@ -206,26 +280,49 @@ def _prepare(geometry: wp.array2d(dtype=wp.float64), mapping: wp.array(dtype=wp.
             if b[0] < zero:
                 wp.atomic_max(invalid, 0, i+1)
                 return
+            area_scale = half*scale
             weight = channel.weight
-            ci = -weight+half*scale*c[2]
-            co = weight+half*scale*e[2]
-            ca = weight-one-half*scale*a[2]
-            cb = one-weight-half*scale*b[2]
-            cn = half*scale*(c[3]+e[3]-a[3]-b[3])
+            ci = -weight+area_scale*c[2]
+            co = weight+area_scale*e[2]
+            ca = weight-one-area_scale*a[2]
+            cb = one-weight-area_scale*b[2]
+            cn = area_scale*(c[3]+e[3]-a[3]-b[3])
+            old_do = -area_scale*_bed_width(reach)
+            if b[0] > zero:
+                old_do = cb/b[0]
+        old_di = -area_scale*_bed_width(reach)
+        if a[0] > zero:
+            old_di = ca/a[0]
+        if q == zero:
+            # Solve in downstream depth at a dry outlet. Q'(0+) = 0,
+            # yet the area term generally has a finite positive slope.
+            do = half
+            co = zero
+            if diagnostics[i][2] <= one:
+                co = area_scale*_bed_width(reach)
+            if d == zero and (co == zero or (reach.bed_factor > zero and head[i] > reach.top)):
+                # A pointed dry bed or unstable groundwater emergence has
+                # no regular depth root. Stay on the dormant branch.
+                op.fixed_history[i] += 16
+                return
         denominator = co-do*coupled
     elif status == 1:
-        denominator = slopes[3]-half*coupled
-        if wp.abs(terms[3]-half*(u+q)) > wp.float64(4.)*wp.abs(denominator)*tolerance+wp.float64(1.e-12):
+        rating = slopes[3]
+        if reach.last-reach.first >= 2 or (reach.bed_factor > zero and not capped):
+            discharge = terms[3]*bed_wetting
+            rating = slopes[3]*bed_wetting+terms[3]*_smooth_slope(d)
+        denominator = rating-half*coupled
+        if wp.abs(discharge-half*(u+q)) > wp.float64(4.)*wp.abs(denominator)*tolerance+wp.float64(1.e-12):
             wp.atomic_max(invalid, 0, i+1)
             return
     if denominator <= zero or not wp.isfinite(denominator):
         wp.atomic_max(invalid, 0, i+1)
         return
 
-    for col in range(10):
+    for col in range(12):
         du = wp.float64(col == 1)
         dm = wp.float64(col == 5)
-        lateral = wp.float64(col == 2 or col == 3)-wp.float64(col == 8)*length*terms[2]
+        lateral = wp.float64(col == 2 or col == 3)-wp.float64(col == 8)*surface_area
         if exhausted:
             lateral = -du
         gain = gain_h*wp.float64(col == 0)+gain_k*wp.float64(col == 4)
@@ -236,29 +333,25 @@ def _prepare(geometry: wp.array2d(dtype=wp.float64), mapping: wp.array(dtype=wp.
         if transient:
             dd = di*du+dn*dm
             rhs = source-ci*du-ca*wp.float64(col == 6)-cb*wp.float64(col == 7)-cn*dm
-            dq = (rhs+coupled*dd)/denominator
-            dd += do*dq
+            rhs -= old_di*wp.float64(col == 10)+old_do*wp.float64(col == 11)
+            change = (rhs+coupled*dd)/denominator
+            dd += do*change
+            if q > zero:
+                dq = change
         else:
-            dd = wp.float64(col == 9)
+            dd = wp.float64(col == 9 and d > zero)
             if status == 1:
-                dd = (du+half*source+terms[3]*dm/rough)/denominator
+                dd = (du+half*source+discharge*dm/rough)/denominator
             dq = du+source+coupled*dd
         op.partial[i, col] = wp.vec3d(dd, dq, gain+gain_d*dd)
-
-
-@wp.kernel
-def _check_fixed_history(mask: wp.array(dtype=wp.int32), direction: wp.array2d(dtype=wp.float64),
-                         invalid: wp.array(dtype=wp.int32)):
-    i = wp.tid()
-    if (((mask[i] & 1) != 0 and direction[i, 0] != wp.float64(0.)) or
-            ((mask[i] & 2) != 0 and direction[i, 1] != wp.float64(0.))):
-        wp.atomic_max(invalid, 0, i+1)
 
 
 @wp.struct
 class RoutingBuffers:
     control: wp.array2d(dtype=wp.float64)
     previous: wp.array2d(dtype=wp.float64)
+    previous_depth: wp.array2d(dtype=wp.float64)
+    invalid: wp.array(dtype=wp.int32)
     evaporation: wp.array(dtype=wp.float64)
     stage: wp.array(dtype=wp.float64)
     diversion: wp.array(dtype=wp.float64)
@@ -290,10 +383,23 @@ def _tangent(order: wp.array(dtype=wp.int32), mapping: wp.array(dtype=wp.int32),
         result = op.partial[i, 0]*x[cell]
     if mode != 0:
         upstream += b.control[i, 0]
+        mask = op.fixed_history[i]
+        if mask != 0 and mode == 1:
+            zero = wp.float64(0.)
+            if ((mask & 4) != 0 and upstream != zero) or (
+                    (mask & 8) != 0 and b.control[i, 1]+b.control[i, 2] != zero):
+                wp.atomic_max(b.invalid, 0, i+1)
+            if b.previous.shape[0] > 0:
+                if ((mask & 1) != 0 and b.previous[i, 0] != zero) or (
+                        (mask & 2) != 0 and b.previous[i, 1] != zero):
+                    wp.atomic_max(b.invalid, 0, i+1)
+                if (mask & 16) != 0 and (b.previous_depth[i, 0] != zero or b.previous_depth[i, 1] != zero):
+                    wp.atomic_max(b.invalid, 0, i+1)
         for col in range(1, 5):
             result += op.partial[i, col+1]*b.control[i, col]
         if b.previous.shape[0] > 0:
             result += op.partial[i, 6]*b.previous[i, 0]+op.partial[i, 7]*b.previous[i, 1]
+            result += op.partial[i, 10]*b.previous_depth[i, 0]+op.partial[i, 11]*b.previous_depth[i, 1]
         result += op.partial[i, 8]*b.evaporation[i]+op.partial[i, 9]*b.stage[i]
     result += op.partial[i, 1]*upstream
     remaining = result[1]
@@ -345,6 +451,8 @@ def _reverse(order: wp.array(dtype=wp.int32), mapping: wp.array(dtype=wp.int32),
     elif cell >= 0 and free[cell] != 0:
         bar[2] = wp.where(mode == 0, x[cell], -x[cell])
     inlet_bar += wp.dot(op.partial[i, 1], bar)
+    if (op.fixed_history[i] & 4) != 0:
+        inlet_bar = wp.float64(0.)
     for j in range(links.offsets[i], links.offsets[i+1]):
         diversion = links.diversion_indices[j]
         if diversion >= 0:
@@ -358,6 +466,8 @@ def _reverse(order: wp.array(dtype=wp.int32), mapping: wp.array(dtype=wp.int32),
         if b.previous.shape[0] > 0:
             b.previous[i, 0] += wp.dot(op.partial[i, 6], bar)
             b.previous[i, 1] += wp.dot(op.partial[i, 7], bar)
+            b.previous_depth[i, 0] += wp.dot(op.partial[i, 10], bar)
+            b.previous_depth[i, 1] += wp.dot(op.partial[i, 11], bar)
         b.evaporation[i] += wp.dot(op.partial[i, 8], bar)
         b.stage[i] += wp.dot(op.partial[i, 9], bar)
     if cell >= 0:
@@ -388,6 +498,7 @@ class ReachState:
         self.count = router.count
         self.levels = package.network.levels
         self.storage = package.previous is not None
+        self.transient = package.timestep is not None
         self.fixed_stage = np.any(package.reach_status < 0)
         self.mapping = router.mapping
         surface = SurfaceWater()
@@ -429,7 +540,7 @@ class StreamActions:
         dev = self.device = wp.get_device(w.device)
         n = state.count
         partial = ReachLinearization()
-        partial.partial = wp.zeros((n, 10), dtype=wp.vec3d, device=dev)
+        partial.partial = wp.zeros((n, 12), dtype=wp.vec3d, device=dev)
         partial.advance = wp.zeros(n, dtype=wp.int32, device=dev)
         partial.fixed_history = wp.zeros(n, dtype=wp.int32, device=dev)
         partial.diversion = wp.zeros(state.connections.diversion_rates.size, dtype=wp.vec2d, device=dev)
@@ -439,7 +550,7 @@ class StreamActions:
         self.fixed_history = partial.fixed_history if fixed else None
         self.invalid = invalid
         if failure:
-            raise ValueError(f"SFR requires wet, converged reaches with nonsingular slopes. Check reach {failure-1}")
+            raise ValueError(f"SFR requires converged reaches with nonsingular slopes. Check reach {failure-1}")
         # CPU Warp executes the ordered lanes serially as in SFRRouter.
         # CUDA dependencies require a launch boundary between graph levels.
         levels = state.levels
@@ -455,6 +566,8 @@ class StreamActions:
         b.stage = wp.zeros_like(state.outflow)
         b.diversion = wp.zeros_like(state.connections.diversion_rates)
         b.previous = wp.zeros((n if state.storage else 0, 2), dtype=wp.float64, device=dev)
+        b.invalid = self.invalid
+        b.previous_depth = wp.zeros_like(b.previous)
         b.endpoint = wp.zeros_like(b.previous)
         self.outputs = {"sfr": b.flux}
         op.fields["sfr"] = b.control
@@ -465,6 +578,8 @@ class StreamActions:
             op.fields["sfr_diversion"] = b.diversion
         if b.previous.size:
             op.fields["sfr_previous"] = b.previous
+            if state.transient:
+                op.fields["sfr_previous_depth"] = b.previous_depth
             self.outputs["sfr_state"] = b.endpoint
         self.inputs = [state.mapping, state.connections, partial, w.free, w.scale, b]
         if restored:
@@ -474,16 +589,16 @@ class StreamActions:
                   inputs=[w.operator_tangent, w.sfr_cells, w.sfr_slots, op.diagonal])
 
     def apply(self, x, y, *, mode, reverse):
-        if mode == 1 and not reverse and self.fixed_history is not None:
+        check = mode == 1 and not reverse and self.fixed_history is not None
+        if check:
             self.invalid.zero_()
-            wp.launch(_check_fixed_history, dim=self.fixed_history.size, device=self.device,
-                      inputs=[self.fixed_history, self.buffers.previous, self.invalid])
-            failure = int(self.invalid.numpy()[0])
-            if failure:
-                raise ValueError(f"Cannot perturb dry SFR history at reach {failure-1}")
         if reverse:
             self.buffers.routed.zero_()
             self.buffers.diverted.zero_()
         for order in reversed(self.order) if reverse else self.order:
             wp.launch(_reverse if reverse else _tangent, dim=order.size, device=self.device,
                       inputs=[order, *self.inputs, x, y, mode])
+        if check:
+            failure = int(self.invalid.numpy()[0])
+            if failure:
+                raise ValueError(f"Cannot perturb dry SFR history at reach {failure-1} in this direction")

@@ -56,8 +56,10 @@ def test_routed_sfr(transient, storage, structures, dt):
     assert errors[1] < .03*errors[0]
 
 
-def test_stored_stream_transition():
-    options = dict(transient=False, streams=True, storage=True, structures=True, packages=True, advance=True, dt=4.)
+@pytest.mark.parametrize("tabular", [False, True])
+def test_stored_stream_transition(tabular):
+    options = dict(transient=False, streams=True, storage=True, structures=True, packages=True, advance=True, dt=4.,
+                   tabular=tabular)
     _, tangent = run(**options, gradients=True)
     step = 1.e-4
     fd = (run(**options, perturb=step)-run(**options, perturb=-step))/(2.*step)
@@ -70,3 +72,29 @@ def test_stored_stream_transition():
 def test_nonzero_dry_history_direction_rejected():
     with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
         run(streams=True, storage=True, dt=4., dry_start=True, gradients=True)
+
+
+@pytest.mark.parametrize("storage", [False, True])
+def test_dry_and_depleted_reaches(storage):
+    options = dict(streams=True, structures=True, storage=storage, dry_reaches=True, tabular=False, dt=4.)
+    _, tangent = run(**options, gradients=True, restore=True)
+    step = 1.e-4
+    fd = (run(**options, perturb=step)-run(**options, perturb=-step))/(2.*step)
+    n = 30 if storage else 18
+    print("Dry reaches relative error", np.linalg.norm((fd-tangent)[-n:])/np.linalg.norm(fd[-n:]))
+    assert np.linalg.norm((fd-tangent)[-n:]) < 1.e-5*np.linalg.norm(fd[-n:])
+    assert np.linalg.norm(fd-tangent) < 1.e-5*np.linalg.norm(fd)
+
+
+def test_dry_storage_depth_direction():
+    options = dict(streams=True, storage=True, dt=4., depth_control=True)
+    base, tangent = run(**options, gradients=True, restore=True)
+    # A dry endpoint can only become wetter. Use extrapolated one-sided
+    # full forwards rather than a physically invalid negative depth.
+    step = 1.e-4
+    half = run(**options, perturb=step/2.)
+    full = run(**options, perturb=step)
+    fd = (4.*half-full-3.*base)/step
+    assert np.linalg.norm(tangent[-30:]) > .01
+    print("Dry storage depth relative error", np.linalg.norm((fd-tangent)[-30:])/np.linalg.norm(fd[-30:]))
+    assert np.linalg.norm((fd-tangent)[-30:]) < 1.e-5*np.linalg.norm(fd[-30:])
