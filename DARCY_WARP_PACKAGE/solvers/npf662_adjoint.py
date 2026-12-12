@@ -211,8 +211,6 @@ class NPFLinearization:
         w = holder.get("workspace")
         if w is None or w.closed or w.multigrid is None:
             raise ValueError("Run a converged native NPF662 K-cycle solve first")
-        if w.has_sfr:
-            raise ValueError("A routed SFR Jacobian is required for this step")
         if w.has_reducing_wel:
             raise ValueError("Head-dependent well reduction requires a separate adjoint")
         return w
@@ -246,9 +244,14 @@ class NPFLinearization:
         self.stress = StressActions(self)
         # A converged trial can be accepted without another Newton iteration.
         # Always request the physical derivatives at the final accepted head.
-        w.evaluate(trial=False, linearize=True)
+        w.evaluate(trial=False, linearize=True, ordered=w.has_sfr)
         self.revision = w.residual_evaluations
         self.dl, self.dr, self.c, self.diagonal = w.dl, w.dr, w.c, w.operator_tangent
+        self.fields.pop("sfr", None)
+        self.streams = None
+        if w.has_sfr:
+            from .npf662_sfr_adjoint import StreamActions
+            self.streams = StreamActions(self)
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
                             self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
@@ -259,6 +262,8 @@ class NPFLinearization:
     def checkpoint(self):
         """Save an accepted step after refresh, for fixed geometry and K fields."""
         w = self.w
+        if self.streams is not None:
+            raise ValueError("Replay routed SFR steps from hydraulic head checkpoints")
         if self.stress.records:
             raise ValueError("Replay changing DRN, RIV and EVT records through the forward session")
         if self.revision != w.residual_evaluations or self.balance_inputs[3] is not w.head:
@@ -317,6 +322,11 @@ class NPFLinearization:
                               self.mode, self.counter, alpha, beta, self.diagonal,
                               w.active_rows, w.active_rows, False])
 
+        if self.streams is not None:
+            if alpha != 1. or beta != 0.:
+                raise ValueError("Expected an unaccumulated FGMRES action")
+            self.streams.apply(x, z, mode=0, reverse=self.reverse)
+
     def _solve(self, reverse):
         self.reverse = reverse
         wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
@@ -365,7 +375,7 @@ class NPFLinearization:
         _apply(_faces, self.face_inputs, [self.fields["conductivity"], heads, self.fields.get("hfb", self.empty)], self.flux, reverse)
 
     def _packed(self, key):
-        return key in self.stress.records or key == "hfb"
+        return key in self.stress.records or key in ("hfb", "sfr")
 
     def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
         self._reset()
@@ -379,6 +389,8 @@ class NPFLinearization:
         self._faces(fixed, False)
         self._balance(False)
         self.stress.apply(self, 0, self.value)
+        if self.streams is not None:
+            self.streams.apply(fixed, self.value, mode=1, reverse=False)
         self._solve(False)
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[self.delta, fixed, self.w.fixed, 0])
         outputs = [self._get(self.delta, device)]
@@ -386,7 +398,11 @@ class NPFLinearization:
             self._faces(self.delta, False)
             outputs.append(self._get(self.flux, device))
         if boundary_flows:
-            outputs.append(self.stress.apply(self, 1, self.delta, device=device))
+            observations = self.stress.apply(self, 1, self.delta, device=device)
+            if self.streams is not None:
+                self.streams.apply(self.delta, self.value, mode=2, reverse=False)
+                observations["sfr"] = self._get(self.streams.flow, device, packed=True)
+            outputs.append(observations)
         return tuple(outputs) if len(outputs) > 1 else outputs[0]
 
     def vjp(self, forcing, *, face_forcing=None, boundary_forcing=None, fields=None, device=False):
@@ -398,6 +414,10 @@ class NPFLinearization:
         if face_forcing is not None:
             self._set(self.flux, face_forcing)
             self._faces(self.value, True)
+        if self.streams is not None and boundary_forcing is not None and "sfr" in boundary_forcing:
+            boundary_forcing = dict(boundary_forcing)
+            self._set(self.streams.flow, boundary_forcing.pop("sfr"), packed=True)
+            self.streams.apply(self.delta, self.value, mode=2, reverse=True)
         self.stress.apply(self, 2, self.value, forcing=boundary_forcing)
         self._solve(True)
         fixed = self.fields["fixed"]
@@ -406,6 +426,8 @@ class NPFLinearization:
         self.flux.zero_()
         self._balance(True)
         self.stress.apply(self, 3, self.value)
+        if self.streams is not None:
+            self.streams.apply(self.value, fixed, mode=1, reverse=True)
         self._faces(fixed, True)
         self.value.zero_()
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])

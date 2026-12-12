@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 
-def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False):
+def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False, streams=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -49,6 +49,22 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                         riv_entries=[((1, 1, 3), *v) for v in riv],
                         evt_entries=[((0, 1, 2), *evt[0, :3], [.6], [.45], evt[0, 3]),
                                      ((0, 1, 5), *evt[1, :3], [], [], evt[1, 3])])
+    if streams:
+        from DARCY_WARP_PACKAGE.physics.sfr import SFRNetwork, SFRPackage, Reach
+        n = nx-2
+        # Two upstream arms merging at a common reach. A second reach
+        # exchanges with the same groundwater cell below the confluence.
+        reach_ids = np.arange(n)
+        d["sfr"] = rng.normal(size=(n, 5))*[.06, .03, .012, .012, .002]
+        inputs = np.broadcast_to([.1, .06, .02, .09, .03], (n, 5))+perturb*d["sfr"]
+        inputs[:2, 0] += 1.8
+        reaches = [Reach(2., 1.7, 6.85-.8*i/n, .5, inputs[i, 3], .002, inputs[i, 4],
+                         (0, 1, 1+i-int(i == 3))) for i in reach_ids]
+        links = [(0, 2, 1.), (1, 2, 1.)]+[(i, i+1, 1.) for i in range(2, n-1)]
+        network = SFRNetwork(reaches=reaches, connections=links)
+        package = SFRPackage(network=network, inflow=inputs[:, 0], lateral=inputs[:, 1],
+                             rainfall=inputs[:, 2], depth_tolerance=1.e-12)
+        stresses.update(sfr_packages=(package,))
     s.build_from_layers(z_interfaces=z, kx_field=k[..., 0], ky_field=k[..., 1], kz_field=k[..., 2],
                         active=active, bc_mask=fixed, bc_values=h+perturb*d["fixed"], initial_head=h,
                         rhs=(src+perturb*d["source"])*active*~fixed,
@@ -76,7 +92,12 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         exchanges = dict(drn=w.drn_entry_rate.numpy().copy(), riv=w.riv_entry_rate.numpy().copy(),
                          evt=w.evt_entry_rate.numpy().copy(),
                          ghb=(w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy())
-    y = np.concatenate([heads[active], fluxes.ravel(), *exchanges.values()])
+    if streams:
+        if not packages:
+            exchanges["ghb"] = (w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy()
+        router = w.sfr_routers[0]
+        exchanges["sfr"] = np.column_stack((router.depth.numpy(), router.outflow.numpy(), router.exchange.numpy()))
+    y = np.concatenate([heads[active], fluxes.ravel(), *[a.ravel() for a in exchanges.values()]])
     if not gradients:
         s.close()
         return y
@@ -91,7 +112,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     flow_weight = rng.normal(size=fluxes.shape)*.01
     start = perf_counter()
     output = {}
-    if packages:
+    if packages or streams:
         v, q, output = op.jvp(d, face_flows=True, boundary_flows=True)
     else:
         v, q = op.jvp(d, face_flows=True)
@@ -111,7 +132,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                transpose_error=abs(lhs-rhs)), flush=True)
     op.close()
     s.close()
-    return y, np.concatenate([v[active], q.ravel(), *output.values()])
+    return y, np.concatenate([v[active], q.ravel(), *[a.ravel() for a in output.values()]])
 
 
 if __name__ == "__main__":
@@ -119,4 +140,4 @@ if __name__ == "__main__":
     for width in (32, 96):
         for convertible in (False, True):
             run(width, width//2, convertible=convertible, gradients=True)
-
+    run(96, 48, streams=True, gradients=True)

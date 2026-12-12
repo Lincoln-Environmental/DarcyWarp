@@ -33,3 +33,18 @@ def test_stress_observations_and_barriers():
     fd = (run(perturb=eps, packages=True)-run(perturb=-eps, packages=True))/(2.*eps)
     assert np.linalg.norm(tangent-fd) < 1.e-5*np.linalg.norm(fd)
     np.testing.assert_allclose(tangent[-70:], fd[-70:], rtol=2.e-5, atol=1.e-8)
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_routed_sfr(transient):
+    options = dict(transient=transient, streams=True)
+    base, tangent = run(**options, gradients=True)
+    errors = []
+    for step in (1.e-3, 1.e-4):
+        hi = run(**options, perturb=step)
+        lo = run(**options, perturb=-step)
+        fd = (hi-lo)/(2*step)
+        assert np.linalg.norm(tangent-fd) < 1.e-5*np.linalg.norm(fd)
+        # Six reaches, including a confluence and a repeated cell.
+        assert np.linalg.norm((tangent-fd)[-18:]) < 1.e-5*np.linalg.norm(fd[-18:])
+        errors.append(np.linalg.norm((hi-base-step*tangent)[-18:]))
+    assert errors[1] < .03*errors[0]

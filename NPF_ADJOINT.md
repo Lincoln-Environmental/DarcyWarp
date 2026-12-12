@@ -24,7 +24,8 @@ FGMRES checks the true row-scaled residual. The transpose is assembled as
 an action on both directed face contributions before row scaling.
 A single scalar gradient needs one linear solve, independent of field count.
 The derivative is local to the accepted active set. Check perturbations near
-switches. Routed streams and reduced wells are outside this interface.
+switches. See below for supported stream reaches. Wells with automatic
+head-dependent reduction are outside this interface.
 
 ## Reproduction and measured scope
 
@@ -83,3 +84,46 @@ Use forward replay for DRN, RIV and EVT records. The short fixed-geometry
 checkpoint is restricted to steps without those lists. The independent
 joint test changes active and inactive drains, river regimes, linear and
 segmented evaporation, two barrier orientations, GHB and hydraulic fields.
+
+## Routed streams
+
+One rectangular SFR network with steady routing can exchange water with
+a steady or transient NPF aquifer. Supply, exchange and discharge propagate
+through the full reach graph. Distributaries use the authored fractions.
+Repeated groundwater-cell indices accumulate exchange. Pass an `sfr` field
+of shape (reaches, 5) with columns for external inflow, runoff, rainfall
+(all volumetric rates), streambed K and Manning n. The `sfr` entry returned
+by `boundary_flows=True` has three columns for depth, downstream discharge
+and aquifer-to-stream exchange. Use the same columns for `boundary_forcing`.
+Stage has the depth derivative at fixed bed elevation. Stream depletion can
+be formed by differencing discharges and their derivatives from two
+independent pumping scenarios sharing the parameterisation.
+
+Let u be upstream flow, l lateral inflow, d depth, Q Manning discharge and
+g the signed stream gain. For wet wide rectangular flow the accepted balance
+is Q(d) = u + (l + g)/2. With wetted conductance C and direct gain change r
+at fixed depth, the tangent is
+
+    δd = (δu + (δl + r)/2 + Q δn/n) / (5Q/(3d) + C/2)
+    δg = r − C δd
+    δout = δu + δl + δg
+
+The adjoint visits levels in reverse order. The hydraulic Krylov actions
+remove the local stream slope used in the original forward preconditioner
+and add the full routed derivative or its transpose. The original Newton
+assembly still evaluates its own local perturbation. The new derivative
+sweep does not use it to approximate routing.
+
+All reaches must be active and wet above the smoothing interval, with
+positive supply and outflow. Channel storage, evaporation, diversions,
+tabular sections, fixed stages, dry or supply-clipped reaches and host
+routing on a different device raise errors. Recompute routing on replay.
+
+The six-reach test checks two merging arms and a repeated cell. Relative
+directional errors for the stream outputs at a 1e-4 perturbation were
+1.23e-9 (steady) and 1.20e-9 (transient aquifer). A separate CPU run with
+`run(96, 48, streams=True, gradients=True)` in the benchmark used 9,216
+convertible/confined cells and 94 reaches. Preparation took .0088 s, forward
+.517 s, binding .0034 s, tangent .285 s and reverse .282 s (34 Krylov
+iterations). Total .802 s excludes preparation and diagnostic tangent.
+The joint head and flow error was 1.32e-6, with 1.65e-10 for stream outputs.
