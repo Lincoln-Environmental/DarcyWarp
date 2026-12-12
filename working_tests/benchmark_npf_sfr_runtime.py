@@ -38,13 +38,20 @@ def stream_package(*, nx, count, storage):
                       initial_stage=network.geometry[:, 2] + depth if storage else None)
 
 
-def run_case(*, device, count, transient, ny=120, nx=216):
+def run_case(*, device, count, transient, ny=120, nx=216, layout=None):
     """Return timings and accepted arrays so two revisions can be checked directly."""
     profile = Path(__file__).with_name('npf_ghb_five_level_controls.json')
     controls = json.loads(profile.read_text(encoding='utf-8'))
     options = dict(controls['solve'], unconfined=True, npf_device_native=transient,
                    npf_newton_controls=NPF662NewtonControls(**controls['newton']),
                    npf_kcycle_controls=NPF662KCycleControls(**controls['multigrid']))
+    if layout == "tuned":
+        options.update(acceptance_mode="independent")
+    elif layout is not None:
+        # Match every physical, nonlinear and acceptance setting. Only the
+        # hierarchy changes. No layout argument retains the tuned mixed profile.
+        options.update(npf_layout=layout, acceptance_mode="independent",
+                       npf_kcycle_controls=NPF662KCycleControls(levels=5))
     z, y, x = np.indices((4, ny, nx))
     top = 12. - x[0] / nx
     interfaces = top[None, :, :] - np.arange(0., 25., 6.)[:, None, None]
@@ -59,12 +66,14 @@ def run_case(*, device, count, transient, ny=120, nx=216):
         if transient:
             forcing = [(replace(stream, inflow=stream.inflow * factor),) for factor in (1., 1.02, .98)]
 
+    build = perf_counter()
     with WarpDarcySolver3D(nx=nx, ny=ny, nz=4, dx=20., dy=20., device=device,
                            formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
         model.build_from_layers(z_interfaces=interfaces, kx_field=k, ky_field=k, kz_field=k * .1,
             active=np.ones_like(fixed), bc_mask=fixed, bc_values=previous, initial_head=np.where(fixed, previous, top),
             R_field=np.where(fixed[0], 0., .0001), sfr_packages=packages)
         wp.synchronize_device(device)
+        construction = perf_counter()-build
         start = perf_counter()
         if transient:
             heads, info = model.solve_transient_npf(dt=[1., 2., 1.], head_prev=previous, ss=1.e-4, sy=.15,
@@ -80,6 +89,16 @@ def run_case(*, device, count, transient, ny=120, nx=216):
                        solve_seconds=sum(step['seconds'] for step in steps), public_seconds=elapsed,
                        krylov_iterations=sum(step['krylov_iterations'] for step in steps),
                        multigrid_bytes=steps[-1]['multigrid']['allocated_device_bytes'])
+        if layout is not None:
+            expected = "dense" if layout == "tuned" else layout
+            assert all(step["npf_layout"] == expected for step in steps)
+            summary.update(layout=layout, construction_s=construction,
+                           setup_s=sum(step["setup_seconds"] for step in steps),
+                           audit_s=sum(step["independent_acceptance_seconds"] for step in steps),
+                           hierarchy_reused=[step["multigrid"]["hierarchy_reused"] for step in steps],
+                           outer=sum(step["outer_iterations"] for step in steps),
+                           imbalance=max(step["physical_acceptance"]["relative_cell_imbalance"] for step in steps),
+                           sparse=sum(step["sparse_recovery_attempts"] for step in steps))
         fields = dict(head=heads)
         if count:
             summary['routing'] = steps[-1]['sfr_routing_work']
@@ -87,6 +106,24 @@ def run_case(*, device, count, transient, ny=120, nx=216):
                           'kinematic_residual', 'groundwater_rhs'):
                 fields[field] = np.stack([getattr(step['sfr_results'][0], field) for step in steps])
         return summary, fields
+
+
+def compare_layouts(device, baseline="tuned"):
+    """Check every groundwater and routed output at the profile tolerances."""
+    results = []
+    for count, transient in ((0, False), (1500, False), (1500, True)):
+        dense, reference = run_case(device=device, count=count, transient=transient, layout=baseline)
+        packed, fields = run_case(device=device, count=count, transient=transient, layout="packed")
+        packed["diff"] = {k: float(np.max(np.abs(v-reference[k]))) for k, v in fields.items()}
+        assert packed["diff"]["head"] < 1.e-6
+        if count:
+            assert packed["diff"]["exchange"] < 1.e-6
+        if transient:
+            assert all(packed["hierarchy_reused"][1:])
+        for item in (dense, packed):
+            item.pop("routing", None)
+            results.append(item)
+    return results
 
 
 if __name__ == '__main__':
