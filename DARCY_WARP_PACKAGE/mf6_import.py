@@ -1679,7 +1679,15 @@ def _import_solver_options(*, model, device, precision, solver_options):
     if "final_budget_relative_tol" in overrides and "npf_final_relative_tolerance" not in overrides:
         options.pop("npf_final_relative_tolerance", None)
     options.update(overrides)
-    if options.get("npf_preconditioner") in (None, "kcycle"):
+    # Opt-in FP64 packed solves supply their own hierarchy. Preserve explicit
+    # Krylov, cycle, line and mixed-precision requests, including on replay.
+    packed_profile = (precision == "float64" and options.get("npf_layout") == "packed"
+                      and not override_cycle and options.get("npf_kcycle_controls") is None
+                      and options.get("npf_preconditioner") in (None, "kcycle"))
+    if packed_profile:
+        if "npf_krylov_method" not in overrides:
+            options.pop("npf_krylov_method", None)
+    elif options.get("npf_preconditioner") in (None, "kcycle"):
         if options.get("npf_kcycle_controls") is None:
             multigrid = dict(saved["multigrid"],
                 preconditioner_precision="float32" if precision == "mixed_fast" else "float64",

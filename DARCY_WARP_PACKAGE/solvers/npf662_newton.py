@@ -1308,7 +1308,8 @@ class NPF662Workspace:
         if not self.reuse_trial_state:
             wp.copy(dest=self.head,src=self.trial)
             return self.evaluate(trial=False,linearize=True)
-        if wp.get_device(ident=self.device).is_cuda and not self.commit_graph_failed:
+        if (wp.get_device(ident=self.device).is_cuda and not self.commit_graph_failed
+                and (not getattr(self.multigrid, 'packed', False) or self.multigrid.controls.use_cuda_graph)):
             if self.commit_graph is None:
                 try:
                     with wp.ScopedCapture(device=self.device) as capture:
@@ -2074,7 +2075,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             workspace.flexible.invalidate_graphs()
         workspace.multigrid.close()
         workspace.multigrid = None
-    if packed and workspace.cpu and workspace.active_rows.size == 0 and workspace.free_count < workspace.n / 2:
+    if (packed and workspace.cpu and workspace.active_rows.size == 0
+            and workspace.free_count < workspace.n / 2):
         rows = np.flatnonzero(workspace.active_snapshot).astype(np.int32)
         workspace.active_rows = wp.array(rows, dtype=wp.int32, device=workspace.device)
     if npf_preconditioner=='kcycle' and not packed:
@@ -3112,7 +3114,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         result['jacobian_vector_products'] += sum(
             row['iterations'] for row in linear_history if row.get('method') == 'PCG')
         result.update(preconditioner='saturated Galerkin V-cycle on free cells',
-            multigrid=dict(controls=asdict(mg.controls), smoother='red_black', cycle_kind='v',
+            multigrid=dict(controls=dict(levels=mg.controls.levels, use_cuda_graph=mg.controls.use_cuda_graph),
+                smoother='red_black', cycle_kind='v', coarse_gain=mg.coarse_gain,
+                storage_order='direction_major' if mg.direction_major else 'cell_major',
+                vertical_pass_through='diagonal preconditioner, exact Jacobian' if workspace.has_vertical_links else None,
                 coefficient_state='saturated', precision='float64',
                 dimensions=[list(level.shape) for level in mg.levels],
                 unknowns=[level.n for level in mg.levels], actual_levels=len(mg.levels),

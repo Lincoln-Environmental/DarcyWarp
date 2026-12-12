@@ -14,8 +14,8 @@ def _action(level, vector):
     return level.diag.numpy()*vector - np.sum(level.weights.numpy()*neighbours, axis=1)
 
 
-@pytest.mark.parametrize("nz", [1, 3])
-def test_galerkin_and_symmetric_inverse(nz):
+@pytest.mark.parametrize("nz,direction_major", [(1, False), (3, False), (3, True)])
+def test_galerkin_and_symmetric_inverse(nz, direction_major):
     # Odd extents, holes, two separate components, anisotropy, CHD rows.
     shape = (nz, 19, 27)
     grid = np.arange(np.prod(shape)).reshape(shape)
@@ -37,7 +37,7 @@ def test_galerkin_and_symmetric_inverse(nz):
     w = SimpleNamespace(active_snapshot=active, fixed_snapshot=fixed, shape=shape, device="cpu",
                         c0=wp.array(c, device="cpu"), left=wp.array(left, device="cpu"),
                         right=wp.array(right, device="cpu"), previous_operator_tangent=wp.array(anchor, device="cpu"))
-    mg = PackedHierarchy(w, NPF662KCycleControls())
+    mg = PackedHierarchy(w, NPF662KCycleControls(), direction_major=direction_major)
     assert mg.invalid_count == 0
     assert len(mg.levels) >= 3
     u = rng.normal(size=rows.size)
@@ -160,7 +160,7 @@ def test_history_refresh_and_rebinding():
         np.testing.assert_allclose(h, baseline, atol=1.e-7, rtol=0.)
 
 
-def test_pass_through_fallback():
+def test_pass_through_link_keeps_exact_action():
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     shape = (3, 1, 2)
     active = np.ones(shape, dtype=bool)
@@ -168,16 +168,18 @@ def test_pass_through_fallback():
     fixed = np.zeros_like(active)
     fixed[:, :, 0] = active[:, :, 0]
     head = np.broadcast_to(np.array([4., 3., 2.])[:, None, None], shape).copy()
+    initial = head.copy()
+    initial[0, 0, 1] = 3.7
     k = np.ones(shape)
     z = np.broadcast_to(np.arange(3., -1., -1.)[:, None, None], (4, 1, 2)).copy()
     with WarpDarcySolver3D(nx=2, ny=1, nz=3, dx=1., dy=1., device="cpu",
                            formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle") as model:
         model.build_from_layers(z_interfaces=z, kx_field=k, ky_field=k, kz_field=k, active=active,
-                                pass_through=~active, bc_mask=fixed, bc_values=head, initial_head=head)
+                                pass_through=~active, bc_mask=fixed, bc_values=head, initial_head=initial)
         h, info = model.solve(npf_layout="packed", acceptance_mode="independent")
         dense, baseline = model.solve(acceptance_mode="independent")
         assert info["converged"] and baseline["converged"]
-        assert info["npf_layout"] == "dense" and "pass-through" in info["layout_reason"]
+        assert info["npf_layout"] == "packed" and info["krylov_method"] == "FGMRES"
         np.testing.assert_allclose(h, dense, atol=1.e-10)
 
 
@@ -201,3 +203,64 @@ def test_packed_cuda(graphs):
             op.close()
     for cpu, gpu in zip(*results, strict=True):
         np.testing.assert_allclose(cpu, gpu, atol=5.e-8, rtol=1.e-6)
+
+
+@pytest.mark.parametrize("initial", [-.2, 1.e-8])
+def test_dry_source_safeguards(initial):
+    from DARCY_WARP_PACKAGE.validation.npf662_benchmark_cases import make_layered_dry_source
+    case = make_layered_dry_source(initial=initial)
+    for layout in ("dense", "packed"):
+        head, info = _solve(case, unconfined=True, npf_layout=layout)
+        assert info["converged"] and info["independent_acceptance"]["local_balance_valid"]
+        # The linear branch of the smoothed upstream fraction is
+        # (h-eps)/(2*(1-eps)). Solve (8/3)*fraction*h = 1 exactly.
+        eps = 1.e-6
+        expected = .5*(eps + np.sqrt(eps**2 + 3.*(1.-eps)))
+        np.testing.assert_allclose(head[0, 0, 0], expected, atol=1.e-9, rtol=0.)
+        if initial < 0.:
+            attempts = info["outer_history"][0]["attempts"]
+            assert any(item.get("zero_rows") for item in attempts)
+
+
+def test_isolated_equation_and_layout_selection():
+    from working_tests.validate_npf662_confined import make_gpu_model
+    case = _case("disconnected", nz=1, ny=65, nx=80)
+    with make_gpu_model(case=case, device="cpu") as model:
+        _, info = model.solve(npf_layout="auto", npf_preconditioner="kcycle")
+        assert info["npf_layout"] == "packed" and info["converged"]
+        _, info = model.solve(npf_layout="packed", npf_kcycle_controls=NPF662KCycleControls(
+            cached_line_factors=True, preconditioner_precision="float32"))
+        assert info["npf_layout"] == "dense" and "mixed precision" in info["layout_reason"]
+        with pytest.raises(ValueError, match="npf_layout"):
+            model.solve(npf_layout="invalid")
+    case = _case("x", nz=1, ny=3, nx=5)
+    case.active[:, :, [1, 3]] = 0
+    case.source[0, 1, 2] = .1
+    with pytest.raises(ValueError, match="Ungrounded"):
+        _solve(case, npf_layout="packed")
+
+
+def test_transient_mf6_mixed(pinned_mf6, tmp_path):
+    from dataclasses import replace
+    from DARCY_WARP_PACKAGE.validation.npf662_transient_mf6 import run_transient_mf6
+    from working_tests.validate_npf662_confined import make_gpu_model
+    base = _case("masked")
+    types = np.zeros_like(base.active)
+    types[0] = 1
+    case = replace(base, cell_type=types, top=9.6, initial=base.values.copy())
+    schedule = [.8, 1.2, .6]
+    arrays, result = run_transient_mf6(case=case, directory=tmp_path/"mf6", executable=pinned_mf6,
+        source_factors=schedule, dt=.25, ss=.001, sy=.16, executable_sha256=None,
+        head_tolerance=1.e-11, residual_tolerance=1.e-10)
+    assert result["passed"]
+    with make_gpu_model(case=case, device="cpu") as model:
+        h, history = model.solve_transient_npf(dt=.25, head_prev=case.initial, ss=.001, sy=.16,
+            source_factors=schedule, npf_layout="packed", top_elevation=case.top,
+            npf_cell_type=types, unconfined=True, acceptance_mode="independent",
+            npf_final_relative_tolerance=1.e-10)
+        assert history["converged"] and len(history["periods"]) == len(schedule)
+        assert all(step["npf_layout"] == "packed" for step in history["periods"])
+        mask = case.active != 0
+        error = np.max(np.abs(h[:, mask]-arrays["heads"][:, mask]))
+        print("Transient MF6 maximum head error", error)
+        assert error < 1.e-7

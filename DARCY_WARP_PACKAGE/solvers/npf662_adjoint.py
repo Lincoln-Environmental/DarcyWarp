@@ -428,6 +428,7 @@ class NPFLinearization:
         wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
         mg = self.w.multigrid
         packed = getattr(mg, 'packed', False)
+        self.device_arnoldi = self.w.device_arnoldi
         self.fgmres_graphs = packed and self.w.fgmres_graphs and self.streams is None
         if packed:
             binding = (reverse, self.dl.ptr, self.dr.ptr, self.diagonal.ptr, id(mg))
