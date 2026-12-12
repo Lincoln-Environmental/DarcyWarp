@@ -10,7 +10,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
         streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
-        dry_reaches=False, depth_control=False):
+        dry_reaches=False, depth_control=None, multiple=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -75,7 +75,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         routing = {}
         diversions = ()
         if storage:
-            routing["storage_weight"] = .65
+            routing["storage_weight"] = 1. if depth_control == "wet_inlet" else .65
             d["sfr_previous"] = rng.normal(size=(n, 2))*.09
             if depth_control:
                 d["sfr_previous"].fill(0.)
@@ -86,7 +86,8 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                 d["sfr_previous_depth"] = np.zeros((n, 2))
                 d["sfr_previous_depth"][0] = [.45, .22]
                 multiplier = 1.7*np.sqrt(.002)/.03
-                previous[0] = multiplier*(perturb*d["sfr_previous_depth"][0])**(5./3.)
+                baseline = np.array([1. if depth_control == "wet_inlet" else 0., 0.])
+                previous[0] = multiplier*(baseline+perturb*d["sfr_previous_depth"][0])**(5./3.)
             if dry_start:
                 previous[0, 0] = 0.
         if structures:
@@ -130,7 +131,29 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         network = SFRNetwork(reaches=reaches, connections=links, diversions=diversions)
         package = SFRPackage(network=network, inflow=inputs[:, 0], lateral=inputs[:, 1],
                              rainfall=inputs[:, 2], depth_tolerance=1.e-12, **routing)
-        stresses.update(sfr_packages=(package,))
+        networks = [package]
+        if multiple:
+            # A steady-only tributary and a second transient stream share
+            # groundwater cells with the original six-reach network.
+            for count in (2, 3):
+                delta = rng.normal(size=(count, 5))*[.03, .01, .01, .002, .001]
+                source = [.4, .05, .02, .018, .025]+perturb*delta
+                d["sfr"] = np.vstack((d["sfr"], delta))
+                evap = rng.normal(size=count)*.001
+                d["sfr_evaporation"] = np.r_[d["sfr_evaporation"], evap]
+                d["sfr_stage"] = np.r_[d["sfr_stage"], np.zeros(count)]
+                tributary = [Reach(1., 1.2, 6.8-.07*i, .4, source[i, 3], .005, source[i, 4],
+                                   (0, 1, 1+i)) for i in range(count)]
+                edges = [(j, j+1, 1.) for j in range(count-1)]
+                branch = SFRNetwork(reaches=tributary, connections=edges)
+                networks.append(SFRPackage(network=branch, inflow=source[:, 0], lateral=source[:, 1],
+                                           rainfall=source[:, 2], evaporation=.01+perturb*evap,
+                                           storage_weight=.8 if count == 3 else None,
+                                           depth_tolerance=1.e-12))
+            dhistory = rng.normal(size=(3, 2))*.05
+            d["sfr_previous"] = np.vstack((d["sfr_previous"], dhistory))
+            history = 1.+perturb*dhistory
+        stresses.update(sfr_packages=tuple(networks))
     s.build_from_layers(z_interfaces=z, kx_field=k[..., 0], ky_field=k[..., 1], kz_field=k[..., 2],
                         active=active, bc_mask=fixed, bc_values=h+perturb*d["fixed"], initial_head=h,
                         rhs=(src+perturb*d["source"])*active*~fixed,
@@ -141,7 +164,12 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     if storage:
         from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
         initial = ChannelState(upstream=previous[:, 0], downstream=previous[:, 1], network_id=network.fingerprint)
-        s.restore_sfr_state(states=(initial,))
+        states = [initial]
+        if multiple:
+            extra = ChannelState(upstream=history[:, 0], downstream=history[:, 1],
+                                 network_id=branch.fingerprint)
+            states.extend((None, extra))
+        s.restore_sfr_state(states=states)
     if transient:
         options.update(transient=True, dt=dt, head_prev=h+.08+perturb*d["previous"],
                        ss=.0009+perturb*d["ss"], sy=.15+perturb*d["sy"])
@@ -188,7 +216,9 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         if not packages:
             exchanges["ghb"] = (w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy()
         router = w.sfr_routers[0]
-        exchanges["sfr"] = np.column_stack((router.depth.numpy(), router.outflow.numpy(), router.exchange.numpy()))
+        exchanges["sfr"] = np.vstack([
+            np.column_stack((route.depth.numpy(), route.outflow.numpy(), route.exchange.numpy()))
+            for route in w.sfr_routers])
         if dry_reaches:
             stream = exchanges["sfr"]
             np.testing.assert_array_equal(stream[0], 0.)
@@ -197,7 +227,9 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
             assert stream[3, 0] == 0. and 0. < stream[4, 0] < 1.e-5
         if storage:
             channel = s.sfr_state()[0]
-            exchanges["sfr_state"] = np.column_stack((channel.upstream, channel.downstream))
+            exchanges["sfr_state"] = np.vstack([
+                np.column_stack((state.upstream, state.downstream))
+                for state in s.sfr_state() if state is not None])
             print("Courant", router.diagnostics.numpy()[:, 2].min(), router.diagnostics.numpy()[:, 2].max())
     y = np.concatenate([heads[active], fluxes.ravel(), *[a.ravel() for a in exchanges.values()]])
     if not gradients:

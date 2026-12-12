@@ -100,8 +100,8 @@ all reduction regimes, two barrier orientations, GHB and hydraulic fields.
 
 ## Routed streams
 
-One device-routed SFR network can exchange water with a steady or transient
-NPF aquifer. Wide and tabular sections are supported. Supply, exchange and discharge propagate
+Multiple device-routed SFR networks can exchange water with the same steady
+or transient NPF aquifer. Wide and tabular sections are supported. Supply, exchange and discharge propagate
 through the full reach graph. Distributaries use the authored fractions.
 Repeated groundwater-cell indices accumulate exchange. Pass an `sfr` field
 of shape (reaches, 5) with columns for external inflow, runoff, rainfall
@@ -111,6 +111,14 @@ and aquifer-to-stream exchange. Use the same columns for `boundary_forcing`.
 Stage has the depth derivative at fixed bed elevation. Stream depletion can
 be formed by differencing discharges and their derivatives from two
 independent pumping scenarios sharing the parameterisation.
+
+Pack reaches in solver package order and within each package in native
+reach order. `sfr_evaporation` and `sfr_stage` follow this same order, with
+unused stage rows inactive. Concatenate diversion entries separately. Only
+storage-enabled packages contribute rows to the two-column history and
+endpoint tables. Device views share the packed buffers. Each network has
+its own routing graph while all exchanges sharing a groundwater cell enter
+the same physical tangent or transpose solve.
 
 Let u be upstream flow, l lateral inflow, d depth, Q Manning discharge and
 g the signed stream gain. For wet wide rectangular flow the accepted balance
@@ -207,6 +215,11 @@ with a dry upstream arm, depleted fixed stage, runoff-fed zero inlet and
 shallow wetted section gave stream errors of 1.12e−8 without channel storage
 and 9.24e−9 with storage. A one-sided full-forward test at zero previous
 discharge gave 3.26e−8 relative error for the hydraulic depth control.
+The low Courant version with a wet inlet and dry outlet gave 2.71e−9.
+An eleven-reach test across three networks sharing cells used one
+steady-only package between two transient packages. Its relative stream
+error was 7.97e−9 and its transpose discrepancy was 3.16e−13 after
+checkpoint restoration.
 
 The six-reach test checks two merging arms and a repeated cell. Relative
 directional errors for the stream outputs at a 1e-4 perturbation were

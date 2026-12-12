@@ -86,8 +86,9 @@ def test_dry_and_depleted_reaches(storage):
     assert np.linalg.norm(fd-tangent) < 1.e-5*np.linalg.norm(fd)
 
 
-def test_dry_storage_depth_direction():
-    options = dict(streams=True, storage=True, dt=4., depth_control=True)
+@pytest.mark.parametrize("dt,depth_control", [(4., "dry_inlet"), (.25, "wet_inlet")])
+def test_dry_storage_depth_direction(dt, depth_control):
+    options = dict(streams=True, storage=True, dt=dt, depth_control=depth_control)
     base, tangent = run(**options, gradients=True, restore=True)
     # A dry endpoint can only become wetter. Use extrapolated one-sided
     # full forwards rather than a physically invalid negative depth.
@@ -98,3 +99,16 @@ def test_dry_storage_depth_direction():
     assert np.linalg.norm(tangent[-30:]) > .01
     print("Dry storage depth relative error", np.linalg.norm((fd-tangent)[-30:])/np.linalg.norm(fd[-30:]))
     assert np.linalg.norm((fd-tangent)[-30:]) < 1.e-5*np.linalg.norm(fd[-30:])
+
+
+def test_shared_cells_multiple_stream_networks():
+    options = dict(streams=True, structures=True, storage=True, multiple=True, dt=4.)
+    _, tangent = run(**options, gradients=True, restore=True)
+    step = 1.e-4
+    fd = (run(**options, perturb=step)-run(**options, perturb=-step))/(2.*step)
+    # Eleven reaches across three packages, nine with endpoint storage.
+    count = 11*3+9*2
+    error = np.linalg.norm((fd-tangent)[-count:])/np.linalg.norm(fd[-count:])
+    print("Multiple network relative error", error)
+    assert error < 1.e-5
+    assert np.linalg.norm(fd-tangent) < 1.e-5*np.linalg.norm(fd)

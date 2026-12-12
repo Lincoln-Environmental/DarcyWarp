@@ -261,10 +261,10 @@ class NPFLinearization:
         # Always request the physical derivatives at the final accepted head.
         self._clear_streams()
         if w.has_sfr:
-            from .npf662_sfr_adjoint import ReachState, StreamActions, entry_channel
-            with entry_channel(w) as (package, router):
+            from .npf662_sfr_adjoint import StreamActions, StreamState, entry_channel
+            with entry_channel(w) as pairs:
                 w.evaluate(trial=False, linearize=True, ordered=True)
-                self.streams = StreamActions(self, ReachState(package, router))
+                self.streams = StreamActions(self, StreamState(pairs))
         else:
             w.evaluate(trial=False, linearize=True, ordered=False)
             self.diagonal = w.operator_tangent
@@ -293,9 +293,9 @@ class NPFLinearization:
 
         streams = None
         if self.streams is not None:
-            from .npf662_sfr_adjoint import ReachState, entry_channel
-            with entry_channel(w) as (package, router):
-                streams = ReachState(package, router, snapshot=True)
+            from .npf662_sfr_adjoint import StreamState, entry_channel
+            with entry_channel(w) as pairs:
+                streams = StreamState(pairs, snapshot=True)
         return StepState(self, self.solver._session.face_revision, saved(w.head),
                          saved(w.storage_previous) if w.transient else self.empty,
                          saved(w.storage_ss) if w.transient else self.empty,
@@ -383,7 +383,7 @@ class NPFLinearization:
                                                 absolute_tolerance=self.rtol*norm)
         self.diagnostics = dict(self.krylov.last_info, transpose=reverse, preconditioner="K-cycle")
         if self.streams is not None:
-            self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_history is not None
+            self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_dry
         if not np.isfinite(error) or error > target:
             raise ArithmeticError(f"NPF derivative FGMRES failed after {used} columns ({error} > {target})")
 

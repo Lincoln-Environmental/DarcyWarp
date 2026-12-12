@@ -5,7 +5,7 @@ Only reach-local slopes are retained. The same DAG as the physical solve
 propagates inlet perturbations downstream and outlet cotangents upstream.
 The Newton preconditioner includes local leakage, not this routed coupling.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import numpy as np
 import warp as wp
@@ -23,17 +23,16 @@ wp.set_module_options({"enable_backward": False, "fuse_fp": False})
 @contextmanager
 def entry_channel(workspace):
     """Bind physical entry histories for re-evaluation, always restore acceptance."""
-    if len(workspace.sfr_routers) != 1:
-        raise ValueError("Native SFR derivatives require a single routing package")
-    package, router = next(iter(workspace._sfr_geometry.values()))
-    if router.host_router is not None:
-        raise ValueError("SFR derivatives require the device route")
-    accepted = router.resident_state
-    try:
-        router.update_channel(previous=package.previous, timestep=package.timestep)
-        yield package, router
-    finally:
-        router.update_channel(previous=accepted, timestep=package.timestep)
+    pairs = tuple(workspace._sfr_geometry.values())
+    if tuple(router for package, router in pairs) != workspace.sfr_routers:
+        raise RuntimeError("Routing workspace package order changed")
+    with ExitStack() as restore:
+        for package, router in pairs:
+            if router.host_router is not None:
+                raise ValueError("SFR derivatives require the device route")
+            restore.callback(router.update_channel, previous=router.resident_state, timestep=package.timestep)
+            router.update_channel(previous=package.previous, timestep=package.timestep)
+        yield pairs
 
 
 @wp.kernel
@@ -534,8 +533,19 @@ class ReachState:
                        package.max_iterations]
 
 
-class StreamActions:
-    def __init__(self, op, state, *, restored=False):
+class StreamState:
+    """The entry channel histories belong to the same groundwater step."""
+
+    def __init__(self, pairs, *, snapshot=False):
+        self.packages = tuple(ReachState(package, router, snapshot=snapshot) for package, router in pairs)
+        self.memory_bytes = sum(state.memory_bytes for state in self.packages)
+
+
+class _NetworkActions:
+    """One network sweep using views into the shared packed controls."""
+
+    def __init__(self, op, state, buffers, package_index):
+        self.package_index = package_index
         w = op.w
         dev = self.device = wp.get_device(w.device)
         n = state.count
@@ -550,43 +560,18 @@ class StreamActions:
         self.fixed_history = partial.fixed_history if fixed else None
         self.invalid = invalid
         if failure:
-            raise ValueError(f"SFR requires converged reaches with nonsingular slopes. Check reach {failure-1}")
+            raise ValueError(f"SFR needs a converged, nonsingular root in package {package_index}, reach {failure-1}")
         # CPU Warp executes the ordered lanes serially as in SFRRouter.
         # CUDA dependencies require a launch boundary between graph levels.
         levels = state.levels
         if dev.is_cpu:
             levels = [np.concatenate(levels)]
         self.order = [wp.array(level, dtype=wp.int32, device=dev) for level in levels]
-        b = self.buffers = RoutingBuffers()
-        b.flux = wp.zeros((n, 3), dtype=wp.float64, device=dev)
-        b.routed = wp.empty_like(state.outflow)
-        b.diverted = wp.empty_like(state.connections.diversion_rates)
-        b.control = wp.zeros((n, 5), dtype=wp.float64, device=dev)
-        b.evaporation = wp.zeros_like(state.outflow)
-        b.stage = wp.zeros_like(state.outflow)
-        b.diversion = wp.zeros_like(state.connections.diversion_rates)
-        b.previous = wp.zeros((n if state.storage else 0, 2), dtype=wp.float64, device=dev)
-        b.invalid = self.invalid
-        b.previous_depth = wp.zeros_like(b.previous)
-        b.endpoint = wp.zeros_like(b.previous)
-        self.outputs = {"sfr": b.flux}
-        op.fields["sfr"] = b.control
-        op.fields["sfr_evaporation"] = b.evaporation
-        if state.fixed_stage:
-            op.fields["sfr_stage"] = b.stage
-        if b.diversion.size:
-            op.fields["sfr_diversion"] = b.diversion
-        if b.previous.size:
-            op.fields["sfr_previous"] = b.previous
-            if state.transient:
-                op.fields["sfr_previous_depth"] = b.previous_depth
-            self.outputs["sfr_state"] = b.endpoint
-        self.inputs = [state.mapping, state.connections, partial, w.free, w.scale, b]
-        if restored:
-            return
-        op.diagonal = wp.empty_like(w.operator_tangent)
-        wp.launch(_remove_local, dim=w.n, device=dev,
-                  inputs=[w.operator_tangent, w.sfr_cells, w.sfr_slots, op.diagonal])
+        self.buffers = buffers
+        buffers.invalid = self.invalid
+        buffers.routed = wp.empty_like(state.outflow)
+        buffers.diverted = wp.empty_like(state.connections.diversion_rates)
+        self.inputs = [state.mapping, state.connections, partial, w.free, w.scale, buffers]
 
     def apply(self, x, y, *, mode, reverse):
         check = mode == 1 and not reverse and self.fixed_history is not None
@@ -601,4 +586,77 @@ class StreamActions:
         if check:
             failure = int(self.invalid.numpy()[0])
             if failure:
-                raise ValueError(f"Cannot perturb dry SFR history at reach {failure-1} in this direction")
+                raise ValueError(f"Cannot perturb dry SFR history at reach {failure-1} in package {self.package_index}")
+
+
+class StreamActions:
+    """All networks share one aquifer operator and a single Krylov solve.
+
+    Reach, diversion and storage tables are each packed in package order.
+    A package without channel storage contributes no rows to the history table.
+    """
+
+    def __init__(self, op, state, *, restored=False):
+        w = op.w
+        dev = w.device
+        n = sum(part.count for part in state.packages)
+        nh = sum(part.count for part in state.packages if part.storage)
+        nd = sum(part.connections.diversion_rates.size for part in state.packages)
+        control = wp.zeros((n, 5), dtype=wp.float64, device=dev)
+        evaporation = wp.zeros(n, dtype=wp.float64, device=dev)
+        stage = wp.zeros_like(evaporation)
+        diversion = wp.zeros(nd, dtype=wp.float64, device=dev)
+        previous = wp.zeros((nh, 2), dtype=wp.float64, device=dev)
+        previous_depth = wp.zeros_like(previous)
+        endpoint = wp.zeros_like(previous)
+        flux = wp.zeros((n, 3), dtype=wp.float64, device=dev)
+        self.outputs = {"sfr": flux}
+        op.fields["sfr"] = control
+        op.fields["sfr_evaporation"] = evaporation
+        if any(part.fixed_stage for part in state.packages):
+            op.fields["sfr_stage"] = stage
+        if nd:
+            op.fields["sfr_diversion"] = diversion
+        if nh:
+            op.fields["sfr_previous"] = previous
+            if any(part.transient for part in state.packages):
+                op.fields["sfr_previous_depth"] = previous_depth
+            self.outputs["sfr_state"] = endpoint
+
+        self.networks = []
+        start = history = edge = 0
+        for index, part in enumerate(state.packages):
+            stop = start+part.count
+            count = part.connections.diversion_rates.size
+            b = RoutingBuffers()
+            b.control = control[start:stop]
+            b.evaporation = evaporation[start:stop]
+            b.stage = stage[start:stop]
+            b.flux = flux[start:stop]
+            b.diversion = diversion[edge:edge+count] if count else op.empty
+            if part.storage:
+                end = history+part.count
+                b.previous = previous[history:end]
+                b.previous_depth = previous_depth[history:end]
+                b.endpoint = endpoint[history:end]
+                history = end
+            else:
+                empty = wp.empty((0, 2), dtype=wp.float64, device=dev)
+                b.previous = empty
+                b.previous_depth = empty
+                b.endpoint = empty
+            self.networks.append(_NetworkActions(op, part, b, index))
+            start = stop
+            edge += count
+        self.fixed_dry = any(network.fixed_history is not None for network in self.networks)
+        if restored:
+            return
+        # stream_cell contains *all* packages' local slopes. Remove them
+        # once before applying the fully routed actions in the Krylov loop.
+        op.diagonal = wp.empty_like(w.operator_tangent)
+        wp.launch(_remove_local, dim=w.n, device=dev,
+                  inputs=[w.operator_tangent, w.sfr_cells, w.sfr_slots, op.diagonal])
+
+    def apply(self, x, y, *, mode, reverse):
+        for network in self.networks:
+            network.apply(x, y, mode=mode, reverse=reverse)
