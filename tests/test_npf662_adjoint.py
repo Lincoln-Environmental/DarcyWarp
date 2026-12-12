@@ -1,0 +1,28 @@
+"""K-cycle tangent and physical transpose on the production NPF solver."""
+import numpy as np
+import pytest
+import warp as wp
+
+from working_tests.npf_adjoint import run
+
+
+@pytest.mark.parametrize("convertible,transient", [(True, False), (True, True), (False, True)])
+def test_accepted_step(convertible, transient):
+    opts = dict(convertible=convertible, transient=transient)
+    base, v = run(gradients=True, **opts)
+    errors = []
+    for size in (1.e-3, 1.e-4):
+        plus = run(perturb=size, **opts)
+        minus = run(perturb=-size, **opts)
+        errors.append(np.linalg.norm(plus-base-size*v))
+        relative = np.linalg.norm((plus-minus)/(2.*size)-v)/np.linalg.norm(v)
+        print("Directional relative error", relative)
+        assert relative < 1.e-5
+    assert errors[1] < .03*errors[0]
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+def test_cuda():
+    for cpu, cuda in zip(run(gradients=True), run(device="cuda", gradients=True), strict=True):
+        np.testing.assert_allclose(cpu, cuda, atol=5.e-8, rtol=1.e-6)
+

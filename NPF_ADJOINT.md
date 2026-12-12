@@ -1,0 +1,49 @@
+# Native NPF662 derivatives
+
+After a converged K-cycle step, import `NPFLinearization` from
+`DARCY_WARP_PACKAGE.solvers.npf662_adjoint`. Construct `op = NPFLinearization(solver)`.
+Use `dh, dq = op.jvp(direction, face_flows=True)` and
+`gradient = op.vjp(head_weights, face_forcing=flux_weights)`. For a weighted
+least-squares objective seed the VJP with precision times simulated minus
+observed. Call `op.close()` before closing the solver. The operator borrows the
+workspace until the next forward solve. Refresh or rebind after a state change.
+
+Directions are DIS fields. Conductivity and positive-face flow append an x,y,z
+axis. Device inputs use flattened cells and FP64 Warp arrays. Set `device=True`
+for device results. Fields are `conductivity`, `source` (net volumetric inflow),
+`fixed` (CHD), `ghb_head`, `ghb_conductance`, `previous` (old head),
+`ss` and `sy`. For multiple records per cell sum the direct sources from
+`stress_partials` before applying the tangent and scatter their pullbacks
+after applying the adjoint. Convert areal recharge to volume rate first.
+Use one accepted state per step, propagating previous head derivatives backwards
+until a steady step resets history. Model Optimizers implements this replay.
+
+The implicit solves use the final physical balance, endpoint face derivatives,
+storage tangent and the K-cycle as an approximate inverse on both paths.
+FGMRES checks the true row-scaled residual. The transpose is assembled as
+an action on both directed face contributions before row scaling.
+A single scalar gradient needs one linear solve, independent of field count.
+The derivative is local to the accepted active set. Check perturbations near
+switches. Routed streams, hydraulic barriers and reduced wells are outside
+this interface. No EVT input control or stream discharge derivative is certified.
+
+## Reproduction and measured scope
+
+Run `python -m pytest tests/test_npf662_adjoint.py -s` then
+`python working_tests/npf_adjoint.py` with this checkout importable. On Warp
+1.17 CPU, two layers with heterogeneous anisotropic K, inactive cells, CHD,
+GHB, distributed forcing and pumping, joint heads and face discharges had
+relative directional differences of 5.63e-7 (convertible steady), 5.58e-7
+(convertible transient) and 1.41e-9 (confined transient) at a perturbation of
+1e-4. The 2 × 48 × 96 transient case gave these single warmed measurements
+in seconds. Total includes forward, binding and reverse. The benchmark counts
+dense field slots including masked and prescribed entries.
+
+| Case | Build | Forward | Bind | Tangent | Reverse | Total | Reverse iterations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Confined | .0064 | .386 | .0019 | .198 | .205 | .592 | 24 |
+| Convertible | .0078 | .457 | .0025 | .286 | .300 | .760 | 35 |
+
+These figures exclude transient trajectory replay. CUDA parity requires the
+hardware-gated test. No changes to solver defaults or forward acceptance.
+

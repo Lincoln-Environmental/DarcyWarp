@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Matrix-free differentiation of a converged K-cycle NPF662 step.
+
+The workspace is borrowed until the next forward solve. Nothing here changes
+the equation, nonlinear acceptance test or corrected Newton iterates.
+"""
+
+import numpy as np
+import warp as wp
+
+from . import npf662_kernels as hydraulic
+from .npf662_fgmres import RestartedFGMRES3D
+
+
+@wp.kernel(enable_backward=False)
+def _transpose(x: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+               free: wp.array(dtype=wp.int32), left: wp.array2d(dtype=wp.int32),
+               right: wp.array2d(dtype=wp.int32), dl: wp.array2d(dtype=wp.float64),
+               dr: wp.array2d(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
+               scale: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    if free[i] == 0:
+        out[i] = x[i]
+        return
+    # Solve D^-1 A^T u = D^-1 g. This is NOT (D^-1 A)^T u = D^-1 g.
+    v = diagonal[i] * x[i]
+    for axis in range(3):
+        j = right[i, axis]
+        if j >= 0:
+            jump = x[i]
+            if free[j] != 0:
+                jump -= x[j]
+            v += dl[i, axis] * jump
+        k = left[i, axis]
+        if k >= 0:
+            jump = -x[i]
+            if free[k] != 0:
+                jump += x[k]
+            v += dr[k, axis] * jump
+    out[i] = v / scale[i]
+
+
+@wp.kernel
+def _faces(right: wp.array2d(dtype=wp.int32), q: wp.array2d(dtype=wp.float64),
+           c0: wp.array2d(dtype=wp.float64), dl: wp.array2d(dtype=wp.float64),
+           dr: wp.array2d(dtype=wp.float64), thickness: wp.array(dtype=wp.float64),
+           k: wp.array2d(dtype=wp.float64), dx: wp.float64, dy: wp.float64,
+           dk: wp.array2d(dtype=wp.float64), dh: wp.array(dtype=wp.float64),
+           dq: wp.array2d(dtype=wp.float64)):
+    i = wp.tid()
+    for axis in range(3):
+        j = right[i, axis]
+        change = wp.float64(0.)
+        if j >= 0:
+            ri = thickness[i] / (dx*dy)
+            rj = thickness[j] / (dx*dy)
+            if axis < 2:
+                ratio = wp.where(axis == 0, dx/dy, dy/dx)
+                ri = ratio / thickness[i]
+                rj = ratio / thickness[j]
+            direct = wp.float64(.5) * q[i, axis] * c0[i, axis] * (
+                ri * dk[i, axis] / (k[i, axis]*k[i, axis])
+                + rj * dk[j, axis] / (k[j, axis]*k[j, axis]))
+            change = dl[i, axis]*dh[i] + dr[i, axis]*dh[j] + direct
+        dq[i, axis] = change
+
+
+@wp.kernel
+def _balance(left: wp.array2d(dtype=wp.int32), free: wp.array(dtype=wp.int32),
+             fixed: wp.array(dtype=wp.int32), head: wp.array(dtype=wp.float64),
+             old: wp.array(dtype=wp.float64), bottom: wp.array(dtype=wp.float64),
+             thick: wp.array(dtype=wp.float64), types: wp.array(dtype=wp.int32),
+             ss: wp.array(dtype=wp.float64), sy: wp.array(dtype=wp.float64), factor: wp.float64,
+             ghb: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
+             dq: wp.array2d(dtype=wp.float64), source: wp.array(dtype=wp.float64),
+             dss: wp.array(dtype=wp.float64), dsy: wp.array(dtype=wp.float64),
+             previous: wp.array(dtype=wp.float64), dghb: wp.array(dtype=wp.float64),
+             dstage: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    v = wp.float64(0.)
+    if free[i] != 0:
+        v = source[i]
+        if ghb.shape[0] > 0:
+            v += ghb[i]*dstage[i] + dghb[i]*(stage[i]-head[i])
+        for axis in range(3):
+            v -= dq[i, axis]
+            j = left[i, axis]
+            if j >= 0:
+                v += dq[j, axis]
+        if factor > wp.float64(0.):
+            now = hydraulic.saturation_pair(head[i], bottom[i], thick[i], types[i])
+            prev = hydraulic.saturation_pair(old[i], bottom[i], thick[i], types[i])
+            change = now[0]-prev[0]
+            elastic = now[0]*(head[i]-old[i]) + change*(
+                old[i]-bottom[i]-wp.float64(.5)*thick[i]*(now[0]+prev[0]))
+            storage = ss[i]*(prev[0]+prev[1]*(old[i]-bottom[i]-thick[i]*prev[0]))
+            direct = elastic*dss[i]
+            if types[i] != 0:
+                storage += sy[i]*prev[1]
+                direct += change*dsy[i]
+            v += factor*thick[i]*(storage*previous[i]-direct)
+    out[i] = v
+
+
+@wp.kernel(enable_backward=False)
+def _mask(value: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+          free: wp.array(dtype=wp.int32), scale: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    out[i] = wp.float64(0.)
+    if free[i] != 0:
+        out[i] = value[i] / scale[i]
+
+
+@wp.kernel(enable_backward=False)
+def _prescribe(dst: wp.array(dtype=wp.float64), src: wp.array(dtype=wp.float64),
+               fixed: wp.array(dtype=wp.int32), add: int):
+    i = wp.tid()
+    if fixed[i] != 0:
+        if add != 0:
+            dst[i] += src[i]
+        else:
+            dst[i] = src[i]
+    elif add != 0:
+        dst[i] = wp.float64(0.)
+
+
+def _apply(kernel, constants, controls, result, reverse):
+    # Both kernels are homogeneous linear maps of their last inputs. No
+    # in-place writes and no differentiation of the Newton iteration itself.
+    inputs = [*constants, *controls, result]
+    if reverse:
+        wp.launch(kernel, dim=result.shape[0], device=result.device, inputs=inputs, adjoint=True,
+                  adj_inputs=[*[None]*len(constants), *controls, result])
+    else:
+        wp.launch(kernel, dim=result.shape[0], device=result.device, inputs=inputs)
+
+
+class NPFLinearization:
+    """One accepted head/face-flow state. Refresh after each new solver step.
+
+    Fields have DIS shape (layer,row,column). Append an axis of length three
+    for conductivity and oriented face discharges, ordered x+, y+, z+.
+    Source is volumetric injection, including prescribed WEL or cell recharge.
+    """
+
+    def __init__(self, solver, *, rtol=1.e-11, max_iterations=500, restart=24):
+        if not 0. < rtol < 1. or max_iterations < 1 or restart < 1:
+            raise ValueError("Invalid NPF derivative solver controls")
+        self.rtol = float(rtol)
+        self.max_iterations = int(max_iterations)
+        self.solver = solver
+        self.w = w = self._current()
+        self.n, self.shape, self.device = w.n, w.shape, w.device
+        self.free, self.scale = w.free, w.scale
+        self.device_arnoldi = w.device_arnoldi
+        self.device_tiled = w.device_tiled
+        self.rhs = wp.zeros_like(w.head)
+        self.delta = wp.zeros_like(w.head)
+        self.value = wp.zeros_like(w.head)
+        self.flux = wp.zeros_like(w.q)
+        self.mode = wp.ones(1, dtype=wp.int32, device=w.device)
+        self.counter = wp.zeros(1, dtype=wp.int64, device=w.device)
+        self.empty = wp.empty(0, dtype=wp.float64, device=w.device)
+        self.fields = {key: wp.zeros_like(w.head) for key in (
+            "source", "ss", "sy", "previous", "ghb_conductance", "ghb_head", "fixed")}
+        self.fields["conductivity"] = wp.zeros_like(w.q)
+        self.k = wp.zeros_like(w.q)
+        self.krylov = RestartedFGMRES3D(workspace=self, restart=min(restart, w.free_count or 1))
+        self.diagnostics = {}
+        self.refresh()
+
+    def _current(self):
+        session = self.solver._session
+        holder = getattr(session, "_npf662_workspace_holder", {})
+        w = holder.get("workspace")
+        if w is None or w.closed or w.multigrid is None:
+            raise ValueError("Run a converged native NPF662 K-cycle solve first")
+        if w.has_sfr:
+            raise ValueError("A routed SFR Jacobian is required for this step")
+        if getattr(session, "hfb_entries", None):
+            raise ValueError("Barrier conductivity derivatives are not enabled")
+        return w
+
+    def refresh(self, *, conductivity_changed=True):
+        w = self.w
+        if self._current() is not w:
+            raise RuntimeError("NPF workspace changed. Rebind the derivative to the new solver state")
+        if conductivity_changed:
+            k = np.stack((self.solver._kx_field, self.solver._ky_field, self.solver._kz_field), axis=-1)
+            self.k.assign(k.reshape(-1, 3))
+        # A converged trial can be accepted without another Newton iteration.
+        # Always request the physical derivatives at the final accepted head.
+        w.evaluate(trial=False, linearize=True)
+        self.revision = w.residual_evaluations
+        self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
+                            self.solver.dx, self.solver.dy]
+        self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
+                               w.thickness, w.types, w.storage_ss, w.storage_sy, w.storage_factor,
+                               w.ghb_conductance if w.ghb_conductance is not None else self.empty,
+                               w.ghb_head if w.ghb_head is not None else self.empty]
+
+    def matvec(self, x, y, z, alpha, beta):
+        w = self.w
+        if self.reverse:
+            if alpha != 1. or beta != 0.:
+                raise ValueError("Expected an unaccumulated FGMRES action")
+            wp.launch(_transpose, dim=self.n, device=self.device,
+                      inputs=[x, z, w.free, w.left, w.right, w.dl, w.dr, w.operator_tangent, w.scale])
+        else:
+            wp.launch(hydraulic.jacobian_action, dim=self.n, device=self.device,
+                      inputs=[x, y, z, w.free, w.left, w.right, w.dl, w.dr, w.c, w.c0, w.scale,
+                              self.mode, self.counter, alpha, beta, w.operator_tangent,
+                              w.active_rows, w.active_rows, False])
+
+    def _solve(self, reverse):
+        self.reverse = reverse
+        wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
+        norm = self.krylov._norm(x=self.rhs)
+        if not np.isfinite(norm):
+            raise ArithmeticError("Nonfinite NPF derivative RHS")
+        used, error, target = self.krylov.solve(preconditioner=self.w.multigrid,
+                                                max_iterations=self.max_iterations,
+                                                absolute_tolerance=self.rtol*norm)
+        self.diagnostics = dict(self.krylov.last_info, transpose=reverse, preconditioner="K-cycle")
+        if not np.isfinite(error) or error > target:
+            raise ArithmeticError(f"NPF derivative FGMRES failed after {used} columns ({error} > {target})")
+
+    def _reset(self):
+        if self._current() is not self.w or self.w.residual_evaluations != self.revision:
+            raise RuntimeError("Refresh the NPF derivative after changing the forward state")
+        for a in self.fields.values():
+            a.zero_()
+
+    def _set(self, array, values):
+        if isinstance(values, wp.array):
+            if values.shape != array.shape or values.dtype != array.dtype:
+                raise ValueError("Unexpected device direction")
+            wp.copy(array, values)
+            return
+        v = np.asarray(values, float)
+        if v.shape != self.shape+array.shape[1:] or not np.isfinite(v).all():
+            raise ValueError("Expected a finite DIS field")
+        array.assign(np.ascontiguousarray(v.reshape(array.shape)))
+
+    def _get(self, array, device):
+        if device:
+            return wp.clone(array)
+        v = array.numpy().copy().reshape(self.shape+array.shape[1:])
+        if not np.isfinite(v).all():
+            raise ArithmeticError("Nonfinite NPF derivative")
+        return v
+
+    def _balance(self, reverse):
+        f = self.fields
+        _apply(_balance, self.balance_inputs, [self.flux, f["source"], f["ss"], f["sy"], f["previous"],
+                                               f["ghb_conductance"], f["ghb_head"]], self.value, reverse)
+
+    def _faces(self, heads, reverse):
+        _apply(_faces, self.face_inputs, [self.fields["conductivity"], heads], self.flux, reverse)
+
+    def jvp(self, direction, *, face_flows=False, device=False):
+        self._reset()
+        for key, value in direction.items():
+            if key not in self.fields:
+                raise ValueError(f"Unsupported NPF control {key}")
+            self._set(self.fields[key], value)
+        fixed = self.fields["fixed"]
+        self.value.zero_()
+        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
+        self._faces(fixed, False)
+        self._balance(False)
+        self._solve(False)
+        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[self.delta, fixed, self.w.fixed, 0])
+        result = self._get(self.delta, device)
+        if face_flows:
+            self._faces(self.delta, False)
+            return result, self._get(self.flux, device)
+        return result
+
+    def vjp(self, forcing, *, face_forcing=None, fields=None, device=False):
+        self._reset()
+        keys = self.fields.keys() if fields is None else tuple(fields)
+        if set(keys) - self.fields.keys():
+            raise ValueError("Unsupported NPF controls")
+        self._set(self.value, forcing)
+        if face_forcing is not None:
+            self._set(self.flux, face_forcing)
+            self._faces(self.value, True)
+        self._solve(True)
+        fixed = self.fields["fixed"]
+        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 0])
+        wp.copy(self.value, self.delta)
+        self.flux.zero_()
+        self._balance(True)
+        self._faces(fixed, True)
+        self.value.zero_()
+        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
+        return {key: self._get(self.fields[key], device) for key in keys}
+
+    def close(self):
+        self.krylov.close()
+
+
+
+def stress_partials(kind, records, heads, area):
+    """Derivatives of net specified inflow at the converged cell heads.
+
+    One value per MF6 record. Contributions on the same cell must be added.
+    At a switch the inactive head slope is selected, as in the forward solve.
+    """
+    if kind == "wel":
+        return {"q": 1.}
+    if kind == "rch":
+        return {"recharge": area}
+    if kind == "ghb":
+        return {"bhead": records.cond.astype(float), "cond": records.bhead.astype(float)-heads}
+    if kind == "drn":
+        height = records.elev.astype(float)-heads
+        return {"elev": records.cond.astype(float)*(height < 0.), "cond": np.minimum(height, 0.)}
+    if kind == "riv":
+        bed = records.rbot.astype(float)
+        cond = records.cond.astype(float)
+        return {"stage": cond, "rbot": -cond*(heads <= bed),
+                "cond": records.stage.astype(float)-np.maximum(heads, bed)}
+    raise ValueError(f"No analytical stress derivative for {kind}")
+
