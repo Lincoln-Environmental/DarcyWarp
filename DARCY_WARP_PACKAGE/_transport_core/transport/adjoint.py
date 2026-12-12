@@ -275,7 +275,7 @@ class TransportStep(NativeProducts):
         method = "backward_euler" if event else solver.method
         cfl_retry = method == "ssprk2" and dt * rate > solver.cfl * (1.0 + 8.0 * np.finfo(float).eps)
         if dt > solver.maximum_time_step or cfl_retry:
-            raise NotImplementedError("Requires one accepted step without subdivision")
+            raise _SubstepsRequired("Requires one accepted step without subdivision")
         result = cls(solver.backend, dt, method=method, advection="upwind" if event else solver.advection,
                      **solver.linear_options)
         reason = solver._trial_reason(result.metrics, water)
@@ -416,3 +416,168 @@ class TransportStep(NativeProducts):
         self._assign({key: value.grad for key, value in self.outputs.items()}, weights)
         self._apply(True)
         return {key: value.grad for key, value in self.inputs.items()}
+
+
+class _SubstepsRequired(NotImplementedError):
+    """Accepted interval needs more than one native transport update."""
+
+
+def _advective_interval(solver, interval, checkpoint_budget):
+    """Internal bridge for advective water receipts with constant rates."""
+    if type(checkpoint_budget) is not int or not 1 <= checkpoint_budget <= 256:
+        raise ValueError("Use 1 to 256 transport checkpoints")
+    try:
+        return TransportStep.from_interval(solver, interval)
+    except _SubstepsRequired:
+        return _AdvectiveSubcycles(solver, interval, checkpoint_budget)
+
+
+@wp.kernel(enable_backward=False)
+def _interpolate(
+    a: wp.array(dtype=wp.float64), b: wp.array(dtype=wp.float64),
+    wa: wp.float64, wb: wp.float64, dest: wp.array(dtype=wp.float64),
+):
+    i = wp.tid()
+    dest[i] += wa * a[i] + wb * b[i]
+
+
+def _accumulate(dest, wa, a, wb, b):
+    wp.launch(_interpolate, dim=dest.size, inputs=[a, b, wa, wb, dest], device=dest.device)
+
+
+def _split(length, slots):
+    """Prefix of the binomial checkpoint schedule for equal-cost substeps."""
+    from math import comb
+    low, high = 0, 1
+    while comb(slots + high, slots) < length:
+        low, high = high, 2 * high
+    while high - low > 1:
+        mid = (low + high) // 2
+        if comb(slots + mid, slots) < length:
+            low = mid
+        else:
+            high = mid
+    return min(comb(slots + high - 1, slots), length - comb(slots + high - 2, slots - 1))
+
+
+class _AdvectiveSubcycles:
+    """Replay the exact accepted transport grid, carrying inventory only.
+
+    The outer hydraulic adapter supplies constant rates and derivatives of
+    both endpoint volumes. This private path requires zero dispersion.
+    """
+
+    def __init__(self, solver, interval, budget):
+        self.solver = solver
+        self.b = b = solver.backend
+        self.n = b.size
+        self.device = b._device
+        self.prepared = solver._prepare_interval(interval)
+        self.resident = getattr(self.prepared, "device_resident", False)
+        entry = solver.checkpoint()
+        try:
+            report = solver._advance_prepared(self.prepared)
+            self.times = report.step_times
+            self.values = {"mass": wp.clone(b.mass), "concentration": wp.clone(b.accepted)}
+        finally:
+            solver.restore(entry)
+        self.budget = min(budget, report.accepted_steps)
+        self.fractions = (self.times - self.times[0]) / (self.times[-1] - self.times[0])
+        self.diagnostics = dict(steps=report.accepted_steps, rejected=report.rejected_steps, prefix_replays=0,
+                                checkpoint_budget=budget, peak_saved=1, checkpoint_device_bytes=24 * self.n)
+        self.inputs = {"mass", "water", "candidate_water"}
+        for prefix in ("start_", "end_"):
+            self.inputs.update(prefix + key for key in ("source", "extraction", "water_flow", "inflow"))
+
+    def _trial(self, i, *, differentiate):
+        p, s, b = self.prepared, self.solver, self.b
+        start, end = self.times[i:i+2]
+        if self.resident:
+            a = p.problem_at(start, role="start")
+            z = p.problem_at(end, role="end")
+            scale = p.maximum_inflow_concentration
+            water = z.maximum_water
+        else:
+            a = p.problem_at(start)
+            z = p.problem_at(end)
+            scale = max(float(np.max(a.inflow)), float(np.max(a.injection_concentration)))
+            water = z.water_volume
+        s._concentration_scale = max(s._concentration_scale, scale)
+        b.prepare_step(a, z)
+        event = b._changes_dry_status
+        options = dict(method="backward_euler" if event else s.method,
+                       advection="upwind" if event else s.advection, **s.linear_options)
+        if differentiate:
+            step = TransportStep(b, float(end - start), **options)
+            metrics = step.metrics
+        else:
+            metrics = b.trial_step(float(end - start), **options)
+        reason = s._trial_reason(metrics, water)
+        if reason:
+            raise ArithmeticError(f"Accepted transport step {i} failed during replay: {reason}")
+        for key, item in s._ledger.items():
+            item.add(float(metrics[key]))
+        if differentiate:
+            return step
+        b.accept()
+        self.diagnostics["prefix_replays"] += 1
+
+    def jvp(self, directions):
+        entry = self.solver.checkpoint()
+        inventory = directions["mass"]
+        dw0, dw1 = directions["water"], directions["candidate_water"]
+        try:
+            for i in range(len(self.times) - 1):
+                step = self._trial(i, differentiate=True)
+                d = {k: v for k, v in directions.items() if k in step.inputs}
+                d["mass"] = inventory
+                for key, f in zip(("water", "candidate_water"), self.fractions[i:i+2]):
+                    d[key] = wp.zeros_like(dw0)
+                    _accumulate(d[key], 1.0 - f, dw0, f, dw1)
+                result = step.jvp(d)
+                inventory = result["mass"]
+                self.b.accept()
+            return result
+        finally:
+            self.solver.restore(entry)
+
+    def _reverse(self, start, stop, checkpoint, slots):
+        count = self.budget - slots + 1
+        self.diagnostics["peak_saved"] = max(count, self.diagnostics["peak_saved"])
+        while slots > 1 and stop - start > 1:
+            middle = start + _split(stop - start, slots)
+            self.solver.restore(checkpoint)
+            for j in range(start, middle):
+                self._trial(j, differentiate=False)
+            yield from self._reverse(middle, stop, self.solver.checkpoint(), slots - 1)
+            stop = middle
+        for i in range(stop - 1, start - 1, -1):
+            self.solver.restore(checkpoint)
+            for j in range(start, i):
+                self._trial(j, differentiate=False)
+            yield i
+
+    def vjp(self, weights):
+        b = self.b
+        entry = self.solver.checkpoint()
+        self.diagnostics.update(peak_saved=1, prefix_replays=0)
+        result = {}
+        for name in self.inputs.difference({"mass"}):
+            n = b.n_faces if name.endswith(("inflow", "water_flow")) else b.size
+            result[name] = wp.zeros(n, dtype=wp.float64, device=self.device)
+        try:
+            for i in self._reverse(0, len(self.times) - 1, entry, self.budget):
+                step = self._trial(i, differentiate=True)
+                part = step.vjp(weights)
+                weights = {"mass": part.pop("mass")}
+                a, z = self.fractions[i:i+2]
+                dw0, dw1 = part.pop("water"), part.pop("candidate_water")
+                _accumulate(result["water"], 1.0 - a, dw0, 1.0 - z, dw1)
+                _accumulate(result["candidate_water"], a, dw0, z, dw1)
+                for key, change in part.items():
+                    if key in result:
+                        _accumulate(result[key], 1.0, change, 0.0, change)
+            result.update(weights)
+            return result
+        finally:
+            self.solver.restore(entry)

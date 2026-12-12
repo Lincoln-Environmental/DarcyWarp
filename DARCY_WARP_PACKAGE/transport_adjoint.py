@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import warp as wp
 
-from ._transport_core.transport.adjoint import NativeProducts, TransportStep
+from ._transport_core.transport.adjoint import NativeProducts, TransportStep, _advective_interval
 from .physics.recharge_3d import surface_recharge_cells
 from .solvers.npf662_adjoint import NPFLinearization
 from .transport.native import darcywarp_transport_interval
@@ -102,13 +102,20 @@ def _map(kernel, count, fixed, inputs, outputs, reverse):
               inputs=fixed + inputs, outputs=outputs, **options)
 
 
+@wp.kernel(enable_backward=False)
+def _mask_head(free: wp.array(dtype=wp.int32), fixed: wp.array(dtype=wp.int32), head: wp.array(dtype=wp.float64)):
+    i = wp.tid()
+    if free[i] == 0 and fixed[i] == 0:
+        head[i] = wp.float64(0.0)
+
+
 class NPFTransportStep(NativeProducts):
     """Link a steady confined NPF solve with one native mobile-water step.
 
     Enable water receipts before solving. Supply a matching, initialised Warp
     tracer and the accepted head and info from the latest solve. All inputs
     use native DIS order, including source and concentration fields. Outputs
-    use the transport grid order. Source means the volumetric RHS before wells
+    use transport order except optional head, which uses DIS order. Source means the volumetric RHS before wells
     and areal recharge. Mass loading is cell mass over the interval. Pressure
     controls and boundary records follow NPFLinearization. Keep both solvers
     unchanged until close(). The currently supported receipt has no dispersion.
@@ -116,7 +123,7 @@ class NPFTransportStep(NativeProducts):
 
     def __init__(self, model, tracer, *, head, info, effective_porosity, steady_duration,
                  time_unit_seconds, row_order="increasing_y", injection_concentration=0.0,
-                 mass_loading=0.0, evaporation_fraction=0.0):
+                 mass_loading=0.0, evaporation_fraction=0.0, transport_checkpoint_budget=4, include_head=False):
         receipt = model.accepted_water_receipt(head=head, info=info)
         if (model.formulation != "mf6_6_6_2_npf" or receipt.dimension != 3
                 or receipt.dt is not None or np.any(receipt.cell_type[receipt.active] != 0)):
@@ -130,8 +137,9 @@ class NPFTransportStep(NativeProducts):
             mass_loading=mass_loading, water_balance_atol=tracer.water_balance_atol,
             water_balance_rtol=tracer.water_balance_rtol,
         )
-        self.transport = TransportStep.from_interval(tracer, packet)
-        self.values = self.transport.values
+        self.transport = _advective_interval(tracer, packet, transport_checkpoint_budget)
+        self.include_head = include_head
+        self.values = dict(self.transport.values)
         self.n, self.device = self.transport.n, self.transport.device
         self.hydraulic = NPFLinearization(model)
         try:
@@ -157,7 +165,9 @@ class NPFTransportStep(NativeProducts):
         self.forcing = self._vector((self.n, 2))
         self.boundaries = self._vector((self.n, 2))
         self.net = self._vector(self.n)
-        self.zero = wp.zeros(self.n, dtype=wp.float64, device=self.device)
+        self.head_seed = wp.zeros(self.n, dtype=wp.float64, device=self.device)
+        if self.include_head:
+            self.values["head"] = self._head(wp.clone(w.head))
         self.flux = self._vector((self.n, 3))
         self.external = {}
         self.boundary = {}
@@ -237,6 +247,11 @@ class NPFTransportStep(NativeProducts):
                 self.mapped[prefix + "extraction"] = de
                 self.mapped[prefix + "water_flow"] = self.flow
 
+    def _head(self, field):
+        w = self.hydraulic.w
+        wp.launch(_mask_head, dim=self.n, device=self.device, inputs=[w.free, w.fixed, field])
+        return field
+
     def _entries(self, name, cells, rates, factor, *, boundary=False, size=None, indices=None):
         fixed = [self._array(cells, wp.int32),
                  self._array(np.arange(len(cells)) if indices is None else indices, wp.int32),
@@ -266,7 +281,7 @@ class NPFTransportStep(NativeProducts):
         _map(_net, self.n, [], [self.forcing], [self.net], False)
         hydro = {k: self.inputs[k] for k in self.controls}
         hydro["source"] = self.net
-        _, faces, boundaries = self.hydraulic.jvp(
+        head, faces, boundaries = self.hydraulic.jvp(
             hydro, face_flows=True, boundary_flows=True, device=True,
         )
         wp.copy(self.flux, faces)
@@ -274,9 +289,19 @@ class NPFTransportStep(NativeProducts):
             wp.copy(vector, boundaries[name])
         self._scatter(self.boundaries, self.boundary, False)
         self._project(False)
-        return self.transport.jvp(self.mapped)
+        tracer = self.transport.jvp(self.mapped)
+        if self.include_head:
+            return dict(tracer, head=self._head(head))
+        return tracer
 
     def vjp(self, weights):
+        if self.include_head:
+            weights = dict(weights)
+            if "head" in weights:
+                self._assign({"head": self.head_seed}, {"head": weights.pop("head")})
+                self._head(self.head_seed)
+            else:
+                self.head_seed.zero_()
         grads = self.transport.vjp(weights)
         for field in (*self.inputs.values(), self.forcing, self.boundaries, self.flux,
                       *self.cell_fields, self.flow):
@@ -288,7 +313,7 @@ class NPFTransportStep(NativeProducts):
         self._project(True)
         self._scatter(self.boundaries, self.boundary, True)
         hydro = self.hydraulic.vjp(
-            self.zero,
+            self.head_seed,
             face_forcing=self.flux.grad, fields=[*self.controls, "source"],
             boundary_forcing={name: v.grad for name, (_, v) in self.boundary.items()}, device=True,
         )

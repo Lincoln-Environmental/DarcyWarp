@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.transport import TransientTransportSolver
 from DARCY_WARP_PACKAGE.transport_adjoint import NPFTransportStep
 
 
-def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, streams=False):
+def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, streams=False, subcycles=False):
     wp.init()
     rng = np.random.default_rng(775)
     shape = (2, 4, 8)
@@ -105,23 +105,27 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, str
     tracer = TransientTransportSolver(
         grid, backend="warp", method=method, advection="upwind" if method == "backward_euler" else "muscl",
         linear_relative_tolerance=1e-13, linear_absolute_tolerance=1e-14,
+        maximum_time_step=1600. if subcycles else np.inf,
     )
     tracer.reset(initial, water_volume=packet.water_volume_start)
     if eps:
         tracer.advance(packet)
-        assert tracer.accepted_steps == 1
+        assert tracer.accepted_steps == (4 if subcycles else 1)
         solver.close()
-        return tracer.snapshot()
-    return solver, NPFTransportStep(solver, tracer, head=head, info=info, **options), d
+        output = tracer.snapshot()
+        output["head"] = np.where(active, head, 0.0)
+        return output
+    return solver, NPFTransportStep(solver, tracer, head=head, info=info, transport_checkpoint_budget=2, include_head=subcycles, **options), d
 
 
-@pytest.mark.parametrize("method,order,streams", [
-    ("ssprk2", "increasing_y", False), ("backward_euler", "decreasing_y", False),
-    ("ssprk2", "decreasing_y", True),
+@pytest.mark.parametrize("method,order,streams,subcycles", [
+    ("ssprk2", "increasing_y", False, False), ("backward_euler", "decreasing_y", False, False),
+    ("ssprk2", "decreasing_y", True, False), ("ssprk2", "increasing_y", False, True),
+    ("backward_euler", "decreasing_y", False, True),
 ])
-def test_npf_transport(method, order, streams):
-    hydraulic_only = method == "backward_euler"
-    solver, op, d = case(method, order, hydraulic_only=hydraulic_only, streams=streams)
+def test_npf_transport(method, order, streams, subcycles):
+    options = dict(hydraulic_only=method == "backward_euler", streams=streams, subcycles=subcycles)
+    solver, op, d = case(method, order, **options)
     try:
         rng = np.random.default_rng(767)
         weights = {key: rng.normal(size=op.n) for key in op.values}
@@ -130,10 +134,16 @@ def test_npf_transport(method, order, streams):
         left = sum(value.numpy() @ weights[key] for key, value in tangent.items())
         right = sum(grad[k].numpy().ravel() @ value.ravel() for k, value in d.items())
         np.testing.assert_allclose(left, right, atol=1e-10, rtol=1e-10)
+        if subcycles:
+            assert op.transport.diagnostics["steps"] == 4
+            assert op.transport.diagnostics["peak_saved"] == 2
+            assert op.transport.diagnostics["prefix_replays"] == 4
+            assert op.transport.solver.current_time == 0.
         for step in (1e-4, 1e-5):
-            plus = case(method, order, step, hydraulic_only=hydraulic_only, streams=streams)
-            minus = case(method, order, -step, hydraulic_only=hydraulic_only, streams=streams)
-            for key, field in (("mass", "solute_mass"), ("concentration", "concentration")):
+            plus = case(method, order, step, **options)
+            minus = case(method, order, -step, **options)
+            for key in op.values:
+                field = "solute_mass" if key == "mass" else key
                 fd = (plus[field] - minus[field]).ravel() / (2.0 * step)
                 error = np.linalg.norm(tangent[key].numpy() - fd) / np.linalg.norm(fd)
                 print(method, step, key, error)

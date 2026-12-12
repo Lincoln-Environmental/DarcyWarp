@@ -118,6 +118,10 @@ follow the NPF derivative layouts. `effective_porosity`,
 Inputs and their gradients are in native top-first DIS order, with a
 trailing three components for K. Concentration and mass outputs are in
 ascending transport order. The converter handles horizontal row reversal.
+Pass `include_head=True` for simultaneous hydraulic and tracer observations.
+The optional `head` field uses flattened native DIS order and has zero
+values and weights on inactive cells. Its terminal seed combines with
+transport flux derivatives before solving the hydraulic transpose.
 
 Routed SFR uses the native pressure and routing solve. The aquifer receipt
 uses minus the signed exchange with the stream. A reach without a connected
@@ -129,16 +133,26 @@ interface. On a confluence with an unconnected reach, a fixed stage and
 two connections to one cell, the isolated SFR perturbation gave relative
 errors below 3.6e-7 against full-forward concentration and mass changes.
 
-Only steady confined orthogonal 3-D NPF with zero dispersion
-and one accepted transport update, is supported in this interface. The
-production converter's restrictions on moving geometry and unmatched elastic
-storage still apply. Zero signed source entries select the injection branch.
+Transport may subcycle over the same water receipt. The native solver
+determines the accepted time grid. Set `transport_checkpoint_budget`
+(default 4) to bound the number of saved inventory states. In a subcycled
+run inspect `live.transport.diagnostics` for the accepted, rejected and replayed
+step counts, peak number of saved states and numerical device bytes per
+checkpoint. These exclude the current linearisation and solver workspaces.
+One hydraulic tangent or transpose solve serves the full transport interval.
+Four-step SSPRK2 and backward Euler checks gave relative errors below
+1.52e-10 and 2.60e-8 respectively. At fixed step lengths the controls
+include one `mass_loading` field over the entire interval.
+
+The live interface supports steady confined orthogonal 3-D NPF with zero
+dispersion. The production converter’s restrictions on moving geometry and
+unmatched elastic storage still apply. Zero signed source entries select the injection branch.
 A zero signed face rate selects the transport left donor. At a switching
 point validate that branch with a one-sided perturbation.
 
 `tests/test_npf_transport.py` exercises the actual receipt converter, opposing
 wells, GHB, CHD, DRN, RIV, SFR, recharge, hydraulic and direct tracer fields on
-a two-layer grid with inactive cells. Warp CPU directional relative errors
+a two-layer grid with inactive cells. Single-step directional relative errors
 were below 1.3e-10 for joint controls and 1.5e-8 for isolated hydraulic
 changes. An equal-head vertical face test gave 9.4e-8 or better on the
 selected side and demonstrated why a centred perturbation spanning two
