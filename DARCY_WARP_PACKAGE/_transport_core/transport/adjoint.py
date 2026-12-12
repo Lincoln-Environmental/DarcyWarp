@@ -1,4 +1,5 @@
-"""Native differential of one fixed SSPRK2 transport step.
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Native differential of one fixed SSPRK2 or backward Euler transport step.
 
 The linear graph uses forward-stage fields and signed face coefficients. Warp
 transposes the *linear* kernels. No time tape or spatial derivative probes are
@@ -8,10 +9,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from .implicit_adjoint import ImplicitAction
 from .warp_backend import _face_flux, _slopes, wp
 from .warp_transient import (
     WarpTransientTransportBackend,
-    _concentration_from_mass,
     _mass_donor_factors,
 )
 
@@ -43,19 +44,21 @@ def _trace_slope(
         return zero
     # Differentiate the selected branch of the MC limiter and the subsequent
     # positivity bound. At a flat/sign-changing trace the slope stays zero.
-    twice = wp.float64(2.0) / widths[i, a]
+    width = widths[i, a]
+    twice = wp.float64(2.0) / width
     distance = centres[hi, a] - centres[lo, a]
-    backward = twice * (c[i] - c[lo])
-    forward = twice * (c[hi] - c[i])
+    backward = (c[i] - c[lo]) / width
+    forward = (c[hi] - c[i]) / width
     centred = (c[hi] - c[lo]) / distance
     if backward * forward <= zero or backward * centred <= zero:
         return zero
-    magnitude = wp.min(wp.abs(backward), wp.min(wp.abs(centred), wp.abs(forward)))
+    magnitude = wp.min(wp.float64(2.0) * wp.abs(backward), wp.abs(centred))
+    magnitude = wp.min(magnitude, wp.float64(2.0) * wp.abs(forward))
     if c[i] <= zero:
         return zero
-    if twice * c[i] < magnitude:
+    if wp.float64(2.0) * c[i] / width < magnitude:
         return wp.sign(backward) * twice * dc[i]
-    if magnitude == wp.abs(backward):
+    if magnitude == wp.float64(2.0) * wp.abs(backward):
         return twice * (dc[i] - dc[lo])
     if magnitude == wp.abs(centred):
         return (dc[hi] - dc[lo]) / distance
@@ -174,14 +177,73 @@ def _blend(a: wp.array(dtype=wp.float64), b: wp.array(dtype=wp.float64),
     out[i] = wp.float64(0.5) * (a[i] + b[i])
 
 
-class TransportStep:
+@wp.kernel
+def _residual(
+    values: wp.array(dtype=wp.float64), target: wp.array(dtype=wp.float64),
+    weights: wp.array(dtype=wp.float64), gradient: wp.array(dtype=wp.float64),
+    squares: wp.array(dtype=wp.float64),
+):
+    i = wp.tid()
+    r = weights[i] * (values[i] - target[i])
+    gradient[i] = r * weights[i]
+    squares[i] += r * r
+
+
+class NativeProducts:
+    """Common product interface for a fixed set of native endpoint fields."""
+
+    @staticmethod
+    def _assign(fields, values):
+        extra = set(values).difference(fields)
+        if extra:
+            raise KeyError(f"Unsupported derivative fields {sorted(extra)}")
+        for name, field in fields.items():
+            if name not in values:
+                field.zero_()
+                continue
+            value = values[name]
+            if isinstance(value, wp.array):
+                if value.device != field.device or value.dtype != field.dtype or value.shape != field.shape:
+                    raise ValueError(f"Expected same-device FP64 array of shape {field.shape} for {name}")
+                wp.copy(field, value)
+            else:
+                shape = (field.size, 3) if field.dtype == wp.vec3d else field.shape
+                field.assign(np.asarray(value, dtype=np.float64).reshape(shape))
+
+
+    def objective_gradient(self, targets, weights):
+        """Return half the squared weighted error and its device gradient.
+
+        Targets and weights are dictionaries with the same selected field
+        names. Use zero weights for unobserved cells and finite target values.
+        """
+        if not targets or set(targets) != set(weights) or set(targets).difference(self.values):
+            raise ValueError("Targets and weights must name matching supported output fields")
+        data = wp.empty(self.n, dtype=wp.float64, device=self.device)
+        scale = wp.empty_like(data)
+        squares = wp.zeros_like(data)
+        seeds = {}
+        for key, target in targets.items():
+            self._assign({key: data}, {key: target})
+            self._assign({key: scale}, {key: weights[key]})
+            seeds[key] = wp.empty_like(data)
+            wp.launch(_residual, dim=self.n, device=self.device,
+                      inputs=[self.values[key], data, scale], outputs=[seeds[key], squares])
+        objective = 0.5 * float(wp.utils.array_sum(squares))
+        if not np.isfinite(objective):
+            raise ArithmeticError("Nonfinite weighted transport residual")
+        return objective, self.vjp(seeds)
+
+
+class TransportStep(NativeProducts):
     """Linearise a prepared native transport trial without accepting it.
 
     Independent controls are the entering solute inventory, endpoint water
     volumes, and the prepared stage fields. The step clock, geometry, sparse
     dispersion pattern and active set are fixed. Stage controls represent
-    *rates*. An interval-constant control must be passed at both stages and
-    its two reverse contributions summed. No derivative of coefficient
+    *rates*. For SSPRK2 an interval-constant control must be passed at both
+    stages and its two reverse contributions summed. Backward Euler uses
+    only end-stage controls. No derivative of coefficient
     assembly or of the hydraulic solver is implied.
     """
 
@@ -189,9 +251,9 @@ class TransportStep:
 
     @classmethod
     def from_interval(cls, solver, interval):
-        """Prepare one prescribed step, bypassing adaptive subdivision."""
-        if solver.backend_name != "warp" or solver.method != "ssprk2":
-            raise NotImplementedError("TransportStep requires native Warp SSPRK2")
+        """Prepare a single accepted step, rejecting any required subdivision."""
+        if solver.backend_name != "warp" or solver.backend is None:
+            raise NotImplementedError("TransportStep requires the native Warp backend")
         prepared = solver._prepare_interval(interval)
         if prepared.start_time != solver.current_time:
             raise ValueError("Interval must start at the accepted solver time")
@@ -208,22 +270,26 @@ class TransportStep:
         else:
             rate = max(float(np.max(start.explicit_rate)), float(np.max(end.explicit_rate)))
             water = end.water_volume
-        if dt > solver.maximum_time_step or dt * rate > solver.cfl * (1.0 + 8.0 * np.finfo(float).eps):
-            raise NotImplementedError("Requires one accepted SSPRK2 step without subdivision")
         solver.backend.prepare_step(start, end)
-        result = cls(solver.backend, dt, advection=solver.advection)
+        event = solver.backend._changes_dry_status
+        method = "backward_euler" if event else solver.method
+        cfl_retry = method == "ssprk2" and dt * rate > solver.cfl * (1.0 + 8.0 * np.finfo(float).eps)
+        if dt > solver.maximum_time_step or cfl_retry:
+            raise NotImplementedError("Requires one accepted step without subdivision")
+        result = cls(solver.backend, dt, method=method, advection="upwind" if event else solver.advection,
+                     **solver.linear_options)
         reason = solver._trial_reason(result.metrics, water)
         if reason:
             raise ArithmeticError(f"Unacceptable transport trial: {reason}")
         return result
 
-    def __init__(self, backend, dt, *, advection):
+    def __init__(self, backend, dt, *, advection, method="ssprk2", **options):
         if not wp.config.enable_backward:
             raise RuntimeError("Native Warp reverse kernels must be enabled")
         if type(backend) is not self.backend_type:
             raise TypeError("Choose the differential for this specific native transport backend")
-        if backend.dtype != np.dtype(np.float64) or backend._changes_dry_status:
-            raise NotImplementedError("Requires FP64 concentration and no implicit wet/dry event")
+        if backend.dtype != np.dtype(np.float64):
+            raise NotImplementedError("Requires FP64 concentration")
         self.dt = wp.float64(dt)
         self.device = backend._device
         self.n = backend.size
@@ -231,7 +297,11 @@ class TransportStep:
         self.inputs = {}
         self.outputs = {}
         self._ops = []
-        self.metrics = backend.trial_step(dt, method="ssprk2", advection=advection)
+        self._commands = {}
+        self.method = method
+        self.metrics = backend.trial_step(dt, method=method, advection=advection, **options)
+        if not self.metrics["linear_converged"]:
+            raise ArithmeticError(f"Transport forward FGMRES failed with residual {self.metrics['linear_residual']}")
         if not self.metrics["finite"]:
             raise ArithmeticError("Cannot linearise an invalid transport trial")
         self.values = {
@@ -244,13 +314,18 @@ class TransportStep:
         dw1 = self._input("candidate_water", final_water)
         dm = self._input("mass", backend.mass)
         mass, c, dm = self._before(backend, water, dm, dw)
-        dc = self._op(_concentration, self.n, [c, water, backend.active], [dm, dw])
-        dfirst = self._stage(backend, "start", backend._start_arrays, c, mass, dc, dm)
-        stage = wp.clone(backend.stage_one)
-        dc1 = self._op(_concentration, self.n, [stage, final_water, backend.active], [dfirst, dw1])
-        dsecond = self._stage(backend, "end", backend._end_arrays, stage,
-                              wp.clone(backend.stage_one_mass), dc1, dfirst)
-        dblended = self._op(_blend, self.n, [], [dm, dsecond])
+        self.implicit = None
+        if self.method == "backward_euler":
+            self.implicit = ImplicitAction(backend, final_water, options)
+            dblended = self.implicit.build(self, backend, _flux, dm, dw1)
+        else:
+            dc = self._op(_concentration, self.n, [c, water, backend.active], [dm, dw])
+            dfirst = self._stage(backend, "start", backend._start_arrays, c, mass, dc, dm)
+            stage = wp.clone(backend.stage_one)
+            dc1 = self._op(_concentration, self.n, [stage, final_water, backend.active], [dfirst, dw1])
+            dsecond = self._stage(backend, "end", backend._end_arrays, stage,
+                                  wp.clone(backend.stage_one_mass), dc1, dfirst)
+            dblended = self._op(_blend, self.n, [], [dm, dsecond])
         dfinal = self._after(backend, mass, final_water, dblended, dw1)
         self.outputs["mass"] = dfinal
         self.outputs["concentration"] = self._op(
@@ -303,27 +378,32 @@ class TransportStep:
         return self._op(_euler, self.n, [c, b.active, b.cell_faces, e, factors, self.dt],
                         [dc, dm, ds, de, dr, scaled])
 
-    def _assign(self, fields, values):
-        extra = set(values).difference(fields)
-        if extra:
-            raise KeyError(f"Unsupported derivative fields {sorted(extra)}")
-        for name, field in fields.items():
-            if name not in values:
-                field.zero_()
+    def _apply(self, reverse):
+        operations = reversed(self._ops) if reverse else self._ops
+        for index, (kernel, n, fixed, inputs, outputs) in enumerate(operations):
+            if kernel is self.implicit:
+                if reverse:
+                    kernel.solve(outputs[0].grad, inputs[0].grad, transpose=True)
+                else:
+                    kernel.solve(inputs[0], outputs[0], transpose=False)
                 continue
-            value = values[name]
-            if isinstance(value, wp.array):
-                if value.device != field.device or value.dtype != field.dtype or value.shape != field.shape:
-                    raise ValueError(f"Expected same-device FP64 array of shape {field.shape} for {name}")
-                wp.copy(field, value)
-            else:
-                field.assign(np.asarray(value, dtype=np.float64).reshape(field.shape))
+            key = (reverse, index)
+            if key not in self._commands:
+                options = {}
+                if reverse:
+                    options = dict(adjoint=True,
+                                   adj_inputs=[None] * len(fixed) + [v.grad for v in inputs],
+                                   adj_outputs=[v.grad for v in outputs])
+                self._commands[key] = wp.launch(
+                    kernel, dim=n, device=self.device, inputs=fixed + inputs, outputs=outputs,
+                    record_cmd=True, **options,
+                )
+            self._commands[key].launch()
 
     def jvp(self, directions):
         """Return borrowed device tangents. Unspecified directions are zero."""
         self._assign(self.inputs, directions)
-        for kernel, n, fixed, inputs, outputs in self._ops:
-            wp.launch(kernel, dim=n, device=self.device, inputs=fixed + inputs, outputs=outputs)
+        self._apply(False)
         return self.outputs
 
     def vjp(self, weights):
@@ -334,8 +414,5 @@ class TransportStep:
             for field in outputs:
                 field.grad.zero_()
         self._assign({key: value.grad for key, value in self.outputs.items()}, weights)
-        for kernel, n, fixed, inputs, outputs in reversed(self._ops):
-            wp.launch(kernel, dim=n, device=self.device, inputs=fixed + inputs, outputs=outputs,
-                      adjoint=True, adj_inputs=[None] * len(fixed) + [v.grad for v in inputs],
-                      adj_outputs=[v.grad for v in outputs])
+        self._apply(True)
         return {key: value.grad for key, value in self.inputs.items()}
