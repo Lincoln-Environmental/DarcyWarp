@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 
-def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False):
+def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -61,6 +61,10 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         return y
     start = perf_counter()
     op = NPFLinearization(s)
+    if restore:
+        snapshot = op.checkpoint()
+        op.restore(snapshot)
+        assert snapshot.memory_bytes <= 7*heads.nbytes
     setup = perf_counter()-start
     weight = rng.normal(size=shape)*active
     flow_weight = rng.normal(size=fluxes.shape)*.01

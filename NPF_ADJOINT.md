@@ -47,3 +47,19 @@ dense field slots including masked and prescribed entries.
 These figures exclude transient trajectory replay. CUDA parity requires the
 hardware-gated test. No changes to solver defaults or forward acceptance.
 
+## Fixed-geometry checkpoint reuse
+
+Call `op.refresh(conductivity_changed=False)` at a new accepted step within the
+same solver workspace, followed by `state = op.checkpoint()`. Calling
+`op.restore(state)` restores the derivative inputs and face slopes only.
+The current forward solution is unchanged. Keep grid, NPF cell types, active
+and prescribed masks and conductivity fixed across this window. Cell fields
+include head, previous pressure head when transient, storage properties,
+GHB fields and the local combined restraint. No face matrix, Krylov basis or
+factorisation is saved per step. Use `state.memory_bytes` to measure device
+storage. The same approximate preconditioner is applied across the window.
+For changing topology or long schedules replay from head checkpoints instead.
+
+`op.objective_gradient(residual, weights)` takes the simulated minus observed
+head grid and inverse standard deviations. For general observation operators
+apply their transpose to the weighted residual and call `op.vjp` directly.

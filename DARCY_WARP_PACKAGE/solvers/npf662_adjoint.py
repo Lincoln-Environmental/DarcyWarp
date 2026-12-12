@@ -5,6 +5,8 @@ The workspace is borrowed until the next forward solve. Nothing here changes
 the equation, nonlinear acceptance test or corrected Newton iterates.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 import warp as wp
 
@@ -135,6 +137,26 @@ def _apply(kernel, constants, controls, result, reverse):
         wp.launch(kernel, dim=result.shape[0], device=result.device, inputs=inputs)
 
 
+@dataclass(frozen=True)
+class StepState:
+    """Accepted cell fields and combined local restraint, no face or Krylov matrices."""
+    owner: object
+    revision: int
+    head: wp.array
+    previous: wp.array
+    ss: wp.array
+    sy: wp.array
+    factor: float
+    ghb: wp.array
+    stage: wp.array
+    diagonal: wp.array
+
+    @property
+    def memory_bytes(self):
+        return sum(field.capacity for field in (
+            self.head, self.previous, self.ss, self.sy, self.ghb, self.stage, self.diagonal))
+
+
 class NPFLinearization:
     """One accepted head/face-flow state. Refresh after each new solver step.
 
@@ -167,6 +189,7 @@ class NPFLinearization:
         self.k = wp.zeros_like(w.q)
         self.krylov = RestartedFGMRES3D(workspace=self, restart=min(restart, w.free_count or 1))
         self.diagnostics = {}
+        self.workspace = None
         self.refresh()
 
     def _current(self):
@@ -192,6 +215,7 @@ class NPFLinearization:
         # Always request the physical derivatives at the final accepted head.
         w.evaluate(trial=False, linearize=True)
         self.revision = w.residual_evaluations
+        self.dl, self.dr, self.c, self.diagonal = w.dl, w.dr, w.c, w.operator_tangent
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
                             self.solver.dx, self.solver.dy]
         self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
@@ -199,17 +223,63 @@ class NPFLinearization:
                                w.ghb_conductance if w.ghb_conductance is not None else self.empty,
                                w.ghb_head if w.ghb_head is not None else self.empty]
 
+    def checkpoint(self):
+        """Save an accepted step after refresh, for fixed geometry and K fields."""
+        w = self.w
+        if self.revision != w.residual_evaluations or self.balance_inputs[3] is not w.head:
+            raise RuntimeError("Refresh before capturing the current accepted step")
+        def saved(field):
+            return wp.clone(field) if field is not None else self.empty
+
+        return StepState(self, self.solver._session.face_revision, saved(w.head),
+                         saved(w.storage_previous) if w.transient else self.empty,
+                         saved(w.storage_ss) if w.transient else self.empty,
+                         saved(w.storage_sy) if w.transient else self.empty, w.storage_factor,
+                         saved(w.ghb_conductance), saved(w.ghb_head), saved(w.operator_tangent))
+
+    def restore(self, state):
+        """Rebuild face slopes in one private scratch, leaving forward heads untouched.
+
+        Use within one K-cycle workspace with unchanged grid, masks, NPF types
+        and conductivities. The final multigrid hierarchy acts as a fixed
+        preconditioner. FGMRES still tests the saved step's physical operator.
+        """
+        w = self.w
+        if (state.owner is not self or state.revision != self.solver._session.face_revision
+                or self._current() is not w or self.revision != w.residual_evaluations):
+            raise RuntimeError("Incompatible NPF checkpoint")
+        if self.workspace is None:
+            self.workspace = tuple(wp.zeros_like(w.q) for _ in range(4))
+        q, self.c, self.dl, self.dr = self.workspace
+        self.diagonal = state.diagonal
+        wp.launch(hydraulic.physical_faces, dim=w.active_rows.size or w.n, device=w.device,
+                  inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
+                          self.dl, self.dr, w.thickness, 1, w.active_rows])
+        self.face_inputs = [w.right, q, w.c0, self.dl, self.dr, w.thickness, self.k,
+                            self.solver.dx, self.solver.dy]
+        self.balance_inputs = [w.left, w.free, w.fixed, state.head, state.previous, w.bottom,
+                               w.thickness, w.types, state.ss, state.sy, state.factor, state.ghb, state.stage]
+
+    def objective_gradient(self, residual, weights, *, fields=None, device=False):
+        """Weighted least squares, supplied residual = simulated minus observed."""
+        residual = np.asarray(residual, float)
+        weights = np.asarray(weights, float)
+        if residual.shape != self.shape or weights.shape not in ((), self.shape):
+            raise ValueError("Expected residual and inverse errors on the DIS grid")
+        weighted = weights*residual
+        return .5*float(np.sum(weighted*weighted)), self.vjp(weighted*weights, fields=fields, device=device)
+
     def matvec(self, x, y, z, alpha, beta):
         w = self.w
         if self.reverse:
             if alpha != 1. or beta != 0.:
                 raise ValueError("Expected an unaccumulated FGMRES action")
             wp.launch(_transpose, dim=self.n, device=self.device,
-                      inputs=[x, z, w.free, w.left, w.right, w.dl, w.dr, w.operator_tangent, w.scale])
+                      inputs=[x, z, w.free, w.left, w.right, self.dl, self.dr, self.diagonal, w.scale])
         else:
             wp.launch(hydraulic.jacobian_action, dim=self.n, device=self.device,
-                      inputs=[x, y, z, w.free, w.left, w.right, w.dl, w.dr, w.c, w.c0, w.scale,
-                              self.mode, self.counter, alpha, beta, w.operator_tangent,
+                      inputs=[x, y, z, w.free, w.left, w.right, self.dl, self.dr, self.c, w.c0, w.scale,
+                              self.mode, self.counter, alpha, beta, self.diagonal,
                               w.active_rows, w.active_rows, False])
 
     def _solve(self, reverse):

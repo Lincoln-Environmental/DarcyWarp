@@ -9,7 +9,7 @@ from working_tests.npf_adjoint import run
 @pytest.mark.parametrize("convertible,transient", [(True, False), (True, True), (False, True)])
 def test_accepted_step(convertible, transient):
     opts = dict(convertible=convertible, transient=transient)
-    base, v = run(gradients=True, **opts)
+    base, v = run(gradients=True, restore=True, **opts)
     errors = []
     for size in (1.e-3, 1.e-4):
         plus = run(perturb=size, **opts)
