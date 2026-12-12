@@ -199,6 +199,11 @@ discharges in the native Courant calculation returning the same rounded
 depth. In a CPU sweep of 1,001 wet discharges from 1 to 2.8 on the test
 trapezoid at depth tolerance 1e−12, zero wave speed occurrences fell from
 493 to zero. Maximum discharge residual fell from 1.18e−12 to 1.33e−15.
+Run `python -m working_tests.sfr_tabular_rating` to compare with the
+analytical trapezoid rating curve. Maximum relative wave speed error was
+0.00123 for the native 9.99e−13 discharge interval, where subtraction of
+nearly equal areas limits precision. This diagnostic measures the forward
+Courant estimate independently of the implicit derivative checks.
 
 With channel storage, the six-reach CPU full-forward checks at step 1e−4
 gave relative stream and endpoint errors of 6.53e−10 at Courant 0.26–0.45,
