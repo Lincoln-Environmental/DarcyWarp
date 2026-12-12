@@ -12,6 +12,7 @@ import warp as wp
 
 from . import npf662_kernels as hydraulic
 from .npf662_fgmres import RestartedFGMRES3D
+from .npf662_stress_adjoint import StressActions
 
 
 @wp.kernel(enable_backward=False)
@@ -47,7 +48,8 @@ def _faces(right: wp.array2d(dtype=wp.int32), q: wp.array2d(dtype=wp.float64),
            c0: wp.array2d(dtype=wp.float64), dl: wp.array2d(dtype=wp.float64),
            dr: wp.array2d(dtype=wp.float64), thickness: wp.array(dtype=wp.float64),
            k: wp.array2d(dtype=wp.float64), dx: wp.float64, dy: wp.float64,
-           dk: wp.array2d(dtype=wp.float64), dh: wp.array(dtype=wp.float64),
+           barriers: wp.array2d(dtype=wp.int32), characteristic: wp.array(dtype=wp.float64),
+           dk: wp.array2d(dtype=wp.float64), dh: wp.array(dtype=wp.float64), db: wp.array(dtype=wp.float64),
            dq: wp.array2d(dtype=wp.float64)):
     i = wp.tid()
     for axis in range(3):
@@ -63,6 +65,17 @@ def _faces(right: wp.array2d(dtype=wp.int32), q: wp.array2d(dtype=wp.float64),
             direct = wp.float64(.5) * q[i, axis] * c0[i, axis] * (
                 ri * dk[i, axis] / (k[i, axis]*k[i, axis])
                 + rj * dk[j, axis] / (k[j, axis]*k[j, axis]))
+            if barriers.shape[0] > 0:
+                index = barriers[i, axis]
+                if index >= 0:
+                    b = characteristic[index]
+                    if b > wp.float64(0.):
+                        width = wp.where(axis == 0, dy, dx)
+                        area = width*wp.float64(.5)*(thickness[i]+thickness[j])
+                        direct += q[i, axis]*c0[i, axis]*db[index]/(area*b*b)
+                    else:
+                        # Negative HFB values multiply the base conductance.
+                        direct = (-direct+q[i, axis]*db[index])/b
             change = dl[i, axis]*dh[i] + dr[i, axis]*dh[j] + direct
         dq[i, axis] = change
 
@@ -200,9 +213,27 @@ class NPFLinearization:
             raise ValueError("Run a converged native NPF662 K-cycle solve first")
         if w.has_sfr:
             raise ValueError("A routed SFR Jacobian is required for this step")
-        if getattr(session, "hfb_entries", None):
-            raise ValueError("Barrier conductivity derivatives are not enabled")
+        if w.has_reducing_wel:
+            raise ValueError("Head-dependent well reduction requires a separate adjoint")
         return w
+
+    def _barriers(self):
+        records = self.solver._session.hfb_entries
+        self.fields.pop("hfb", None)
+        if not records:
+            self.barriers = wp.empty((0, 3), dtype=wp.int32, device=self.device)
+            self.characteristic = self.empty
+            return
+        left, right, values = zip(*records, strict=True)
+        owners = np.ravel_multi_index(np.array(left).T, self.shape)
+        axes = (np.array(left)[:, 1] != np.array(right)[:, 1]).astype(int)
+        if len(np.unique(3*owners+axes)) != len(values) or 0. in values:
+            raise ValueError("Zero or overlapping HFB characteristics are outside the differentiable path")
+        table = np.full((self.n, 3), -1, np.int32)
+        table[owners, axes] = np.arange(len(values))
+        self.barriers = wp.array(table, dtype=wp.int32, device=self.device)
+        self.characteristic = wp.array(np.asarray(values), dtype=wp.float64, device=self.device)
+        self.fields["hfb"] = wp.zeros_like(self.characteristic)
 
     def refresh(self, *, conductivity_changed=True):
         w = self.w
@@ -211,13 +242,15 @@ class NPFLinearization:
         if conductivity_changed:
             k = np.stack((self.solver._kx_field, self.solver._ky_field, self.solver._kz_field), axis=-1)
             self.k.assign(k.reshape(-1, 3))
+        self._barriers()
+        self.stress = StressActions(self)
         # A converged trial can be accepted without another Newton iteration.
         # Always request the physical derivatives at the final accepted head.
         w.evaluate(trial=False, linearize=True)
         self.revision = w.residual_evaluations
         self.dl, self.dr, self.c, self.diagonal = w.dl, w.dr, w.c, w.operator_tangent
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
-                            self.solver.dx, self.solver.dy]
+                            self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
                                w.thickness, w.types, w.storage_ss, w.storage_sy, w.storage_factor,
                                w.ghb_conductance if w.ghb_conductance is not None else self.empty,
@@ -226,6 +259,8 @@ class NPFLinearization:
     def checkpoint(self):
         """Save an accepted step after refresh, for fixed geometry and K fields."""
         w = self.w
+        if self.stress.records:
+            raise ValueError("Replay changing DRN, RIV and EVT records through the forward session")
         if self.revision != w.residual_evaluations or self.balance_inputs[3] is not w.head:
             raise RuntimeError("Refresh before capturing the current accepted step")
         def saved(field):
@@ -256,7 +291,7 @@ class NPFLinearization:
                   inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
                           self.dl, self.dr, w.thickness, 1, w.active_rows])
         self.face_inputs = [w.right, q, w.c0, self.dl, self.dr, w.thickness, self.k,
-                            self.solver.dx, self.solver.dy]
+                            self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, state.head, state.previous, w.bottom,
                                w.thickness, w.types, state.ss, state.sy, state.factor, state.ghb, state.stage]
 
@@ -301,21 +336,22 @@ class NPFLinearization:
         for a in self.fields.values():
             a.zero_()
 
-    def _set(self, array, values):
+    def _set(self, array, values, *, packed=False):
         if isinstance(values, wp.array):
             if values.shape != array.shape or values.dtype != array.dtype:
                 raise ValueError("Unexpected device direction")
             wp.copy(array, values)
             return
         v = np.asarray(values, float)
-        if v.shape != self.shape+array.shape[1:] or not np.isfinite(v).all():
+        shape = array.shape if packed else self.shape+array.shape[1:]
+        if v.shape != shape or not np.isfinite(v).all():
             raise ValueError("Expected a finite DIS field")
         array.assign(np.ascontiguousarray(v.reshape(array.shape)))
 
-    def _get(self, array, device):
+    def _get(self, array, device, *, packed=False):
         if device:
             return wp.clone(array)
-        v = array.numpy().copy().reshape(self.shape+array.shape[1:])
+        v = array.numpy().copy().reshape(array.shape if packed else self.shape+array.shape[1:])
         if not np.isfinite(v).all():
             raise ArithmeticError("Nonfinite NPF derivative")
         return v
@@ -326,28 +362,34 @@ class NPFLinearization:
                                                f["ghb_conductance"], f["ghb_head"]], self.value, reverse)
 
     def _faces(self, heads, reverse):
-        _apply(_faces, self.face_inputs, [self.fields["conductivity"], heads], self.flux, reverse)
+        _apply(_faces, self.face_inputs, [self.fields["conductivity"], heads, self.fields.get("hfb", self.empty)], self.flux, reverse)
 
-    def jvp(self, direction, *, face_flows=False, device=False):
+    def _packed(self, key):
+        return key in self.stress.records or key == "hfb"
+
+    def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
         self._reset()
         for key, value in direction.items():
             if key not in self.fields:
                 raise ValueError(f"Unsupported NPF control {key}")
-            self._set(self.fields[key], value)
+            self._set(self.fields[key], value, packed=self._packed(key))
         fixed = self.fields["fixed"]
         self.value.zero_()
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
         self._faces(fixed, False)
         self._balance(False)
+        self.stress.apply(self, 0, self.value)
         self._solve(False)
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[self.delta, fixed, self.w.fixed, 0])
-        result = self._get(self.delta, device)
+        outputs = [self._get(self.delta, device)]
         if face_flows:
             self._faces(self.delta, False)
-            return result, self._get(self.flux, device)
-        return result
+            outputs.append(self._get(self.flux, device))
+        if boundary_flows:
+            outputs.append(self.stress.apply(self, 1, self.delta, device=device))
+        return tuple(outputs) if len(outputs) > 1 else outputs[0]
 
-    def vjp(self, forcing, *, face_forcing=None, fields=None, device=False):
+    def vjp(self, forcing, *, face_forcing=None, boundary_forcing=None, fields=None, device=False):
         self._reset()
         keys = self.fields.keys() if fields is None else tuple(fields)
         if set(keys) - self.fields.keys():
@@ -356,16 +398,18 @@ class NPFLinearization:
         if face_forcing is not None:
             self._set(self.flux, face_forcing)
             self._faces(self.value, True)
+        self.stress.apply(self, 2, self.value, forcing=boundary_forcing)
         self._solve(True)
         fixed = self.fields["fixed"]
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 0])
         wp.copy(self.value, self.delta)
         self.flux.zero_()
         self._balance(True)
+        self.stress.apply(self, 3, self.value)
         self._faces(fixed, True)
         self.value.zero_()
         wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
-        return {key: self._get(self.fields[key], device) for key in keys}
+        return {key: self._get(self.fields[key], device, packed=self._packed(key)) for key in keys}
 
     def close(self):
         self.krylov.close()

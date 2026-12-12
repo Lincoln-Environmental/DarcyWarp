@@ -24,8 +24,7 @@ FGMRES checks the true row-scaled residual. The transpose is assembled as
 an action on both directed face contributions before row scaling.
 A single scalar gradient needs one linear solve, independent of field count.
 The derivative is local to the accepted active set. Check perturbations near
-switches. Routed streams, hydraulic barriers and reduced wells are outside
-this interface. No EVT input control or stream discharge derivative is certified.
+switches. Routed streams and reduced wells are outside this interface.
 
 ## Reproduction and measured scope
 
@@ -63,3 +62,24 @@ For changing topology or long schedules replay from head checkpoints instead.
 `op.objective_gradient(residual, weights)` takes the simulated minus observed
 head grid and inverse standard deviations. For general observation operators
 apply their transpose to the weighted residual and call `op.vjp` directly.
+
+## Boundary discharges and barriers
+
+With `boundary_flows=True`, JVP appends a dictionary of realised discharge
+changes, positive out of groundwater. For the VJP supply a matching
+`boundary_forcing` dictionary. GHB uses the flattened grid. DRN, RIV and EVT
+use the solver's stable cell-sorted record order including repeated locations.
+Each flux includes direct parameter effects as well as the head response.
+
+* `drn` controls are conductance and elevation per record.
+* `riv` controls are conductance, stage and riverbed elevation.
+* `evt` controls are maximum volumetric extraction, surface elevation,
+  extinction depth and surface fraction. Internal segment knots stay fixed.
+* `hfb` takes one signed hydraulic characteristic per input record in its
+  original order. The derivative includes either added series resistance or a
+  negative-characteristic multiplier. Zero and repeated faces raise errors.
+
+Use forward replay for DRN, RIV and EVT records. The short fixed-geometry
+checkpoint is restricted to steps without those lists. The independent
+joint test changes active and inactive drains, river regimes, linear and
+segmented evaporation, two barrier orientations, GHB and hydraulic fields.

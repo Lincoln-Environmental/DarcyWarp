@@ -26,3 +26,10 @@ def test_cuda():
     for cpu, cuda in zip(run(gradients=True), run(device="cuda", gradients=True), strict=True):
         np.testing.assert_allclose(cpu, cuda, atol=5.e-8, rtol=1.e-6)
 
+
+def test_stress_observations_and_barriers():
+    _, tangent = run(gradients=True, packages=True)
+    eps = 1.e-4
+    fd = (run(perturb=eps, packages=True)-run(perturb=-eps, packages=True))/(2.*eps)
+    assert np.linalg.norm(tangent-fd) < 1.e-5*np.linalg.norm(fd)
+    np.testing.assert_allclose(tangent[-70:], fd[-70:], rtol=2.e-5, atol=1.e-8)

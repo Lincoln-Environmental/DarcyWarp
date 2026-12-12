@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 
-def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False):
+def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -33,11 +33,27 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     k += perturb*d["conductivity"]
     z = np.broadcast_to(np.array([10., 4., 0.])[:, None, None], (3, ny, nx)).copy()
     z[1] += .04*np.sin(col[0]*.3)
+    stresses = {}
+    if packages:
+        d["hfb"] = np.array([.012, -.07])
+        d["riv"] = np.array([[.007, .04, .05], [.01, .02, -.03]])
+        d["drn"] = np.array([[.003, -.08], [.015, .01]])
+        d["evt"] = np.array([[.008, -.1, .07, .025], [.005, .05, -.06, .03]])
+        barriers = [.15, -.6]+perturb*d["hfb"]
+        drn = [[.1, 6.], [.04, 8.]]+perturb*d["drn"]
+        riv = [[.2, 7.3, 5.8], [.07, 8.5, 8.]]+perturb*d["riv"]
+        evt = [[.09, 7.6, 2., .85], [.12, 7.9, 1.9, 1.]]+perturb*d["evt"]
+        stresses.update(hfb_entries=[((0, 1, 2), (0, 1, 3), barriers[0]),
+                                     ((1, 0, 4), (1, 1, 4), barriers[1])],
+                        drn_entries=[((0, 1, 3), *v) for v in drn],
+                        riv_entries=[((1, 1, 3), *v) for v in riv],
+                        evt_entries=[((0, 1, 2), *evt[0, :3], [.6], [.45], evt[0, 3]),
+                                     ((0, 1, 5), *evt[1, :3], [], [], evt[1, 3])])
     s.build_from_layers(z_interfaces=z, kx_field=k[..., 0], ky_field=k[..., 1], kz_field=k[..., 2],
                         active=active, bc_mask=fixed, bc_values=h+perturb*d["fixed"], initial_head=h,
                         rhs=(src+perturb*d["source"])*active*~fixed,
                         ghb_conductance=.3*boundary+perturb*d["ghb_conductance"],
-                        ghb_head=6.9+perturb*d["ghb_head"])
+                        ghb_head=6.9+perturb*d["ghb_head"], **stresses)
     options = dict(unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
                    npf_final_relative_tolerance=1.e-11, acceptance_mode="independent", return_info=True)
     if transient:
@@ -55,7 +71,12 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         raise RuntimeError(info["stop_reason"])
     w = s._session._npf662_workspace_holder["workspace"]
     fluxes = w.q.numpy().copy().reshape((*shape, 3))
-    y = np.concatenate([heads[active], fluxes.ravel()])
+    exchanges = {}
+    if packages:
+        exchanges = dict(drn=w.drn_entry_rate.numpy().copy(), riv=w.riv_entry_rate.numpy().copy(),
+                         evt=w.evt_entry_rate.numpy().copy(),
+                         ghb=(w.ghb_conductance.numpy()*(w.head.numpy()-w.ghb_head.numpy())).copy())
+    y = np.concatenate([heads[active], fluxes.ravel(), *exchanges.values()])
     if not gradients:
         s.close()
         return y
@@ -69,12 +90,18 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     weight = rng.normal(size=shape)*active
     flow_weight = rng.normal(size=fluxes.shape)*.01
     start = perf_counter()
-    v, q = op.jvp(d, face_flows=True)
+    output = {}
+    if packages:
+        v, q, output = op.jvp(d, face_flows=True, boundary_flows=True)
+    else:
+        v, q = op.jvp(d, face_flows=True)
     tangent = perf_counter()-start
     start = perf_counter()
-    g = op.vjp(weight, face_forcing=flow_weight, fields=d)
+    stress_weights = {key: rng.normal(size=a.shape) for key, a in output.items()}
+    g = op.vjp(weight, face_forcing=flow_weight, boundary_forcing=stress_weights, fields=d)
     adjoint = perf_counter()-start
     lhs = np.sum(weight*v)+np.sum(flow_weight*q)
+    lhs += sum(np.sum(stress_weights[key]*values) for key, values in output.items())
     rhs = sum(np.sum(d[key]*g[key]) for key in d)
     np.testing.assert_allclose(lhs, rhs, atol=2.e-9, rtol=5.e-9)
     print(dict(shape=shape, convertible=convertible, transient=transient, controls=sum(a.size for a in d.values()),
@@ -84,7 +111,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                transpose_error=abs(lhs-rhs)), flush=True)
     op.close()
     s.close()
-    return y, np.concatenate([v[active], q.ravel()])
+    return y, np.concatenate([v[active], q.ravel(), *output.values()])
 
 
 if __name__ == "__main__":
