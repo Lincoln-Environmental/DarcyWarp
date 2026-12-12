@@ -81,7 +81,14 @@ importer's package checks. Legacy MODFLOW-NWT model import remains open.
   solve intermediate Newton routes in parallel. The predictor supports both
   steady flow and kinematic storage. After up to five corrections, any inlet
   mismatch triggers an ordered sweep that solves affected reaches again.
-  The solver checks the accepted endpoint in upstream order.
+  On a consecutively numbered chain the predictor doubles the propagation
+  distance with two alternating weight arrays. A 3,000-reach chain needs
+  12 propagation launches per correction and 47,984 bytes of path weights.
+  The general graph previously used 23 launches and 758,156 bytes of path
+  data on that chain. These counts exclude the hydraulic solves. For the
+  accepted endpoint the solver computes fresh hydraulic solutions and
+  checks every inlet in upstream order. A changed inlet triggers a new
+  solve even when the difference is only one floating-point increment.
 - Set `SFRPackage(use_graph=False, ...)` to disable routing graph capture.
   For hybrid routing, `SFRPackage(routing_backend="cpu", ...)` or
   `run_mf6_model(sfr_routing_backend="cpu", ...)` uses Warp CPU routing with
@@ -288,7 +295,7 @@ the following numerical solve times. The timer covers residual evaluation
 and Newton and Krylov iterations. It excludes import, solver setup, output
 and independent verification. The script also prints public solve call times.
 
-| Grid and stream case | Baseline `56f6328` | Optimised | Krylov iterations on both |
+| Grid and stream case | Baseline `56f6328` | First pass `552a8b8` | Krylov iterations on both |
 | --- | ---: | ---: | ---: |
 | Convertible, steady, no SFR | 2.250 s | 1.156 s | 22 |
 | Convertible, steady, 1,500 reaches | 2.295 s | 1.205 s | 22 |
@@ -315,6 +322,62 @@ The latter took 36.58 s of numerical solve time. The stream exchange buffers
 used 4,276,000 bytes instead of 88,000,000 bytes. Both steady measurements
 used `MALLOC_ARENA_MAX=1`, `MALLOC_TRIM_THRESHOLD_=65536` and
 `MALLOC_MMAP_THRESHOLD_=131072` on this memory-limited host.
+
+### Steady to transient memory use
+
+The MF6 importer writes the heads, package budgets and SFR checkpoint at
+the accepted endpoint. It skips the additional full-grid snapshots used by
+the public solver's accepted-state accessors. Direct solver and transport
+calls retain their normal snapshots. The independent reference builds
+sparse matrices only when required. When the grid, properties and barriers
+match, the first transient step keeps the reference face arrays and
+releases the steady sparse operators. Subsequent steps refresh the storage
+and boundary data. The saturated K-cycle updates its storage diagonal in
+place when the hierarchy is compatible.
+
+The short vertical line solver keeps the forward sweep local for one,
+two, three, four and eight layers. In mixed precision FGMRES stores the
+K-cycle corrections in their original FP32 format and converts each value
+to FP64 before multiplication. This saves 96 MB of correction storage per
+million cells with a restart length of 24. The Arnoldi vectors, physical
+equations and convergence checks remain FP64.
+
+The second pass used the same single-core Warp CPU benchmarks with the
+same convergence controls. Each row compares one numerical solve per
+revision. The solver call includes setup and acceptance but excludes
+model construction and translation.
+
+| 103,680 cells | Numerical, `552a8b8` | Numerical, second pass | Solver call, second pass |
+| --- | ---: | ---: | ---: |
+| Convertible steady, no SFR | 1.231 s | 0.846 s | 1.143 s |
+| Convertible steady, 1,500 reaches | 1.252 s | 0.920 s | 1.122 s |
+| Convertible storage, three steps, 1,500 reaches | 1.663 s | 1.239 s | 1.538 s |
+| Confined steady plus three storage steps, 3,000 reaches | 2.475 s | 1.530 s | 2.113 s |
+
+Heads and stream fields matched the previous revision at every saved
+step. The confined case also retained the same budgets and final physical
+metrics as the run checked against MF6 6.6.2 above.
+
+For the million-cell transition check, build the input with
+`python -m working_tests.build_sfr_benchmark --output sfr_million --rows 500 --columns 1000 --reaches 3000 --transient-steps 3`
+and run `run_mf6_model` on CPU with `acceptance_mode="device"`.
+The second pass used default allocator settings. No step was restored
+from a checkpoint. Numerical time was 20.54 s, solver calls took 25.45 s
+and the complete run took 29.14 s. The earlier `552a8b8` run with the
+allocator settings above took 36.58 s, 51.83 s and 56.39 s respectively.
+The four saved head records were byte-identical and the reach results,
+water budgets and physical acceptance metrics matched. Both runs used
+41, 8, 8 and 8 Krylov iterations.
+
+Peak resident memory measured through Linux `VmHWM` was 1,762 MiB.
+Extending the same steady case to ten daily transient steps gave a peak
+of 1,768 MiB with all 11 steps accepted in one process. Every transient
+step reused the Newton workspace and multigrid hierarchy. The first four
+head records, reach results and water budgets matched the shorter run.
+The process measurements include the reader and the saved reach histories.
+
+The CUDA kernels compiled to SM 8.9 PTX. CUDA runtime performance and
+device memory peaks still need measurement on hardware.
 
 ## Coupled solve timings
 

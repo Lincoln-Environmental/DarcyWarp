@@ -5,6 +5,7 @@ incidence on its first endpoint. The sparse Jacobian is D(div q)=-D(R).
 """
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 from time import perf_counter
 import warnings
@@ -456,7 +457,7 @@ def reference_pass_through_faces(*, case):
 
 
 class NPF662Reference:
-    def __init__(self,*,case):
+    def __init__(self, *, case, _face_arrays=None):
         from DARCY_WARP_PACKAGE.physics.hfb_3d import audit_barrier_faces
 
         case.validate()
@@ -471,7 +472,13 @@ class NPF662Reference:
         self.refresh_drn_riv_fields(case=case)
         self.component_anchor = npf_ghb_component_anchor(conductance=case.ghb_conductance,
             active=case.active, fixed=case.fixed)
-        ids=np.arange(case.active.size).reshape(self.shape)
+        self.operator_shape = (self.free.size, self.free.size)
+        if _face_arrays is not None:
+            # Only independently assembled faces of a verified identical grid.
+            self.left, self.right, self.c0, self.axes = _face_arrays
+            return
+        index_type = np.int32 if case.active.size <= np.iinfo(np.int32).max else np.int64
+        ids = np.arange(case.active.size, dtype=index_type).reshape(self.shape)
         left=[];right=[];conductances=[];axes=[]
         for axis,k,d,width in ((2,case.kx,case.dx,case.dy),
             (1,case.ky,case.dy,case.dx),(0,case.kz,1.,case.dx*case.dy)):
@@ -498,21 +505,40 @@ class NPF662Reference:
                     raise ValueError('Unrepresentable HFB conductance')
                 positive = C > 0.
                 a, b, C = a[positive], b[positive], C[positive]
-            left.append(a);right.append(b);conductances.append(C);axes.append(np.full(C.size,axis))
+            left.append(a);right.append(b);conductances.append(C);axes.append(np.full(C.size, axis, dtype=np.int8))
         if getattr(case, 'pass_through', None) is not None:
             upper, lower, coefficient = reference_pass_through_faces(case=case)
             left.append(upper); right.append(lower)
-            conductances.append(coefficient); axes.append(np.zeros(upper.size, dtype=int))
+            conductances.append(coefficient); axes.append(np.zeros(upper.size, dtype=np.int8))
         self.left=np.concatenate(left);self.right=np.concatenate(right)
         self.c0=np.concatenate(conductances);self.axes=np.concatenate(axes)
-        n=ids.size;m=self.left.size
-        self.incidence=sparse.coo_matrix((np.concatenate([np.ones(m),-np.ones(m)]),
-            (np.concatenate([self.left,self.right]),np.tile(np.arange(m),2))),shape=(n,m)).tocsr()
-        self.matrix=(self.incidence@sparse.diags(self.c0)@self.incidence.T
-                     + sparse.diags(self.ghb_conductance.ravel())).tocsr()
-        indices=np.arange(m)
-        self.select_left=sparse.csr_matrix((np.ones(m),(indices,self.left)),shape=(m,n))
-        self.select_right=sparse.csr_matrix((np.ones(m),(indices,self.right)),shape=(m,n))
+
+    # Component checks only require the face endpoints. Construct the sparse
+    # operators independently, when a residual, Jacobian or solve needs them.
+    @cached_property
+    def incidence(self):
+        m = self.left.size
+        rows = np.concatenate((self.left, self.right))
+        columns = np.tile(np.arange(m), 2)
+        signs = np.concatenate((np.ones(m), -np.ones(m)))
+        return sparse.coo_matrix((signs, (rows, columns)), shape=(self.free.size, m)).tocsr()
+
+    @cached_property
+    def matrix(self):
+        return (self.incidence @ sparse.diags(self.c0) @ self.incidence.T
+                + sparse.diags(self.ghb_conductance.ravel())).tocsr()
+
+    def _selector(self, cells):
+        m = cells.size
+        return sparse.csr_matrix((np.ones(m), (np.arange(m), cells)), shape=(m, self.free.size))
+
+    @cached_property
+    def select_left(self):
+        return self._selector(self.left)
+
+    @cached_property
+    def select_right(self):
+        return self._selector(self.right)
 
     def refresh_drn_riv_fields(self, *, case):
         """Refresh package values without rebuilding geometry and K operators.
@@ -762,7 +788,7 @@ class NPF662Reference:
         labels = getattr(self, '_potential_labels', None)
         if labels is None:
             graph = sparse.coo_matrix((np.ones(self.left.size), (self.left, self.right)),
-                                      shape=self.matrix.shape).tocsr()
+                                      shape=self.operator_shape).tocsr()
             unused, labels = connected_components(csgraph=graph, directed=False)
             self._potential_labels = labels
         return labels
@@ -873,7 +899,7 @@ class NPF662Reference:
             current_conductance, unused_dl, unused_dr, unused_sat = self.face_terms(head=candidate)
             connected = current_conductance > 0.
             graph = sparse.coo_matrix((np.ones(int(np.sum(connected))),
-                (self.left[connected], self.right[connected])), shape=self.matrix.shape).tocsr()
+                (self.left[connected], self.right[connected])), shape=self.operator_shape).tocsr()
             unused, labels = connected_components(csgraph=graph, directed=False)
         active = self.case.active.ravel() != 0
         fixed = self.case.fixed.ravel() != 0
@@ -1203,7 +1229,7 @@ class NPF662Reference:
             (flux,conductance,dl,dr,saturation[active],diagonal[active],divergence[active],residual[self.free]))
         metrics_valid=bool(metrics_valid and np.all(np.isfinite([inflow,outflow,throughput,rms,acceptance_rms,l1,relative])))
         edges=conductance>0.
-        graph=sparse.coo_matrix((np.ones(int(edges.sum())),(self.left[edges],self.right[edges])),shape=self.matrix.shape).tocsr()
+        graph=sparse.coo_matrix((np.ones(int(edges.sum())),(self.left[edges],self.right[edges])),shape=self.operator_shape).tocsr()
         unused,labels=connected_components(csgraph=graph,directed=False)
         # Exact zero-equation rows are independent of saturation. Larger
         # floating components are excluded only after the balanced nullspace

@@ -326,6 +326,21 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
+def test_confined_faces_survive_formulation_changes(solver_device):
+    """A convertible trial must never overwrite the saturated face field."""
+    shape, fields, exact = strip_problem(shape=(2, 3, 9))
+    interfaces = np.broadcast_to(np.array([10., 2., 0.])[:, None, None], (3, 3, 9)).copy()
+    fields['initial_head'] = np.full(shape, 6.)
+    with groundwater_model(solver_device, shape, interfaces=interfaces, **fields) as model:
+        for convertible in (False, True, False):
+            head, info = model.solve(unconfined=convertible)
+            assert info['converged']
+            if convertible:
+                assert np.max(np.abs(head - exact)) > .01
+            else:
+                np.testing.assert_allclose(head, exact, rtol=0., atol=1.e-6)
+
+
 def test_mixed_kcycle_on_irregular_strips(solver_device):
     """Insulating cuts parallel to flow retain the exact linear head on every active strip."""
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls

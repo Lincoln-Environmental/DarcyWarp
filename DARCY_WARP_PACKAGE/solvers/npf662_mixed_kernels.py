@@ -8,14 +8,41 @@ Energy reductions accumulate FP64, as in the production 2D mixed solver.
 import warp as wp
 
 
-@wp.kernel
-def cast_coefficients(source: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float32),
-    invalid: wp.array(dtype=wp.int32)):
-    i = wp.tid()
-    value = wp.float32(source[i])
-    out[i] = value
-    if not wp.isfinite(value) or (value == wp.float32(0.) and source[i] != wp.float64(0.)):
+@wp.func
+def checked_cast(source: wp.float64, invalid: wp.array(dtype=wp.int32)):
+    value = wp.float32(source)
+    if not wp.isfinite(value) or (value == wp.float32(0.) and source != wp.float64(0.)):
         wp.atomic_max(invalid, 0, 1)
+    return value
+
+
+@wp.kernel(enable_backward=False)
+def cast_level(xp: wp.array(dtype=wp.float64), xm: wp.array(dtype=wp.float64),
+               yp: wp.array(dtype=wp.float64), ym: wp.array(dtype=wp.float64),
+               zp: wp.array(dtype=wp.float64), zm: wp.array(dtype=wp.float64),
+               storage: wp.array(dtype=wp.float64), diag: wp.array(dtype=wp.float64),
+               inverse: wp.array(dtype=wp.float64), lower: wp.array(dtype=wp.float64),
+               upper: wp.array(dtype=wp.float64),
+               xp32: wp.array(dtype=wp.float32), xm32: wp.array(dtype=wp.float32),
+               yp32: wp.array(dtype=wp.float32), ym32: wp.array(dtype=wp.float32),
+               zp32: wp.array(dtype=wp.float32), zm32: wp.array(dtype=wp.float32),
+               storage32: wp.array(dtype=wp.float32), diag32: wp.array(dtype=wp.float32),
+               inverse32: wp.array(dtype=wp.float32), lower32: wp.array(dtype=wp.float32),
+               upper32: wp.array(dtype=wp.float32), invalid: wp.array(dtype=wp.int32), faces: bool):
+    """Refresh all line coefficients together. Storage-only updates preserve the face arrays."""
+    i = wp.tid()
+    if faces:
+        xp32[i] = checked_cast(xp[i], invalid)
+        xm32[i] = checked_cast(xm[i], invalid)
+        yp32[i] = checked_cast(yp[i], invalid)
+        ym32[i] = checked_cast(ym[i], invalid)
+        zp32[i] = checked_cast(zp[i], invalid)
+        zm32[i] = checked_cast(zm[i], invalid)
+    storage32[i] = checked_cast(storage[i], invalid)
+    diag32[i] = checked_cast(diag[i], invalid)
+    inverse32[i] = checked_cast(inverse[i], invalid)
+    lower32[i] = checked_cast(lower[i], invalid)
+    upper32[i] = checked_cast(upper[i], invalid)
 
 
 @wp.kernel
@@ -33,12 +60,67 @@ def scaled_rhs(vector: wp.array(dtype=wp.float64), diagonal: wp.array(dtype=wp.f
 
 @wp.kernel
 def cast_correction(source: wp.array(dtype=wp.float32), out: wp.array(dtype=wp.float64),
-                    rows: wp.array(dtype=wp.int32), compact: bool):
+                    rows: wp.array(dtype=wp.int32), compact: bool,
+                    saved: wp.array(dtype=wp.float32), retain: bool):
     slot = wp.tid()
     row = slot
     if compact:
         row = rows[slot]
-    out[slot] = wp.float64(source[row])
+    value = source[row]
+    out[slot] = wp.float64(value)
+    if retain:
+        saved[slot] = value
+
+
+def _short_sweep(nz):
+    """Specialise the homogeneous FP32 line solve for a short stack of layers."""
+    column = wp.types.vector(length=nz, dtype=wp.float32)
+
+    @wp.kernel(enable_backward=False)
+    def sweep(xp: wp.array(dtype=wp.float32), xm: wp.array(dtype=wp.float32),
+              yp: wp.array(dtype=wp.float32), ym: wp.array(dtype=wp.float32),
+              diagonal: wp.array(dtype=wp.float32), rhs: wp.array(dtype=wp.float32),
+              old: wp.array(dtype=wp.float32), inverse: wp.array(dtype=wp.float32),
+              upper: wp.array(dtype=wp.float32), lower: wp.array(dtype=wp.float32),
+              out: wp.array(dtype=wp.float32), omega: wp.float32, nx: int, plane: int,
+              start_zero: bool):
+        # The cached factors are zero on fixed and inactive rows. Every
+        # correction starts at zero and prolongation respects the same mask.
+        # Exterior face conductances are zero, including on grid refresh.
+        col = wp.tid()
+        forward = column()
+        last = wp.float32(0.)
+        for k in range(wp.static(nz)):
+            i = col + k * plane
+            value = rhs[i]
+            if not start_zero:
+                if xp[i] != wp.float32(0.):
+                    value += xp[i] * old[i + 1]
+                if xm[i] != wp.float32(0.):
+                    value += xm[i] * old[i - 1]
+                if yp[i] != wp.float32(0.):
+                    value += yp[i] * old[i + nx]
+                if ym[i] != wp.float32(0.):
+                    value += ym[i] * old[i - nx]
+            last = value * inverse[i] + lower[i] * last
+            if not start_zero and diagonal[i] == wp.float32(0.):
+                last = old[i]
+            forward[k] = last
+        following = wp.float32(0.)
+        for back in range(wp.static(nz)):
+            layer = wp.static(nz) - back - 1
+            row = col + layer * plane
+            following = forward[layer] - upper[row] * following
+            if start_zero:
+                out[row] = omega * following
+            else:
+                out[row] = old[row] + omega * (following - old[row])
+
+    return sweep
+
+
+# Keep longer stacks on the general line kernel to bound register usage.
+SHORT_SWEEPS = {layers: _short_sweep(layers) for layers in (1, 2, 3, 4, 8)}
 
 
 @wp.kernel
@@ -96,6 +178,55 @@ def smooth_initial_lines(rhs: wp.array(ndim=3), inverse: wp.array(ndim=3),
         out[k, j, i] = type(rhs[0, 0, 0])(omega) * previous
 
 
+@wp.func
+def row_residual(i: int, x: wp.array(ndim=1), rhs: wp.array(ndim=1),
+                 xp: wp.array(ndim=1), xm: wp.array(ndim=1),
+                 yp: wp.array(ndim=1), ym: wp.array(ndim=1),
+                 zp: wp.array(ndim=1), zm: wp.array(ndim=1),
+                 storage: wp.array(ndim=1), nx: int, plane: int):
+    zero = type(x[0])(0.)
+    centre = x[i]
+    value = wp.max(storage[i], zero) * centre
+    if xp[i] > zero:
+        value += xp[i] * (centre - x[i + 1])
+    if xm[i] > zero:
+        value += xm[i] * (centre - x[i - 1])
+    if yp[i] > zero:
+        value += yp[i] * (centre - x[i + nx])
+    if ym[i] > zero:
+        value += ym[i] * (centre - x[i - nx])
+    if zp[i] > zero:
+        value += zp[i] * (centre - x[i + plane])
+    if zm[i] > zero:
+        value += zm[i] * (centre - x[i - plane])
+    return rhs[i] - value
+
+
+@wp.kernel(enable_backward=False)
+def restrict_residual(x: wp.array(ndim=1), rhs: wp.array(ndim=1),
+                      xp: wp.array(ndim=1), xm: wp.array(ndim=1),
+                      yp: wp.array(ndim=1), ym: wp.array(ndim=1),
+                      zp: wp.array(ndim=1), zm: wp.array(ndim=1),
+                      storage: wp.array(ndim=1), fixed: wp.array(dtype=wp.int32),
+                      coarse: wp.array(ndim=3), nx: int, ny: int):
+    """Compute each 2 by 2 average in place on a fully active horizontal grid."""
+    k, j, i = wp.tid()
+    plane = nx * ny
+    first = k * plane + (2 * j) * nx + 2 * i
+    total = type(x[0])(0.)
+    count = type(x[0])(0.)
+    for dy in range(2):
+        for dx in range(2):
+            row = first + dy * nx + dx
+            if 2 * j + dy < ny and 2 * i + dx < nx:
+                if fixed[row] == 0:
+                    total += row_residual(row, x, rhs, xp, xm, yp, ym, zp, zm, storage, nx, plane)
+                    count += type(x[0])(1.)
+    if count > type(x[0])(0.):
+        total = total / count
+    coarse[k, j, i] = total
+
+
 @wp.kernel(enable_backward=False)
 def residual_3d_kernel(x: wp.array(ndim=1), rhs: wp.array(ndim=1),
                        xp: wp.array(ndim=1), xm: wp.array(ndim=1),
@@ -115,21 +246,7 @@ def residual_3d_kernel(x: wp.array(ndim=1), rhs: wp.array(ndim=1),
     if active[i] == 0 or fixed[i] != 0:
         residual[i] = zero
         return
-    centre = x[i]
-    value = wp.max(storage[i], zero) * centre
-    if xp[i] > zero:
-        value += xp[i] * (centre - x[i + 1])
-    if xm[i] > zero:
-        value += xm[i] * (centre - x[i - 1])
-    if yp[i] > zero:
-        value += yp[i] * (centre - x[i + nx])
-    if ym[i] > zero:
-        value += ym[i] * (centre - x[i - nx])
-    if zp[i] > zero:
-        value += zp[i] * (centre - x[i + plane])
-    if zm[i] > zero:
-        value += zm[i] * (centre - x[i - plane])
-    residual[i] = rhs[i] - value
+    residual[i] = row_residual(i, x, rhs, xp, xm, yp, ym, zp, zm, storage, nx, plane)
 
 
 @wp.kernel(enable_backward=False)

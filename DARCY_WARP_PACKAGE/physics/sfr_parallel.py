@@ -17,7 +17,8 @@ def local_solutions(guess: wp.array(dtype=wp.float64), geometry: wp.array2d(dtyp
                     modes: ReachModes, depth: wp.array(dtype=wp.float64), inlet: wp.array(dtype=wp.float64),
                     outlet: wp.array(dtype=wp.float64), exchange: wp.array(dtype=wp.float64),
                     errors: wp.array(dtype=wp.int32), diagnostics: wp.array(dtype=wp.vec3d),
-                    remainder_slope: wp.array(dtype=wp.float64), diversion_slope: wp.array(dtype=wp.float64)):
+                    remainder_slope: wp.array(dtype=wp.float64), diversion_slope: wp.array(dtype=wp.float64),
+                    reuse: bool, differentiate: bool):
     """Solve each reach at its estimated inlet and differentiate the outlet allocation.
 
     :param guess: Estimated total inlet supply.
@@ -40,11 +41,19 @@ def local_solutions(guess: wp.array(dtype=wp.float64), geometry: wp.array2d(dtyp
     :param diagnostics: Physical routing diagnostics.
     :param remainder_slope: Estimated ordinary outlet derivative.
     :param diversion_slope: Estimated diversion derivatives.
+    :param reuse: Keep unchanged reach solutions within the current correction loop.
+    :param differentiate: Compute slopes for further corrections.
     :return: None.
     """
     i = wp.tid()
+    # A correction changes inlet estimates only. Never reuse a solution
+    # across groundwater evaluations or changes of forcing.
+    if reuse and guess[i] == inlet[i] and errors[i] == 0:
+        return
     _route_reach(i, geometry, independent, heads, cells, guess, surface, units, tolerance, limit,
                  channel, sections, modes, depth, inlet, outlet, exchange, errors, diagnostics, True, False)
+    if not differentiate:
+        return
     qu = inlet[i]
     remaining = outlet[i]
     slope = wp.float64(0.)
@@ -115,6 +124,32 @@ def balance_inlets(links: ReachConnections, modes: ReachModes, inflow: wp.array(
     # solution by induction. Otherwise repair in topological order.
     if not wp.isfinite(q) or q != inlet[i]:
         wp.atomic_max(pending, 0, 1)
+
+
+@wp.kernel(enable_backward=False)
+def initial_chain_inlet(inflow: wp.array(dtype=wp.float64), channel: ChannelData,
+                        inlet: wp.array(dtype=wp.float64)):
+    """Seed a serial channel from its headwater or the previous physical inflows."""
+    i = wp.tid()
+    value = inflow[0]
+    if channel.dt[0] > wp.float64(0.) and i > 0:
+        value = channel.upstream[i]
+    inlet[i] = value
+
+
+@wp.kernel(enable_backward=False)
+def chain_correction(span: int, weights: wp.array(dtype=wp.float64),
+                     defect: wp.array(dtype=wp.float64), next_weights: wp.array(dtype=wp.float64),
+                     corrected: wp.array(dtype=wp.float64)):
+    """Double the path length along a chain, indexing edge i-1 by its receiver i."""
+    i = wp.tid()
+    value = defect[i]
+    if i >= span:
+        weight = weights[i - 1]
+        value += weight * defect[i - span]
+        if i >= 2 * span:
+            next_weights[i - 1] = weight * weights[i - span - 1]
+    corrected[i] = value
 
 
 @wp.kernel(enable_backward=False)
@@ -211,11 +246,23 @@ def doubled_paths(*, predecessors, path_limit):
 class ParallelInlets:
     """Solve the local reach problems concurrently, with bounded propagation scratch."""
 
-    def __init__(self, *, router, factors):
+    @classmethod
+    def build(cls, *, router, predecessors):
+        """Use implicit path indices only for a single consecutively numbered chain."""
+        if not predecessors[0] and all(len(row) == 1 and row[0][0] == i - 1
+                                       for i, row in enumerate(predecessors[1:], start=1)):
+            return cls(router=router, factors=(), chain=True)
+        factors = doubled_paths(predecessors=predecessors, path_limit=32 * router.count)
+        if not factors:
+            return None
+        return cls(router=router, factors=factors)
+
+    def __init__(self, *, router, factors, chain=False):
         """Allocate fixed-size routing scratch.
 
         :param router: Owning physical router.
         :param factors: Bounded DAG path factors in order of doubling distance.
+        :param chain: Use contiguous predecessors and two alternating weight buffers.
         :return: None.
         """
         self.router = proxy(router)
@@ -237,21 +284,42 @@ class ParallelInlets:
                 wp.array(data=sources, dtype=wp.int32, device=device),
                 wp.array(data=np.asarray(pairs, dtype=np.int32).reshape(-1, 2), dtype=wp.vec2i, device=device),
                 wp.empty(len(sources), dtype=wp.float64, device=device)))
+        self.chain = chain
+        if chain:
+            self.weights = wp.empty_like(router.connections.edge_rates)
+            self.next_weights = wp.empty_like(self.weights)
+        else:
+            self.weights = self.factors[0][3]
         self.graph = None
 
-    def _evaluate(self):
-        """Enqueue the independent hydraulic solves and measure inlet defects.
+    def seed_chain(self):
+        """Avoid marching the first nonzero headwater through a dry initial guess."""
+        r = self.router
+        wp.launch(kernel=initial_chain_inlet, dim=r.count, device=r.device,
+                  inputs=[r.inflow, r.channel, r.upstream])
 
-        :return: None.
-        """
+    def _local(self, *, reuse, differentiate):
         r = self.router
         wp.launch(kernel=local_solutions, dim=r.count, device=r.device,
             inputs=[self.guess, r.inputs[0], self.independent, r.head, r.inputs[3], r.surface, *r.inputs[6:],
-                    r.depth, r.upstream, r.outflow, r.exchange, r.errors, r.diagnostics, self.slope, self.diversion])
+                    r.depth, r.upstream, r.outflow, r.exchange, r.errors, r.diagnostics,
+                    self.slope, self.diversion, reuse, differentiate])
+
+    def ordered(self):
+        """Solve all reaches afresh, then validate and repair in topological order."""
+        r = self.router
+        wp.copy(dest=self.guess, src=r.upstream)
+        self._local(reuse=False, differentiate=False)
+        r._launch(reuse_inlet=True)
+
+    def _evaluate(self, *, reuse=False):
+        """Enqueue independent hydraulic solves and measure inlet defects."""
+        r = self.router
+        self._local(reuse=reuse, differentiate=True)
         self.pending.zero_()
         wp.launch(kernel=balance_inlets, dim=r.count, device=r.device,
                   inputs=[r.connections, r.modes, r.inflow, r.upstream, self.slope, self.diversion,
-                          self.factors[0][3], self.defect, self.pending])
+                          self.weights, self.defect, self.pending])
 
     def _correct(self):
         """Propagate the defect through the linearized DAG and re-evaluate.
@@ -263,7 +331,16 @@ class ParallelInlets:
         """
         r = self.router
         old, new = self.defect, self.work
-        previous = self.factors[0][3]
+        previous = self.weights
+        if self.chain:
+            target = self.next_weights
+            span = 1
+            while span < r.count:
+                wp.launch(kernel=chain_correction, dim=r.count, device=r.device,
+                          inputs=[span, previous, old, target, new])
+                previous, target = target, previous
+                old, new = new, old
+                span *= 2
         for offsets, sources, pairs, weights in self.factors:
             if pairs.size:
                 wp.launch(kernel=compose_weights, dim=pairs.size, device=r.device, inputs=[pairs, previous, weights])
@@ -271,7 +348,7 @@ class ParallelInlets:
             previous = weights
             old, new = new, old
         wp.launch(kernel=correct_inlets, dim=r.count, device=r.device, inputs=[r.upstream, old, self.guess])
-        self._evaluate()
+        self._evaluate(reuse=True)
 
     def _ordered_fallback(self):
         """Recheck all inlets in order, recomputing any affected downstream solutions.

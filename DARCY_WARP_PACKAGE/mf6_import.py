@@ -2020,6 +2020,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         initially_dry=int(np.count_nonzero(convertible & (model.initial <= model.interfaces[1:]))),
         initially_saturated=int(np.count_nonzero(convertible & (model.initial >= model.interfaces[:-1]))),
     )
+    del active_head, thickness
     progress("Initial hydraulic state", **initial_diagnostics)
     explicit_newton = options.get("npf_newton_controls") is not None
     profile, options = _import_solver_options(model=model, device=device,
@@ -2040,6 +2041,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         # problem as a standalone steady run. The subsequent STO solve
         # retains its own initial head, shift and nonlinear controls.
         steady_newton = replace(steady_newton, steady_initial_shift=shift)
+    del convertible
     resolved = _serialisable_controls(options)
     resolved["closure"] = closure
     if closure == "mf6":
@@ -2156,10 +2158,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
                         active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
-                    if resident_history:
-                        # The importer owns these inputs and replaces the session
-                        # if CHD topology changes. Dynamic updates use its setters.
-                        solver._importer_owned_session = solver._session
+                    # This solver only publishes the import report, heads and
+                    # checkpoints. It never exposes public solver state tokens.
+                    solver._importer_owned_session = solver._session
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None

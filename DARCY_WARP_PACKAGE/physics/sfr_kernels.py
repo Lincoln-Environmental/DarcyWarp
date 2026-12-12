@@ -1189,13 +1189,17 @@ def _scatter_exchange(
     if geometry[i, 4] == wp.float64(0.0):
         return
     perturbation = wp.float64(1.0e-4)
-    shifted = _surface_reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], surface.forcing[i],
-                                       unit_conversion, tolerance, max_iterations, channel, sections, modes).hydraulic
-    if shifted[5] != wp.float64(0.0):
-        wp.atomic_max(failed, 0, 1)
-        return
     rate = exchange[i]
-    slope = (shifted[2] - rate) / perturbation
+    slope = wp.float64(0.)
+    # The storage solve clips both disconnected heads to the bed bottom.
+    # Keep the steady solver's finite difference across its wet/dry branches.
+    if channel.dt[0] == wp.float64(0.) or heads[i] + perturbation > geometry[i, 2] - geometry[i, 3]:
+        shifted = _surface_reach_solution(i, heads[i] + perturbation, geometry, True, upstream[i], surface.forcing[i],
+                                         unit_conversion, tolerance, max_iterations, channel, sections, modes).hydraulic
+        if shifted[5] != wp.float64(0.0):
+            wp.atomic_max(failed, 0, 1)
+            return
+        slope = (shifted[2] - rate) / perturbation
     if slots.shape[0] > 0:
         cell = slots[cell]
     wp.atomic_add(cells, cell, wp.vec4d(rate, slope, wp.max(-rate, wp.float64(0.0)),
@@ -1238,7 +1242,7 @@ class SFRRouter:
         self.device = wp.get_device(ident=device)
         self.graph_enabled = bool(use_graph and self.device.is_cuda)
         self.graph = None
-        self.graph_rectangular = None
+        self.graph_layout = None
         self.routing_timestep = None
         self.has_evaporation = bool(np.any(np.asarray(surface_forcing)[:, 2] != 0.))
         self.rectangular_levels = None
@@ -1313,12 +1317,11 @@ class SFRRouter:
             ordered = wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device)
             self.groups = [(ordered, self.count)]
             return
-        if self.graph_enabled and self.rectangular_levels is not None and len(levels) >= 64:
-            from .sfr_parallel import ParallelInlets, doubled_paths
+        if (self.graph_enabled and self.rectangular_levels is not None and len(levels) >= 64
+                and wp.is_conditional_graph_supported()):
+            from .sfr_parallel import ParallelInlets
 
-            factors = doubled_paths(predecessors=predecessors, path_limit=32 * self.count)
-            if factors:
-                self.parallel_inlets = ParallelInlets(router=self, factors=factors)
+            self.parallel_inlets = ParallelInlets.build(router=self, predecessors=predecessors)
         self.groups = []
         first = 0
         while first < len(levels):
@@ -1512,31 +1515,37 @@ class SFRRouter:
                 wp.copy(dest=target, src=source)
             self.host_routing_calls += 1
             return
-        if (self.parallel_trial and self.has_inlet_guess and self.parallel_inlets is not None
-                and self._uses_rectangular_levels()):
+        parallel = self.parallel_inlets if self._uses_rectangular_levels() else None
+        if self.parallel_trial and parallel is not None and (self.has_inlet_guess or parallel.chain):
             try:
-                self.parallel_inlets.route()
+                if not self.has_inlet_guess:
+                    parallel.seed_chain()
+                parallel.route()
+                self.has_inlet_guess = True
                 self.parallel_calls += 1
                 self.last_route_ordered = False
                 return
             except RuntimeError:
                 if self.parallel_inlets.graph is not None:
                     raise
-                self.parallel_inlets = None
-        # Start with one ordered sweep. A zero estimate on a dry network
-        # can take a full chain of corrections to propagate the first inflow.
+                self.parallel_inlets = parallel = None
+        verify = parallel is not None and self.has_inlet_guess
         self.has_inlet_guess = True
         self.ordered_calls += 1
         if not self.graph_enabled:
             self._launch()
             return
         rectangular = self._uses_rectangular_levels()
-        if self.graph is None or self.graph_rectangular != rectangular:
+        layout = (rectangular, verify)
+        if self.graph is None or self.graph_layout != layout:
             wp.load_module(device=self.device, block_dim=_CUDA_WARP_SIZE if rectangular else 256)
             with wp.ScopedCapture(device=self.device) as capture:
-                self._launch()
+                if verify:
+                    parallel.ordered()
+                else:
+                    self._launch()
             self.graph = capture.graph
-            self.graph_rectangular = rectangular
+            self.graph_layout = layout
         wp.capture_launch(graph=self.graph)
 
     def assemble(self, *, head, cells, failed, slots=None):

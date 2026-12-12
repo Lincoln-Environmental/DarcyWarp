@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from time import perf_counter
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case,NPF662LayeredCase,NPF662Reference
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import final_tolerances
+from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
 
 
@@ -39,7 +40,7 @@ def case_from_model(*,model,top,cell_type=0):
         ghb_conductance=s.ghb_conductance,ghb_head=s.ghb_head)
 
 
-def independent_reference(*, model, case):
+def independent_reference(*, model, case, storage=None):
     """Reuse only independently assembled geometry/K operators with equal inputs.
 
     Forcing, prescribed values and initial heads remain live case inputs.
@@ -53,16 +54,37 @@ def independent_reference(*, model, case):
         if name not in ('source', 'source_gross', 'values', 'initial', *package_values))
     values = tuple(np.asarray(getattr(case, name)) for name in names)
     holder = model._session._npf662_workspace_holder
+    reference_type = NPF662Reference if storage is None else NPF662TransientReference
     cached = holder.get('reference')
-    reused = (cached is not None and cached[0] == names
+    same_grid = (cached is not None and cached[0] == names
         and cached[2].case.hfb_entries == case.hfb_entries and all(
-            np.array_equal(saved, current) for saved, current in zip(cached[1], values)))
+            np.array_equal(saved, current) for saved, current in zip(cached[1], values, strict=True)))
+    reused = same_grid and type(cached[2]) is reference_type
     if reused:
         reference = cached[2]
         reference.refresh_drn_riv_fields(case=case)
+        if storage is not None:
+            reference.initial_datum = np.array(case.initial, dtype=np.float64, copy=True)
+            reference.refresh_storage(**storage)
     else:
-        reference = NPF662Reference(case=case)
-        holder['reference'] = (names, tuple(value.copy() for value in values), reference)
+        # Carry only verified, independently assembled geometry across a
+        # steady/transient switch. Release any sparse operators before STO.
+        faces = snapshots = None
+        if same_grid:
+            snapshots = cached[1]
+            prior = cached[2]
+            faces = (prior.left, prior.right, prior.c0, prior.axes)
+            del prior
+        holder.pop('reference', None)
+        del cached
+        reference = reference_type(case=case, _face_arrays=faces, **(storage or {}))
+        if snapshots is None:
+            # The importer owns its grid and replaces the session if the
+            # fixed mask changes. GHB fields can still change in place.
+            importer_owned = getattr(model, '_importer_owned_session', None) is model._session
+            snapshots = tuple(value if importer_owned and name not in ('ghb_head', 'ghb_conductance')
+                              else value.copy() for name, value in zip(names, values, strict=True))
+        holder['reference'] = (names, snapshots, reference)
     return reference, reused
 
 
@@ -226,7 +248,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if progress_callback is not None:
         progress_callback("Preparing NPF physical inputs")
     case=case_from_model(model=model,top=0. if top_elevation is None else top_elevation,cell_type=types)
-    if _resident_head and getattr(model, '_importer_owned_session', None) is model._session:
+    importer_owned = getattr(model, '_importer_owned_session', None) is model._session
+    if _resident_head and importer_owned:
         case._resident_session = model._session
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
@@ -244,6 +267,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if npf_device_native:
             from .npf662_state import NPF662TransientState
             holder=model._session._npf662_workspace_holder
+            holder.pop('reference', None)
             reference=holder.get('native_state')
             reference_reused=reference is not None
             if reference is None:
@@ -254,9 +278,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     raise ValueError('Native NPF geometry/topology changed; rebuild the model')
                 reference.refresh(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
         else:
-            from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
-            reference = NPF662TransientReference(case=case, previous=head_prev, dt=dt, ss=ss, sy=sy)
-            reference_reused = False
+            reference, reference_reused = independent_reference(
+                model=model, case=case, storage=dict(previous=head_prev, dt=dt, ss=ss, sy=sy))
     else:
         reference, reference_reused = independent_reference(model=model, case=case)
     reference_seconds = perf_counter()-started
@@ -309,7 +332,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
             npf_preconditioner=npf_preconditioner,npf_kcycle_controls=npf_kcycle_controls,
             npf_krylov_method=npf_krylov_method,device_native=npf_device_native,
-            roundoff_acceptance=npf_roundoff_acceptance, retain_accepted_state=return_info and not _resident_head,
+            roundoff_acceptance=npf_roundoff_acceptance,
+            retain_accepted_state=return_info and not (_resident_head or importer_owned),
             progress_callback=progress_callback,acceptance_mode=acceptance_mode,
             acceptance_interval=acceptance_interval,acceptance_step=acceptance_step,
             resident_head=_resident_head,initial_head_device=_initial_head_device,defer_sfr_output=_resident_head)
@@ -321,7 +345,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             reference_contract=case.contract+('_Newton' if unconfined else '_confined')+('_STO_v1' if transient else ''),reference_version='6.6.2',
             final_acceptance_thresholds=thresholds,
             effective_options=dict(xt3d=False,newton=unconfined,
-                cell_type=None if _resident_head else case.cell_types.tolist(),saturation_epsilon=1e-6,
+                cell_type=None if _resident_head or importer_owned else case.cell_types.tolist(),saturation_epsilon=1e-6,
                 conductance_floor_m=0.,variablecv=False,perched=False,thickstrt=False,rewet=False,storage=bool(transient),
                 packages=['CHD','WEL_SOURCE']+(['GHB'] if case.ghb_conductance is not None else [])
                 +(['DRN'] if case.drn_conductance is not None or case.drn_entries is not None else [])

@@ -90,7 +90,8 @@ class NPF662NewtonControls:
 
 
 class NPF662Workspace:
-    def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None):
+    def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None,
+                 evaluate_initial=True):
         self.device=model.device;self.shape=case.active.shape;self.n=case.active.size;self.closed=False
         self.restart=restart;self.active_snapshot=case.active.copy();self.fixed_snapshot=case.fixed.copy()
         self.relaxation = None
@@ -105,7 +106,9 @@ class NPF662Workspace:
             'storage_previous','storage_ss','storage_sy','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
             'principal','previous_storage_tangent','predictor_increment','predictor_older_increment'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.float64,device=self.device))
-        for name in ('c0','q','c','trial_q','trial_c','dl','dr','trial_dl','trial_dr'):
+        self.confined = None
+        self.cpu = wp.get_device(ident=self.device).is_cpu
+        for name in ('c0', 'q', 'trial_q', 'dr'):
             setattr(self,name,wp.zeros(shape=(self.n,3),dtype=wp.float64,device=self.device))
         for name in ('free','fixed','types'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.int32,device=self.device))
@@ -241,7 +244,26 @@ class NPF662Workspace:
         self.damp_drying = False
         self.device_native = bool(getattr(reference, 'device_storage_state', False))
         self.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
-        self.evaluate(trial=False,linearize=True)
+        if evaluate_initial:
+            self.evaluate(trial=False,linearize=True)
+
+    def _bind_faces(self, *, confined):
+        """Bind invariant confined coefficients or separate nonlinear trial arrays."""
+        if self.confined == confined:
+            return
+        self.commit_graph = None
+        self.krylov = None
+        if self.flexible is not None:
+            self.flexible.invalidate_graphs()
+        self.confined = confined
+        if confined:
+            # Only q changes with head. Both endpoints share the same C
+            # and dQ/dh_left. Never write into these bindings during a trial.
+            self.c = self.trial_c = self.dl = self.trial_dl = self.c0
+            self.trial_dr = self.dr
+        else:
+            for name in ('c', 'trial_c', 'dl', 'trial_dl', 'trial_dr'):
+                setattr(self, name, wp.zeros_like(self.c0))
 
     def _refresh_component_layout(self, *, conductance):
         """Refresh restraint components when the set of wet faces changes."""
@@ -386,9 +408,10 @@ class NPF662Workspace:
         if types_changed:
             self.types.assign(case.cell_types.astype(np.int32).ravel())
             self._types_snapshot = np.asarray(case.cell_type).copy() if not resident else None
-        if types_changed or revisions.get('faces') != session.face_revision:
+        if self.confined is None or types_changed or revisions.get('faces') != session.face_revision:
             barriers = getattr(case, 'hfb_entries', None) or ()
-            static_connectivity = not np.any(case.cell_types != 0) and all(
+            self._bind_faces(confined=not np.any(case.cell_types != 0))
+            static_connectivity = self.confined and all(
                 characteristic != 0. for first, second, characteristic in barriers)
             if static_connectivity and self._component_layout_static is not True:
                 self.component_labels.assign(self._static_component_labels)
@@ -410,6 +433,9 @@ class NPF662Workspace:
             self.c0.assign(np.stack([faces[0].ravel(),faces[2].ravel(),faces[4].ravel()],axis=1))
             self.principal.assign(sum(faces).ravel())
             self._faces_snapshot = tuple(face.copy() for face in faces) if native and not resident else None
+        if self.confined and (self.faces_changed or types_changed):
+            wp.launch(kernel=kernels.confined_right_derivative, dim=self.n, device=self.device,
+                      inputs=[self.c0, self.dr])
         self._resident_session = session if resident else None
         self._resident_revisions = (dict(source=session.source_revision, faces=session.face_revision,
             prescribed=session.prescribed_revision, ghb=session.ghb_revision,
@@ -965,9 +991,14 @@ class NPF662Workspace:
             wp.launch(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
         face_row_count = self.active_rows.size or self.n
-        wp.launch(kernel=kernels.physical_faces,dim=(face_row_count,3),inputs=[head,self.bottom,self.types,self.right,
-            self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows],device=self.device)
-        self.metric_partials.zero_()
+        if self.confined:
+            wp.launch(kernel=kernels.confined_fluxes, dim=face_row_count, device=self.device,
+                      inputs=[head, self.right, self.c0, q, self.active_rows])
+        else:
+            wp.launch(kernel=kernels.physical_faces,dim=face_row_count,inputs=[head,self.bottom,self.types,self.right,
+                self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows],device=self.device)
+        if not self.cpu:
+            self.metric_partials.zero_()
         block_size=self.metric_block_size if (getattr(self,'device_native',False) or
             getattr(self,'device_tiled',False)) else self.n
         tiled = getattr(self,'device_tiled',False)
@@ -1000,7 +1031,11 @@ class NPF662Workspace:
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             row_kernel=kernels.physical_rows_ghb_tiled if tiled else kernels.physical_rows_ghb
             row_inputs.extend((self.ghb_conductance,self.ghb_head))
-        wp.launch(kernel=row_kernel,dim=row_count,inputs=row_inputs,
+        # Preserve the exact FP64 reduction blocks, without CPU atomics.
+        span = block_size if self.cpu else 1
+        if not tiled:
+            row_inputs.append(span)
+        wp.launch(kernel=row_kernel,dim=(row_count + span - 1) // span,inputs=row_inputs,
             device=self.device,block_dim=self.metric_block_size)
         metric_count = kernels.PHYSICAL_METRIC_COUNT
         wp.launch(kernel=kernels.combine_metrics_tiled if tiled else kernels.combine_physical_metrics,
@@ -1252,7 +1287,8 @@ class NPF662Workspace:
         for current,trial in (('head','trial'),('q','trial_q'),('c','trial_c'),('dl','trial_dl'),
                 ('dr','trial_dr'),('rhs','trial_rhs'),('residual','trial_residual'),
                 ('storage_rate','trial_storage_rate'),('storage_tangent','trial_storage_tangent')):
-            wp.copy(dest=getattr(self,current),src=getattr(self,trial))
+            if getattr(self, current) is not getattr(self, trial):
+                wp.copy(dest=getattr(self,current),src=getattr(self,trial))
         if self.ghb_conductance is not None:
             wp.copy(dest=self.ghb_operator,src=self.trial_ghb_operator)
         if self.has_head_dependent_boundary:
@@ -1977,7 +2013,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if not reused:
         if workspace is not None:workspace.close()
         workspace=NPF662Workspace(model=model,case=case,restart=restart,krylov_budget=krylov_budget,
-                                  reference=reference,initial_head_device=initial_head_device)
+                                  reference=reference,initial_head_device=initial_head_device,
+                                  evaluate_initial=False)
         holder['workspace']=workspace
     elif prepared_workspace is None:
         workspace.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
@@ -2007,7 +2044,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if tiled != getattr(workspace,'device_tiled',False) and workspace.flexible is not None:
         workspace.flexible.invalidate_graphs()
     workspace.device_tiled = tiled
-    workspace.device_arnoldi=device_native or tiled
+    workspace.device_arnoldi = workspace.cpu or device_native or tiled
     workspace.fgmres_graphs = workspace.device_arnoldi and wp.get_device(ident=model.device).is_cuda
     workspace.device_native=device_native
     workspace.reuse_trial_state=controls.reuse_trial_state
@@ -2070,8 +2107,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             workspace.multigrid.snapshots = (*workspace.multigrid.snapshots[:-1], None)
             mg_seconds=perf_counter()-refresh_start
             mg_values_refreshed=True
-        if not mg_reused and device_native and workspace.multigrid is not None and workspace.multigrid.can_refresh(
-                faces=mg_faces,active=case.active,fixed=case.fixed,device=model.device,controls=mg_controls):
+        # A change in the storage tangent at the first transient step
+        # does not change the saturated hierarchy's topology.
+        refresh_saturated = (mg_controls.device_hierarchy_build and mg_controls.coefficient_state == 'saturated'
+                             and not workspace.has_vertical_links)
+        if (not mg_reused and (device_native or refresh_saturated) and workspace.multigrid is not None
+                and workspace.multigrid.can_refresh(faces=mg_faces, active=case.active, fixed=case.fixed,
+                                                    device=model.device, controls=mg_controls)):
             refresh_start=perf_counter()
             workspace.multigrid.refresh(faces=mg_faces,active=case.active,fixed=case.fixed,
                 storage_diag=storage_diagonal,

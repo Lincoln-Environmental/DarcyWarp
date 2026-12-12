@@ -27,8 +27,13 @@ def storage_previous_heads(*, case, previous, ss, sy):
 
 
 class NPF662TransientReference(NPF662Reference):
-    def __init__(self, *, case, previous, dt, ss, sy):
-        super().__init__(case=case)
+    def __init__(self, *, case, previous, dt, ss, sy, _face_arrays=None):
+        super().__init__(case=case, _face_arrays=_face_arrays)
+        self.refresh_storage(previous=previous, dt=dt, ss=ss, sy=sy)
+
+    def refresh_storage(self, *, previous, dt, ss, sy):
+        """Validate a new physical step on the same independently assembled grid."""
+        case = self.case
         if np.ndim(dt) != 0 or not np.isfinite(dt) or dt <= 0.:
             raise ValueError('Positive finite transient dt required')
         self.dt = float(dt)
@@ -39,7 +44,13 @@ class NPF662TransientReference(NPF662Reference):
         if np.any(self.sy > 1.):
             raise ValueError('Specific yield must not exceed one')
         self.previous = storage_previous_heads(case=case, previous=previous, ss=self.ss, sy=self.sy)
-        self.preconditioner_storage = self.storage(head=self.previous)[1]
+        if np.any(case.cell_types != 0):
+            self.preconditioner_storage = self.storage(head=self.previous)[1]
+        else:
+            # Confined saturation is one with zero derivative. No need to
+            # form two saturation fields and an unused accumulation rate.
+            tangent = (self.ss * case.thicknesses) * (case.dx * case.dy / self.dt)
+            self.preconditioner_storage = np.where(self.free, tangent, 0.)
 
     def storage(self, *, head):
         """Return accumulation rate and its tangent, positive into storage.

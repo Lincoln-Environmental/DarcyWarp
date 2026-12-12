@@ -141,13 +141,13 @@ def back_substitute(state: RestartState):
 
 
 @wp.kernel
-def accumulate_correction(delta: wp.array(dtype=wp.float64), basis: wp.array2d(dtype=wp.float64),
+def accumulate_correction(delta: wp.array(dtype=wp.float64), basis: wp.array(ndim=2),
                           free: wp.array(dtype=wp.int32), state: RestartState):
     i = wp.tid()
     if free.shape[0] == 0 or free[i] != 0:
         value = delta[i]
         for col in range(state.columns[0]):
-            value += state.weights[col] * basis[col, i]
+            value += state.weights[col] * wp.float64(basis[col, i])
         delta[i] = value
 
 
@@ -222,13 +222,19 @@ def masked_copy(src: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
 
 
 @wp.kernel
-def masked_axpy(y: wp.array(dtype=wp.float64), x: wp.array(dtype=wp.float64),
+def masked_axpy(y: wp.array(dtype=wp.float64), x: wp.array(ndim=1),
                 free: wp.array(dtype=wp.int32), alpha: wp.float64):
     i = wp.tid()
     if free.shape[0] == 0 or free[i] != 0:
-        y[i] += alpha * x[i]
+        y[i] += alpha * wp.float64(x[i])
     else:
         y[i] = wp.float64(0.)
+
+
+# Instantiate both correction formats before any CUDA graph capture.
+for _dtype in (wp.float32, wp.float64):
+    wp.overload(accumulate_correction, {"basis": wp.array2d(dtype=_dtype)})
+    wp.overload(masked_axpy, {"x": wp.array(dtype=_dtype)})
 
 
 @wp.kernel
@@ -352,16 +358,30 @@ class RestartedFGMRES3D:
             self.delta = wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
         else:
             self.grid_rhs = self.grid_solution = None
-        self.V = [wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
+        # Normalisation and preconditioning write every entry, including
+        # masked cells. Only completed columns enter the correction.
+        self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
                   for _ in range(self.restart + 1)]
-        self.correction_basis = wp.zeros(shape=(self.restart, self.vector_size), dtype=wp.float64,
-                                          device=self.device)
-        self.Z = [self.correction_basis[index] for index in range(self.restart)]
+        self.correction_basis = None
+        self.Z = []
         self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
         self.w = wp.zeros_like(src=self.r)
         self.Ax = wp.zeros_like(src=self.r)
         partial_count = (self.vector_size + BLOCK_SIZE_3D - 1) // BLOCK_SIZE_3D
         self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
+
+    def _set_corrections(self, preconditioner):
+        # A mixed K-cycle produces FP32 corrections. Store their original
+        # bits, widening to FP64 before every product. Arnoldi stays FP64.
+        self.mixed_corrections = getattr(preconditioner, 'fp32_corrections', False)
+        dtype = wp.float32 if self.mixed_corrections else wp.float64
+        if self.correction_basis is not None and self.correction_basis.dtype == dtype:
+            return
+        self.restart_graphs.clear()
+        self.Z = []
+        self.correction_basis = wp.empty(shape=(self.restart, self.vector_size), dtype=dtype,
+                                         device=self.device)
+        self.Z = [self.correction_basis[index] for index in range(self.restart)]
 
     def invalidate_graphs(self):
         """Discard captures whose operator or preconditioner bindings changed."""
@@ -394,7 +414,13 @@ class RestartedFGMRES3D:
 
     def _enqueue_column(self, *, column, preconditioner):
         vector, out = self.V[column], self.Z[column]
-        if self.compact and preconditioner.compact_input:
+        if self.mixed_corrections:
+            # Ax is otherwise unused between true residual checks.
+            out = self.Ax
+            preconditioner.enqueue_apply(vector=vector, out=out, saved=self.Z[column],
+                diagonal=self.owner.scale, free=self.owner.free,
+                rows=self.rows if self.compact else None, slots=self.slots if self.compact else None)
+        elif self.compact and preconditioner.compact_input:
             preconditioner.enqueue_apply(vector=vector, out=out,
                 diagonal=self.owner.scale, free=self.owner.free, rows=self.rows, slots=self.slots)
         elif self.compact:
@@ -407,7 +433,7 @@ class RestartedFGMRES3D:
         else:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
-        self._matvec(x=self.Z[column], out=self.w)
+        self._matvec(x=out, out=self.w)
         self._enqueue_orthogonalize(column=column)
         wp.launch(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, column], device=self.device)
@@ -507,7 +533,7 @@ class RestartedFGMRES3D:
             self._copy(src=self.owner.rhs, dst=self.r)
 
     def _axpy(self, *, y, x, alpha):
-        wp.launch(kernel=masked_axpy, dim=self.vector_size, inputs=[y, x, self.mask, alpha], device=self.device)
+        wp.launch(kernel=masked_axpy, dim=self.vector_size, inputs=[y, x, self.mask, wp.float64(alpha)], device=self.device)
 
     def _dot_device(self, *, x, y):
         nz, ny, nx = self.shape
@@ -623,6 +649,7 @@ class RestartedFGMRES3D:
                 compact = (hasattr(self.owner, 'compact_matvec') and
                            0 < self.owner.free_count < self.n / 2)
                 self._set_layout(compact=compact)
+                self._set_corrections(preconditioner)
                 graph = self._restart_graph(preconditioner=preconditioner)
             if graph is not None:
                 return self._solve_graph(
@@ -631,6 +658,7 @@ class RestartedFGMRES3D:
                     stagnation_restarts=stagnation_restarts,
                     stagnation_min_reduction=stagnation_min_reduction)
         self._set_layout(compact=False)
+        self._set_corrections(preconditioner)
         self.owner.delta.zero_()
         self._copy(src=self.owner.rhs, dst=self.r)
         beta = self._norm(x=self.r)
@@ -654,10 +682,16 @@ class RestartedFGMRES3D:
             breakdown = False
             for column in range(count):
                 start = perf_counter()
-                preconditioner.apply(vector=self.V[column], out=self.Z[column],
-                                     diagonal=self.owner.scale, free=self.owner.free)
+                if self.mixed_corrections:
+                    out = self.Ax
+                    preconditioner.apply(vector=self.V[column], out=out, saved=self.Z[column],
+                                         diagonal=self.owner.scale, free=self.owner.free)
+                else:
+                    out = self.Z[column]
+                    preconditioner.apply(vector=self.V[column], out=out,
+                                         diagonal=self.owner.scale, free=self.owner.free)
                 self.preconditioner_seconds += perf_counter() - start
-                self._matvec(x=self.Z[column], out=self.w)
+                self._matvec(x=out, out=self.w)
                 # Reorthogonalized MGS is robust for nonsymmetric scaled J.
                 if getattr(self.owner, 'device_arnoldi', False):
                     values = self._orthogonalize_device(column=column)

@@ -328,6 +328,7 @@ class NPF662KCycleWorkspace:
                                  rhs=zeros, storage_diag=storage, max_levels=controls.levels,
                                  min_coarse_n=controls.min_coarse_n)
         self.mixed = controls.preconditioner_precision == 'float32'
+        self.fp32_corrections = self.mixed
         self.levels = _upload_levels(host_levels=host, device=self.device, operator_only=self.mixed)
         if vertical_links is not None and controls.pass_through_line_factors:
             upper, lower, values = vertical_links
@@ -354,8 +355,12 @@ class NPF662KCycleWorkspace:
             for index, level in enumerate(self.levels):
                 work = dict(level)
                 work['faces'] = tuple(wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device) for unused in level['faces'])
+                if controls.line_smoother == 'jacobi' and 'long_links' not in level:
+                    work['short_sweep'] = mixed.SHORT_SWEEPS.get(level['nz'])
+                if not work.get('short_sweep'):
+                    work['d_prime'] = wp.empty(shape=level['dim'], dtype=wp.float32, device=self.device)
                 for name in ('storage', 'diag', 'rhs', 'x', 'work', 'residual',
-                             'line_inverse', 'line_lower', 'c_prime', 'd_prime'):
+                             'line_inverse', 'line_lower', 'c_prime'):
                     work[name] = wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device)
                 if controls.cycle_kind == 'k':
                     if index:
@@ -411,8 +416,7 @@ class NPF662KCycleWorkspace:
             and all(np.array_equal(old > 0., new > 0.) for old, new in zip(self.snapshots[:6], faces)))
 
     def refresh(self, *, faces, active, fixed, storage_diag=None, vertical_link_values=None):
-        zeros = np.zeros(shape=active.shape, dtype=float)
-        storage = zeros if storage_diag is None else np.asarray(storage_diag, dtype=float)
+        storage = np.zeros(active.shape) if storage_diag is None else np.asarray(storage_diag, dtype=float)
         if storage.shape != active.shape or np.any(~np.isfinite(storage)) or np.any(storage < 0.):
             raise ValueError('Finite nonnegative per-cell storage diagonal required')
         faces_changed = any(not np.array_equal(old, new) for old, new in zip(self.snapshots[:6], faces))
@@ -425,7 +429,9 @@ class NPF662KCycleWorkspace:
             self.levels[0]['long_links'][2].assign(vertical_link_values)
         self.levels[0]['storage'].assign(storage)
         self.refresh_storage_device(refresh_faces=faces_changed)
-        self.snapshots = tuple(np.array(value, copy=True) for value in (*faces, active, fixed, storage))
+        # Reuse the six owned face snapshots across storage-only updates.
+        saved_faces = tuple(face.copy() for face in faces) if faces_changed else self.snapshots[:6]
+        self.snapshots = (*saved_faces, active.copy(), fixed.copy(), storage.copy())
         self.value_refresh_count += 1
 
     def refresh_storage_device(self, *, refresh_faces=False):
@@ -468,20 +474,23 @@ class NPF662KCycleWorkspace:
             if self.controls.cached_line_factors:
                 self._factor_lines(level=level)
         if self.mixed:
-            self._enqueue_mixed_refresh()
+            self._enqueue_mixed_refresh(refresh_faces=refresh_faces)
 
     def _refresh_mixed(self):
-        self._enqueue_mixed_refresh()
+        self._enqueue_mixed_refresh(refresh_faces=True)
         self._check_mixed_coefficients()
 
-    def _enqueue_mixed_refresh(self):
+    def _enqueue_mixed_refresh(self, *, refresh_faces):
         self.mixed_invalid.zero_()
-        for source, target in zip(self.levels, self.work_levels):
-            names = ('storage', 'diag', 'line_inverse', 'line_lower', 'c_prime')
-            for old, new in zip((*source['faces'], *(source[name] for name in names)),
-                                (*target['faces'], *(target[name] for name in names))):
-                wp.launch(kernel=mixed.cast_coefficients, dim=old.size,
-                    inputs=[old.flatten(), new.flatten(), self.mixed_invalid], device=self.device)
+        names = ('storage', 'diag', 'line_inverse', 'line_lower', 'c_prime')
+        for source, target in zip(self.levels, self.work_levels, strict=True):
+            inputs = []
+            for level in (source, target):
+                inputs.extend(face.flatten() for face in level['faces'])
+                inputs.extend(level[name].flatten() for name in names)
+            wp.launch(kernel=mixed.cast_level, dim=source['n_cells'], device=self.device,
+                      inputs=[*inputs, self.mixed_invalid, refresh_faces])
+
     def _check_mixed_coefficients(self):
         if self.mixed_invalid.numpy()[0]:
             raise ValueError('NPF coefficients cannot be represented by the FP32 preconditioner; use float64')
@@ -540,6 +549,19 @@ class NPF662KCycleWorkspace:
 
     def _smooth(self, *, level, sweeps, start_zero=False):
         x, work = level['x'], level['work']
+        short = level.get('short_sweep')
+        if short is not None and sweeps:
+            plane = level['nx'] * level['ny']
+            factors = [level[key].flatten() for key in ('line_inverse', 'c_prime', 'line_lower')]
+            coefficients = [*level['flat_faces'][:4], level['diag'].flatten(), level['rhs'].flatten()]
+            for step in range(sweeps):
+                wp.launch(kernel=short, dim=plane, device=self.device,
+                          inputs=[*coefficients, x.flatten(), *factors, work.flatten(),
+                                  self.controls.omega, level['nx'], plane, start_zero and step == 0])
+                x, work = work, x
+            if x is not level['x']:
+                wp.copy(dest=level['x'], src=x)
+            return
         smoother = mixed.smooth_factored_lines if self.mixed else smooth_factored_lines
         omega = self.controls.omega
         if 'long_links' in level:
@@ -616,12 +638,22 @@ class NPF662KCycleWorkspace:
         if index == len(self.work_levels) - 1:
             self._smooth(level=level, sweeps=self.controls.coarse_sweeps)
             return
-        self._residual(level=level)
         coarse = self.work_levels[index + 1]
-        wp.launch(kernel=mixed.restrict_blockavg_axes_3d_kernel if self.mixed else restrict_blockavg_axes_3d_kernel, dim=coarse['dim'],
-            inputs=[level['residual'], level['active'], level['bc_mask'], coarse['rhs'],
-                    level['nx'], level['ny'], level['nz'], coarse['nx'], coarse['ny'], coarse['nz'],
-                    level['coarsen_y'], level['coarsen_x']], device=self.device)
+        if (not level['project_correction'] and 'long_links' not in level
+                and level['coarsen_y'] == 2 and level['coarsen_x'] == 2):
+            # With no inactive rows or additional vertical edges this
+            # residual is used only by the immediately following restriction.
+            wp.launch(kernel=mixed.restrict_residual, dim=coarse['dim'], device=self.device,
+                      inputs=[level['x'].flatten(), level['rhs'].flatten(), *level['flat_faces'],
+                              level['storage'].flatten(), level['flat_masks'][1], coarse['rhs'],
+                              level['nx'], level['ny']])
+        else:
+            self._residual(level=level)
+            restrict = mixed.restrict_blockavg_axes_3d_kernel if self.mixed else restrict_blockavg_axes_3d_kernel
+            wp.launch(kernel=restrict, dim=coarse['dim'], device=self.device,
+                      inputs=[level['residual'], level['active'], level['bc_mask'], coarse['rhs'],
+                              level['nx'], level['ny'], level['nz'], coarse['nx'], coarse['ny'], coarse['nz'],
+                              level['coarsen_y'], level['coarsen_x']])
         k_cycle = self.controls.cycle_kind == 'k'
         self._cycle(index=index + 1, first_correction=k_cycle)
         correction = coarse['x']
@@ -644,7 +676,7 @@ class NPF662KCycleWorkspace:
             self._cycle(index=0, start_zero=cycle == 0)
 
     def enqueue_apply(self, *, vector, out, diagonal, free, enclosing_graph=True,
-                      rows=None, slots=None):
+                      rows=None, slots=None, saved=None):
         """Enqueue one preconditioner application for an enclosing CUDA graph.
 
         :param vector: Scaled residual in grid order.
@@ -654,6 +686,7 @@ class NPF662KCycleWorkspace:
         :param enclosing_graph: Inline the cycle in the containing graph.
         :param rows: Optional grid indices for compact output.
         :param slots: Optional compact slots for grid-ordered RHS assembly.
+        :param saved: Optional FP32 copy for mixed flexible GMRES correction columns.
         :return: None.
         """
         fine = self.work_levels[0]
@@ -666,8 +699,10 @@ class NPF662KCycleWorkspace:
         else:
             self._enqueue()
         if self.mixed:
+            source = fine['x'].flatten()
             wp.launch(kernel=mixed.cast_correction, dim=out.size,
-                      inputs=[fine['x'].flatten(), out, rows if compact else free, compact], device=self.device)
+                      inputs=[source, out, rows if compact else free, compact,
+                              saved if saved is not None else source, saved is not None], device=self.device)
         elif compact:
             wp.launch(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
                       device=self.device)
@@ -680,12 +715,12 @@ class NPF662KCycleWorkspace:
         if self.graph is not None and not enclosing_graph:
             self.graph_replays += count
 
-    def apply(self, *, vector, out, diagonal, free):
+    def apply(self, *, vector, out, diagonal, free, saved=None):
         if self.closed:
             raise RuntimeError('K-cycle workspace is closed')
         if self.cuda:
             wp.record_event(event=self.start_event)
-        self.enqueue_apply(vector=vector, out=out, diagonal=diagonal, free=free, enclosing_graph=False)
+        self.enqueue_apply(vector=vector, out=out, diagonal=diagonal, free=free, enclosing_graph=False, saved=saved)
         if self.cuda:
             wp.record_event(event=self.end_event)
         self.record_applications(count=1, enclosing_graph=False)

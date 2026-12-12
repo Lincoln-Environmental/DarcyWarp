@@ -26,36 +26,63 @@ def saturation_pair(head:wp.float64,bottom:wp.float64,dz:wp.float64,cell_type:in
     return wp.vec2d(sat,derivative)
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
+def confined_right_derivative(c0: wp.array2d(dtype=wp.float64), dr: wp.array2d(dtype=wp.float64)):
+    """Cache the derivative with respect to the other end of a linear face."""
+    i = wp.tid()
+    for axis in range(3):
+        dr[i, axis] = -c0[i, axis]
+
+
+@wp.kernel(enable_backward=False)
+def confined_fluxes(head: wp.array(dtype=wp.float64), right: wp.array2d(dtype=wp.int32),
+                    c0: wp.array2d(dtype=wp.float64), flux: wp.array2d(dtype=wp.float64),
+                    active_rows: wp.array(dtype=wp.int32)):
+    """Update the three owned fluxes while retaining the saturated Jacobian."""
+    slot = wp.tid()
+    i = slot
+    if active_rows.shape[0]:
+        i = active_rows[slot]
+    centre = head[i]
+    for axis in range(3):
+        j = right[i, axis]
+        rate = wp.float64(0.)
+        if j >= 0 and c0[i, axis] > wp.float64(0.):
+            rate = c0[i, axis] * (centre - head[j])
+        flux[i, axis] = rate
+
+
+@wp.kernel(enable_backward=False)
 def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.float64),
     types:wp.array(dtype=wp.int32),right:wp.array2d(dtype=wp.int32),c0:wp.array2d(dtype=wp.float64),
     flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),linearize:int,
     active_rows: wp.array(dtype=wp.int32)):
-    slot, axis = wp.tid()
+    slot = wp.tid()
     i = slot
     if active_rows.shape[0] > 0:
         i = active_rows[slot]
-    j=right[i,axis]
-    C=c0[i,axis]
-    left_derivative=wp.float64(0.);right_derivative=wp.float64(0.);q=wp.float64(0.)
-    if j>=0 and C>wp.float64(0.):
-        donor=j
-        if head[i]>head[j] or (head[i]==head[j] and axis==1):donor=i
-        variable=axis!=2 and (types[i]!=0 or types[j]!=0)
-        extra=wp.float64(0.)
-        if variable:
-            pair=saturation_pair(head[donor],bottom[donor],thickness[donor],types[donor])
-            extra=C*pair[1]*(head[i]-head[j])
-            C=C*pair[0]
-        q=C*(head[i]-head[j])
-        left_derivative=C;right_derivative=-C
-        if donor==i:left_derivative+=extra
-        else:right_derivative+=extra
-    flux[i,axis]=q
-    conductance[i,axis]=C
-    if linearize!=0:
-        dl[i,axis]=left_derivative;dr[i,axis]=right_derivative
+    for axis in range(3):
+        j=right[i,axis]
+        C=c0[i,axis]
+        left_derivative=wp.float64(0.);right_derivative=wp.float64(0.);q=wp.float64(0.)
+        if j>=0 and C>wp.float64(0.):
+            donor=j
+            if head[i]>head[j] or (head[i]==head[j] and axis==1):donor=i
+            variable=axis!=2 and (types[i]!=0 or types[j]!=0)
+            extra=wp.float64(0.)
+            if variable:
+                pair=saturation_pair(head[donor],bottom[donor],thickness[donor],types[donor])
+                extra=C*pair[1]*(head[i]-head[j])
+                C=C*pair[0]
+            q=C*(head[i]-head[j])
+            left_derivative=C;right_derivative=-C
+            if donor==i:left_derivative+=extra
+            else:right_derivative+=extra
+        flux[i,axis]=q
+        conductance[i,axis]=C
+        if linearize!=0:
+            dl[i,axis]=left_derivative;dr[i,axis]=right_derivative
 
 
 @wp.kernel
@@ -724,20 +751,28 @@ def check_local_balance(head: wp.array(dtype=wp.float64), free: wp.array(dtype=w
         wp.atomic_max(failed, 0, wp.float64(1.0))
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def physical_rows_ghb(head:wp.array(dtype=wp.float64),source:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32),fixed:wp.array(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
     right:wp.array2d(dtype=wp.int32),flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     scale:wp.array(dtype=wp.float64),residual:wp.array(dtype=wp.float64),rhs:wp.array(dtype=wp.float64),
     metrics:wp.array2d(dtype=wp.float64),storage:wp.array(dtype=wp.float64),storage_tangent:wp.array(dtype=wp.float64),
-    block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64,ghb_conductance:wp.array(dtype=wp.float64),ghb_head:wp.array(dtype=wp.float64)):
-    i=wp.tid()
-    q=ghb_flow_at(i,head,ghb_conductance,ghb_head)
-    values=physical_row_metrics_base(i,head,source,free,fixed,left,right,flux,conductance,
-        scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
-        ghb_conductance[i],wp.abs(q),source_gross[i],physical_tolerance)
+    block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64,ghb_conductance:wp.array(dtype=wp.float64),ghb_head:wp.array(dtype=wp.float64),
+    span: int):
+    block = wp.tid()
+    start = block * span
+    total = NPFRowMetrics(wp.float64(0.))
+    for i in range(start, wp.min(start + span, head.shape[0])):
+        q=ghb_flow_at(i,head,ghb_conductance,ghb_head)
+        values=physical_row_metrics_base(i,head,source,free,fixed,left,right,flux,conductance,
+            scale,residual,rhs,storage,storage_tangent,q,wp.float64(0.),wp.float64(0.),wp.float64(0.),wp.float64(0.),
+            ghb_conductance[i],wp.abs(q),source_gross[i],physical_tolerance)
+        total += values
     for metric in range(PHYSICAL_METRIC_COUNT):
-        if values[metric]!=wp.float64(0.):wp.atomic_add(metrics,i/block_size,metric,values[metric])
+        if span == block_size:
+            metrics[block, metric] = total[metric]
+        elif total[metric] != wp.float64(0.):
+            wp.atomic_add(metrics, start // block_size, metric, total[metric])
 
 
 @wp.func
@@ -758,6 +793,8 @@ def cell_boundary_flow(head: wp.float64, offsets: wp.array(dtype=wp.int32),
     :param entry_rate: Per-entry discharge output, positive out of the aquifer.
     :return: Signed flow, tangent, gross inflow and gross outflow for the entries.
     """
+    if c.shape[0] == 0:
+        return wp.vec4d(wp.float64(0.))
     flow = wp.float64(0.0)
     tangent = wp.float64(0.0)
     inflow = wp.float64(0.0)
@@ -786,7 +823,7 @@ def stream_cell(i: int, sfr: wp.array(dtype=wp.vec4d), slots: wp.array(dtype=wp.
     return wp.vec4d(wp.float64(0.))
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32), fixed:wp.array(dtype=wp.int32),
     left:wp.array2d(dtype=wp.int32), right:wp.array2d(dtype=wp.int32),
@@ -803,7 +840,8 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
     evt: EvtData, sfr: wp.array(dtype=wp.vec4d), sfr_slots: wp.array(dtype=wp.int32),
     boundary_throughput:wp.array(dtype=wp.float64),
-    boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64)):
+    boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64),
+    span: int):
     """Evaluate physical rows with CSR DRN/RIV entries per cell.
 
     Each entry's physical flux is evaluated independently before the cell
@@ -844,35 +882,42 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
     :param operator_tangent: Storage plus boundary diagonal output.
+    :param span: Cells per lane. CPU groups contiguous rows in summation order.
     :return: None; outputs are written in place.
     """
-    i = wp.tid()
-    drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
-        drn_elevation, 0, i, drn_entry_rate)
-    river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
-        riv_bottom, 1, i, riv_entry_rate)
-    ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
-    well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
-    et = evt_cell_flow(head[i], i, evt)
-    if sfr.shape[0] > 0:
-        et = et + stream_cell(i, sfr, sfr_slots)
-    combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
-    boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
-    boundary_tangent[i] = combined_tangent
-    operator_tangent[i] = storage_tangent[i] + combined_tangent
-    values = physical_row_metrics_base(i, head, source, free, fixed, left, right, flux, conductance,
-        scale, residual, rhs, storage, storage_tangent,
-        ghb_flow, drain[0], river[0], well[0], et[0], combined_tangent,
-        boundary_throughput[i], source_gross[i], physical_tolerance)
-    if free[i] != 0:
-        extra_in = drain[2] + river[2] + et[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0)) - wp.max(-et[0], wp.float64(0.0))
-        extra_out = drain[3] + river[3] + et[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0)) - wp.max(et[0], wp.float64(0.0))
-        values[3] += extra_in + extra_out
-        values[4] += extra_in
-        values[5] += extra_out
+    block = wp.tid()
+    start = block * span
+    total = NPFRowMetrics(wp.float64(0.))
+    for i in range(start, wp.min(start + span, head.shape[0])):
+        drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
+            drn_elevation, 0, i, drn_entry_rate)
+        river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
+            riv_bottom, 1, i, riv_entry_rate)
+        ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
+        well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
+        et = evt_cell_flow(head[i], i, evt)
+        if sfr.shape[0] > 0:
+            et = et + stream_cell(i, sfr, sfr_slots)
+        combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
+        boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
+        boundary_tangent[i] = combined_tangent
+        operator_tangent[i] = storage_tangent[i] + combined_tangent
+        values = physical_row_metrics_base(i, head, source, free, fixed, left, right, flux, conductance,
+            scale, residual, rhs, storage, storage_tangent,
+            ghb_flow, drain[0], river[0], well[0], et[0], combined_tangent,
+            boundary_throughput[i], source_gross[i], physical_tolerance)
+        if free[i] != 0:
+            extra_in = drain[2] + river[2] + et[2] - wp.max(-drain[0], wp.float64(0.0)) - wp.max(-river[0], wp.float64(0.0)) - wp.max(-et[0], wp.float64(0.0))
+            extra_out = drain[3] + river[3] + et[3] - wp.max(drain[0], wp.float64(0.0)) - wp.max(river[0], wp.float64(0.0)) - wp.max(et[0], wp.float64(0.0))
+            values[3] += extra_in + extra_out
+            values[4] += extra_in
+            values[5] += extra_out
+        total += values
     for metric in range(PHYSICAL_METRIC_COUNT):
-        if values[metric] != wp.float64(0.0):
-            wp.atomic_add(metrics, i / block_size, metric, values[metric])
+        if span == block_size:
+            metrics[block, metric] = total[metric]
+        elif total[metric] != wp.float64(0.):
+            wp.atomic_add(metrics, start // block_size, metric, total[metric])
 
 
 @wp.kernel
@@ -1232,17 +1277,24 @@ def ghb_budget(head:wp.array(dtype=wp.float64),conductance:wp.array(dtype=wp.flo
         wp.atomic_add(result,1,wp.max(q,wp.float64(0.)))
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def physical_rows(head:wp.array(dtype=wp.float64),source:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32),fixed:wp.array(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
     right:wp.array2d(dtype=wp.int32),flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     scale:wp.array(dtype=wp.float64),residual:wp.array(dtype=wp.float64),rhs:wp.array(dtype=wp.float64),
-    metrics:wp.array2d(dtype=wp.float64),storage:wp.array(dtype=wp.float64),storage_tangent:wp.array(dtype=wp.float64),block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64):
-    i=wp.tid()
-    values=physical_row_metrics(i,head,source,free,fixed,left,right,flux,conductance,scale,residual,rhs,storage,storage_tangent,source_gross[i],physical_tolerance)
+    metrics:wp.array2d(dtype=wp.float64),storage:wp.array(dtype=wp.float64),storage_tangent:wp.array(dtype=wp.float64),block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64,
+    span: int):
+    block = wp.tid()
+    start = block * span
+    total = NPFRowMetrics(wp.float64(0.))
+    for i in range(start, wp.min(start + span, head.shape[0])):
+        values=physical_row_metrics(i,head,source,free,fixed,left,right,flux,conductance,scale,residual,rhs,storage,storage_tangent,source_gross[i],physical_tolerance)
+        total += values
     for metric in range(PHYSICAL_METRIC_COUNT):
-        if values[metric] != wp.float64(0.):
-            wp.atomic_add(metrics,i/block_size,metric,values[metric])
+        if span == block_size:
+            metrics[block, metric] = total[metric]
+        elif total[metric] != wp.float64(0.):
+            wp.atomic_add(metrics, start // block_size, metric, total[metric])
 
 
 @wp.kernel

@@ -472,6 +472,43 @@ def test_unsupported_options(tmp_path, options):
         import_simulation(sim)
 
 
+def test_sfr_steady_to_transient_workspace(tmp_path, monkeypatch):
+    """Release the steady operator before the first STO solve on the same SFR grid."""
+    import weakref
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+    from working_tests.build_sfr_benchmark import build_model
+
+    source = tmp_path / "input"
+    build_model(output=source, rows=12, columns=24, count=96, branching=False, transient_steps=3)
+    solve = WarpDarcySolver3D.solve
+    steady = []
+    reused = []
+
+    def check_step(model, **options):
+        heads, info = solve(model, **options)
+        assert "accepted_state" not in info
+        holder = model._session._npf662_workspace_holder
+        reference = holder["reference"][2]
+        if options["transient"]:
+            assert steady[0]() is None
+            assert steady[1]() is reference.c0
+            reused.append(info["reference_reused"])
+        else:
+            assert "matrix" not in vars(reference)
+            # Even a materialised steady audit must not survive the switch.
+            steady.extend((weakref.ref(reference.matrix), weakref.ref(reference.c0)))
+        return heads, info
+
+    monkeypatch.setattr(WarpDarcySolver3D, "solve", check_step)
+    report = run_mf6_model(source, tmp_path / "output", device="cpu", verbose=False,
+                           acceptance_mode="device")
+    assert report["accepted_steps"] == 4 and report["recovered_step_count"] == 0
+    assert reused == [False, True, True]
+    for step in report["steps"][1:]:
+        assert step["workspace_reused"] and step["hierarchy_reused"]
+        assert step["sfr_physical_acceptance"] and step["converged"]
+
+
 def test_import_run(tmp_path, solver_device):
     """Execute the imported model and read every accepted binary HEAD record."""
     workspace = tmp_path / "mf6"
