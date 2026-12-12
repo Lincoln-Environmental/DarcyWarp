@@ -11,8 +11,39 @@ import numpy as np
 import warp as wp
 
 from . import npf662_kernels as hydraulic
-from .npf662_fgmres import RestartedFGMRES3D
+from .npf662_fgmres import RestartedFGMRES3D, gather_vector, scatter_vector
 from .npf662_stress_adjoint import StressActions, StressState
+
+
+@wp.func
+def _transpose_row(i: int, row: int, x: wp.array(dtype=wp.float64),
+               free: wp.array(dtype=wp.int32), left: wp.array2d(dtype=wp.int32),
+               right: wp.array2d(dtype=wp.int32), dl: wp.array2d(dtype=wp.float64),
+               dr: wp.array2d(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
+               scale: wp.array(dtype=wp.float64), compact: bool,
+               slots: wp.array(dtype=wp.int32)):
+    # Solve D^-1 A^T u = D^-1 g. This is NOT (D^-1 A)^T u = D^-1 g.
+    v = diagonal[i] * x[row]
+    for axis in range(3):
+        j = right[i, axis]
+        if j >= 0:
+            jump = x[row]
+            if free[j] != 0:
+                neighbour = j
+                if compact:
+                    neighbour = slots[j]
+                jump -= x[neighbour]
+            v += dl[i, axis] * jump
+        k = left[i, axis]
+        if k >= 0:
+            jump = -x[row]
+            if free[k] != 0:
+                neighbour = k
+                if compact:
+                    neighbour = slots[k]
+                jump += x[neighbour]
+            v += dr[k, axis] * jump
+    return v / scale[i]
 
 
 @wp.kernel(enable_backward=False)
@@ -24,23 +55,19 @@ def _transpose(x: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
     i = wp.tid()
     if free[i] == 0:
         out[i] = x[i]
-        return
-    # Solve D^-1 A^T u = D^-1 g. This is NOT (D^-1 A)^T u = D^-1 g.
-    v = diagonal[i] * x[i]
-    for axis in range(3):
-        j = right[i, axis]
-        if j >= 0:
-            jump = x[i]
-            if free[j] != 0:
-                jump -= x[j]
-            v += dl[i, axis] * jump
-        k = left[i, axis]
-        if k >= 0:
-            jump = -x[i]
-            if free[k] != 0:
-                jump += x[k]
-            v += dr[k, axis] * jump
-    out[i] = v / scale[i]
+    else:
+        out[i] = _transpose_row(i, i, x, free, left, right, dl, dr, diagonal, scale, False, free)
+
+
+@wp.kernel(enable_backward=False)
+def _compact_transpose(x: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+               free: wp.array(dtype=wp.int32), left: wp.array2d(dtype=wp.int32),
+               right: wp.array2d(dtype=wp.int32), dl: wp.array2d(dtype=wp.float64),
+               dr: wp.array2d(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
+               scale: wp.array(dtype=wp.float64), rows: wp.array(dtype=wp.int32),
+               slots: wp.array(dtype=wp.int32)):
+    row = wp.tid()
+    out[row] = _transpose_row(rows[row], row, x, free, left, right, dl, dr, diagonal, scale, True, slots)
 
 
 @wp.kernel
@@ -220,6 +247,9 @@ class NPFLinearization:
         self.krylov = RestartedFGMRES3D(workspace=self, restart=min(restart, w.free_count or 1))
         self.diagnostics = {}
         self.workspace = None
+        self.stream_vectors = None
+        self.free_count = w.free_count
+        self.derivative_binding = None
         self.refresh()
 
     def _current(self):
@@ -372,20 +402,59 @@ class NPFLinearization:
                 raise ValueError("Expected an unaccumulated FGMRES action")
             self.streams.apply(x, z, mode=0, reverse=self.reverse)
 
+    def compact_matvec(self, *, vector, out, rows, slots):
+        w = self.w
+        if self.streams is not None:
+            # StreamActions addresses exchanges by full cell index and adds
+            # the nonlocal routed derivative after the local NPF action.
+            if self.stream_vectors is None:
+                self.stream_vectors = wp.zeros_like(w.head), wp.empty_like(w.head)
+            x, y = self.stream_vectors
+            wp.launch(scatter_vector, dim=rows.size, device=self.device, inputs=[vector, x, rows])
+            self.matvec(x, y, y, 1., 0.)
+            wp.launch(gather_vector, dim=rows.size, device=self.device, inputs=[y, out, rows])
+        elif self.reverse:
+            wp.launch(_compact_transpose, dim=rows.size, device=self.device,
+                      inputs=[vector, out, w.free, w.left, w.right, self.dl, self.dr,
+                              self.diagonal, w.scale, rows, slots])
+        else:
+            wp.launch(hydraulic.jacobian_action, dim=rows.size, device=self.device,
+                      inputs=[vector, out, out, w.free, w.left, w.right, self.dl, self.dr,
+                              self.c, w.c0, w.scale, self.mode, self.counter, 1., 0.,
+                              self.diagonal, rows, slots, True])
+
     def _solve(self, reverse):
         self.reverse = reverse
         wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
-        norm = self.krylov._norm(x=self.rhs)
+        mg = self.w.multigrid
+        packed = getattr(mg, 'packed', False)
+        self.fgmres_graphs = packed and self.w.fgmres_graphs and self.streams is None
+        if packed:
+            binding = (reverse, self.dl.ptr, self.dr.ptr, self.diagonal.ptr, id(mg))
+            if self.derivative_binding != binding:
+                self.krylov.invalidate_graphs()
+                self.derivative_binding = binding
+            if mg.use_cg and mg.restraint is not self.diagonal:
+                # Restored steps may have different GHB, storage or dt.
+                mg.refresh(self.w, self.diagonal)
+                if mg.invalid_count:
+                    raise ArithmeticError('Invalid packed derivative diagonal')
+            # _mask has already zeroed every non-free row. Avoid allocating
+            # a dense Arnoldi basis just to obtain one norm.
+            norm = np.sqrt(wp.utils.array_inner(self.rhs, self.rhs))
+        else:
+            norm = self.krylov._norm(x=self.rhs)
         if not np.isfinite(norm):
             raise ArithmeticError("Nonfinite NPF derivative RHS")
         used, error, target = self.krylov.solve(preconditioner=self.w.multigrid,
                                                 max_iterations=self.max_iterations,
                                                 absolute_tolerance=self.rtol*norm)
-        self.diagnostics = dict(self.krylov.last_info, transpose=reverse, preconditioner="K-cycle")
+        self.diagnostics = dict(self.krylov.last_info, transpose=reverse,
+                                preconditioner="packed_vcycle" if packed else "K-cycle")
         if self.streams is not None:
             self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_dry
         if not np.isfinite(error) or error > target:
-            raise ArithmeticError(f"NPF derivative FGMRES failed after {used} columns ({error} > {target})")
+            raise ArithmeticError(f"NPF derivative solve failed after {used} iterations ({error} > {target})")
 
     def _reset(self):
         if self._current() is not self.w or self.w.residual_evaluations != self.revision:

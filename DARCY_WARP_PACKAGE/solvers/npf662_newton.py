@@ -1983,7 +1983,7 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
 
 def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,controls,
                         physical_tolerance=1e-12,relative_tolerance=1e-8,
-                        npf_preconditioner='diagonal',npf_kcycle_controls=None,npf_krylov_method=None,
+                        npf_preconditioner='diagonal',npf_kcycle_controls=None,npf_krylov_method=None,npf_layout='dense',
                         device_native=False,prepared_workspace=None,device_sequence=False,roundoff_acceptance=False,
                         retain_accepted_state=True,progress_callback=None,acceptance_mode='device',
                         acceptance_interval=None,acceptance_step=1,
@@ -2058,7 +2058,26 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     blocks_start=getattr(workspace.krylov, 'restart_blocks', 0) if method=='gmres' else 0
     graph_start=(getattr(workspace.krylov, 'graph_captures', 0), getattr(workspace.krylov, 'graph_replays', 0))
     mg_reused=False;mg_seconds=0.;linear_history=[];mg_values_refreshed=False
-    if npf_preconditioner=='kcycle':
+    from .npf662_packed import layout_reason, prepare_hierarchy
+    dense_reason = layout_reason(workspace, npf_layout, npf_preconditioner, npf_kcycle_controls)
+    if dense_reason is None:
+        mg, mg_reused = prepare_hierarchy(workspace, npf_kcycle_controls, npf_krylov_method)
+        if mg.invalid_count:
+            dense_reason = f'{mg.invalid_count} nonpositive or nonfinite multigrid diagonals'
+        else:
+            mg_seconds = 0. if mg_reused else mg.construction_seconds
+            mg_values_refreshed = mg_reused
+            mg_start = (mg.applications, mg.cycles, mg.graph_replays)
+    packed = dense_reason is None
+    if not packed and getattr(workspace.multigrid, 'packed', False):
+        if workspace.flexible is not None:
+            workspace.flexible.invalidate_graphs()
+        workspace.multigrid.close()
+        workspace.multigrid = None
+    if packed and workspace.cpu and workspace.active_rows.size == 0 and workspace.free_count < workspace.n / 2:
+        rows = np.flatnonzero(workspace.active_snapshot).astype(np.int32)
+        workspace.active_rows = wp.array(rows, dtype=wp.int32, device=workspace.device)
+    if npf_preconditioner=='kcycle' and not packed:
         from .npf662_kcycle import NPF662KCycleControls,NPF662KCycleWorkspace
         mg_controls=NPF662KCycleControls() if npf_kcycle_controls is None else npf_kcycle_controls
         if not isinstance(mg_controls,NPF662KCycleControls):raise ValueError('npf_kcycle_controls must be NPF662KCycleControls')
@@ -2129,7 +2148,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 vertical_links=vertical_links)
             mg_seconds=workspace.multigrid.construction_seconds
         mg_start=(workspace.multigrid.applications,workspace.multigrid.cycles,workspace.multigrid.graph_replays)
-    elif npf_preconditioner!='diagonal':raise ValueError('npf_preconditioner must be diagonal or kcycle')
+    elif not packed and npf_preconditioner!='diagonal':raise ValueError('npf_preconditioner must be diagonal or kcycle')
     if method=='fgmres':
         if npf_preconditioner=='kcycle':flex_preconditioner=workspace.multigrid
         else:
@@ -2142,12 +2161,16 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     start=perf_counter();total=0;fallbacks=0;saturated=0;backtracks=0;history=[];reason='outer_budget'
     setup_seconds=start-setup_start
     if progress_callback is not None:
-        level_shapes = ([level['dim'] for level in workspace.multigrid.levels]
+        level_shapes = ([level.shape if packed else level['dim'] for level in workspace.multigrid.levels]
                         if npf_preconditioner == 'kcycle' else None)
         progress_callback("Solver setup complete", seconds=setup_seconds,
                           hierarchy_reused=mg_reused, hierarchy_shapes=level_shapes)
         progress_callback("Evaluating initial residual")
     current=workspace.evaluate(trial=False,linearize=True)
+    if packed and workspace.multigrid.use_cg:
+        # The reference also permits a balanced floating component with a datum.
+        # Its singular operator cannot be passed to PCG.
+        workspace.multigrid.use_cg = workspace.final_certificate()['ungrounded_free_rows'] == 0
     predictor_used=False
     predictor_continuation=False
     checkpoint=getattr(workspace,'predictor_checkpoint',None)
@@ -2415,6 +2438,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     workspace.diagonal_flexible = DiagonalFGMRESPreconditioner(workspace=workspace)
                 linear_pc = workspace.diagonal_flexible
             pc_label = npf_preconditioner if pc_choice == 'selected' else pc_choice
+            if packed and pc_choice == 'selected':
+                pc_label = 'packed_vcycle'
             if progress_callback is not None:
                 progress_callback("Linear solve", direction=direction, preconditioner=pc_label,
                                   budget=allowance,
@@ -2748,7 +2773,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         wp.copy(dest=conductance_scale, src=workspace.scale)
                     if physical_balance_unscaled or conductance_scale is not None:
                         workspace.scale.fill_(1.)
-                    if workspace.multigrid is not None:
+                    if packed:
+                        workspace.multigrid.refresh(workspace)
+                        if workspace.multigrid.invalid_count:
+                            raise ArithmeticError('Invalid packed restraint after active-set recovery')
+                    elif workspace.multigrid is not None:
                         wp.copy(dest=workspace.multigrid.levels[0]['storage'].flatten(),
                             src=workspace.previous_operator_tangent)
                         if workspace.multigrid.controls.coefficient_state != 'current':
@@ -3046,7 +3075,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if not converged and workspace.transient and not resident_outputs:
         wp.copy(dest=workspace.head, src=workspace.storage_previous)
     result['krylov_workspace_reused']=krylov_reused
-    result['npf_preconditioner']=npf_preconditioner
+    result.update(requested_layout=npf_layout, npf_layout='packed' if packed else 'dense',
+                  layout_reason=dense_reason, free_unknowns=workspace.free_count)
+    result['npf_preconditioner']='packed_vcycle' if packed else npf_preconditioner
     result.update(accepted_updates=sum(row['accepted'] for row in history),
         rejected_updates=sum(not row['accepted'] for row in history),
         rejected_direction_attempts=sum(not attempt.get('search', {}).get('accepted', False) for row in history for attempt in row['attempts']))
@@ -3074,7 +3105,24 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             preconditioner_cycles=workspace.multigrid.cycles-mg_start[1] if npf_preconditioner=='kcycle' else 0,
             krylov_synchronization_seconds=sum(row['synchronization_seconds'] for row in linear_history),
             krylov_scalar_readbacks=sum(row['scalar_readbacks'] for row in linear_history))
-    if npf_preconditioner=='kcycle':
+    if packed:
+        mg = workspace.multigrid
+        if mg.use_cg and all(row.get('method') == 'PCG' for row in linear_history):
+            result['krylov_method'] = 'PCG'
+        result['jacobian_vector_products'] += sum(
+            row['iterations'] for row in linear_history if row.get('method') == 'PCG')
+        result.update(preconditioner='saturated Galerkin V-cycle on free cells',
+            multigrid=dict(controls=asdict(mg.controls), smoother='red_black', cycle_kind='v',
+                coefficient_state='saturated', precision='float64',
+                dimensions=[list(level.shape) for level in mg.levels],
+                unknowns=[level.n for level in mg.levels], actual_levels=len(mg.levels),
+                construction_seconds=mg_seconds, hierarchy_reused=mg_reused,
+                coefficients_refreshed=mg_values_refreshed, value_refresh_count=mg.value_refresh_count,
+                allocated_device_bytes=mg.allocated_bytes(), applications=mg.applications-mg_start[0],
+                cycles=mg.cycles-mg_start[1], graph_replays=result['fgmres_graph_solves'],
+                graph_capture_failed=bool(workspace.flexible.failed_restart_graphs),
+                preconditioner_enqueue_seconds=sum(row['preconditioner_enqueue_seconds'] for row in linear_history)))
+    elif npf_preconditioner=='kcycle':
         mg=workspace.multigrid
         result.update(preconditioner='full-saturated A0 K-cycle; physical RHS D0*v; homogeneous corrections',
             linear_history=linear_history,krylov_restarts=sum(row['restarts'] for row in linear_history),

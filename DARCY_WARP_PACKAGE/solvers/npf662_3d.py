@@ -140,7 +140,7 @@ def accept_sfr_step(*, model, packages, info):
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=2000,rel_tol=None,
     abs_tol_min=1e-12,final_budget_relative_tol=1e-8,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
-    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,
+    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout='dense',
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
@@ -161,6 +161,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param max_outer: Maximum nonlinear iterations.
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
+    :param npf_layout: 'dense' (default), 'packed' free-row V-cycle or conservative 'auto'.
     :param npf_preconditioner: K-cycle or diagonal preconditioner.
     :param npf_kcycle_controls: Controls for the NPF K-cycle hierarchy.
     :param npf_krylov_method: Explicit GMRES or FGMRES selection.
@@ -194,7 +195,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # signature default (e.g. max_levels=6 with a two-level NPF hierarchy).
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
-    preconditioner_selected = npf_preconditioner is not None or npf_kcycle_controls is not None
+    if npf_layout not in ('dense', 'packed', 'auto'):
+        raise ValueError("npf_layout must be dense, packed or auto")
+    preconditioner_selected = (npf_preconditioner is not None or npf_kcycle_controls is not None
+                               or (npf_layout == 'packed' and not legacy_overrides))
     rel_tol = 1e-12 if rel_tol is None else rel_tol
     max_levels = 6 if max_levels is None else max_levels
     min_coarse_n = 2 if min_coarse_n is None else min_coarse_n
@@ -331,7 +335,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             krylov_budget=max_cycles,restart=krylov_restart,controls=controls,
             physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
             npf_preconditioner=npf_preconditioner,npf_kcycle_controls=npf_kcycle_controls,
-            npf_krylov_method=npf_krylov_method,device_native=npf_device_native,
+            npf_krylov_method=npf_krylov_method,npf_layout=npf_layout,device_native=npf_device_native,
             roundoff_acceptance=npf_roundoff_acceptance,
             retain_accepted_state=return_info and not (_resident_head or importer_owned),
             progress_callback=progress_callback,acceptance_mode=acceptance_mode,
@@ -341,7 +345,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,
             device=model.device,precision='float64',
-            implementation='device_newton_fgmres' if info['krylov_method']=='FGMRES' else 'device_newton_gmres',session_backend='npf662_newton',
+            implementation='device_newton_'+info['krylov_method'].lower(),session_backend='npf662_newton',
             reference_contract=case.contract+('_Newton' if unconfined else '_confined')+('_STO_v1' if transient else ''),reference_version='6.6.2',
             final_acceptance_thresholds=thresholds,
             effective_options=dict(xt3d=False,newton=unconfined,
@@ -357,14 +361,14 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             info.update(dt=float(dt),storage_formulation='MF6 6.6.2 default SsTerms/SyTerms; Newton saturation smoothing',
                 storage_previous_fixed=True,
                 scaling='full-saturated principal diagonal plus previous-state storage tangent; S*J and S*R')
-            if npf_preconditioner=='kcycle':
+            if npf_preconditioner=='kcycle' and info['npf_layout'] == 'dense':
                 info['preconditioner']='A0 plus previous-state storage tangent K-cycle; physical RHS D0*v; homogeneous corrections'
                 if info['multigrid']['controls']['coefficient_state'] == 'current':
                     info['preconditioner']='Current Picard conductances plus current storage tangent; saturated safeguard on fallback; physical RHS D0*v'
         info['effective_solver_settings'] = dict(backend=info['implementation'], krylov_method=info['krylov_method'],
             restart=krylov_restart, krylov_budget_per_outer=max_cycles, max_outer=max_outer,
             nonlinear=asdict(controls), hierarchy=info.get('multigrid'),
-            preconditioner=npf_preconditioner, convergence=thresholds)
+            preconditioner=info['npf_preconditioner'], layout=info['npf_layout'], convergence=thresholds)
         info['enabled_packages'] = info['effective_options']['packages']
         if npf_final_relative_tolerance is not None:
             info['acceptance_override'] = dict(relative_cell_imbalance=relative_tolerance,
@@ -386,6 +390,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         final_budget_relative_tol=final_budget_relative_tol,max_levels=max_levels,min_coarse_n=min_coarse_n,
         diag_preconditioner_backend=model.diag_preconditioner_backend,dh_rms_tol=None,return_info=True)
     checks,unused=reference.evaluate(head=head,physical_tolerance=abs_tol_min,relative_tolerance=final_budget_relative_tol)
+    info.update(npf_layout='dense', requested_layout=npf_layout, layout_reason='direct confined backend')
     info['backend_converged']=bool(info['converged'])
     info['dt']=None  # No timestep exists in this explicitly steady contract.
     info.update(formulation='mf6_6_6_2_npf',geometry='orthogonal_cartesian_uniform_dz',

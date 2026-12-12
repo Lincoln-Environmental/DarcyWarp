@@ -205,6 +205,7 @@ class PackedHierarchy:
         self.invalid.zero_()
         if restraint is None:
             restraint = w.previous_operator_tangent
+        self.restraint = restraint
         for depth, level in enumerate(self.levels):
             level.weights.zero_()
             if not depth:
@@ -278,5 +279,166 @@ class PackedHierarchy:
 
     def close(self):
         self.levels.clear()
-        self.rows = self.slots = self.invalid = self.cg = None
+        self.rows = self.slots = self.invalid = self.cg = self.restraint = None
         self.closed = True
+
+
+@wp.kernel(enable_backward=False)
+def _direction(p: F, z: F, beta: wp.float64):
+    i = wp.tid()
+    p[i] = z[i] + beta*p[i]
+
+
+@wp.kernel(enable_backward=False)
+def _product(p: F, adj: Links, weights: Weights, diag: F, out: F):
+    i = wp.tid()
+    out[i] = diag[i]*p[i] - _neighbours(i, p, adj, weights)
+
+
+@wp.kernel(enable_backward=False)
+def _advance(x: F, p: F, r: F, ap: F, inverse_scale: F, alpha: wp.float64, scaled: F):
+    i = wp.tid()
+    x[i] += alpha*p[i]
+    r[i] -= alpha*ap[i]
+    scaled[i] = r[i]*inverse_scale[i]
+
+
+@wp.kernel(enable_backward=False)
+def _residual(rhs: F, rows: I, scale: F, action: F, r: F, scaled: F, inverse_scale: F):
+    i = wp.tid()
+    j = rows[i]
+    value = rhs[j] - action[i]
+    scaled[i] = value
+    r[i] = value*scale[j]
+    inverse_scale[i] = wp.float64(1.)/scale[j]
+
+
+class PackedCG:
+    """CPU PCG on A, never on nonsymmetric D^-1 A.
+
+    Reuse the V-cycle's b and x as residual and preconditioned residual.
+    Check the caller's *scaled* tolerance against the native Jacobian action
+    at each estimated stop. Restart from that residual on recurrence drift.
+    """
+
+    def __init__(self, mg):
+        self.mg = mg
+        fine = mg.levels[0]
+        self.x, self.p, self.ap, self.scaled, self.inverse_scale = (
+            wp.empty_like(fine.b) for _ in range(5))
+        self.scalar = wp.empty(1, dtype=wp.float64, device=mg.device)
+
+    def dot(self, x, y):
+        wp.utils.array_inner(x, y, out=self.scalar)
+        return float(self.scalar.numpy()[0])
+
+    def solve(self, krylov, max_iterations, absolute_tolerance, progress_callback=None):
+        mg, owner = self.mg, krylov.owner
+        level = mg.levels[0]
+        r, z = level.b, level.x
+        n = level.n
+        device = mg.device
+        self.x.zero_()
+        self.ap.zero_()
+        self.p.zero_()
+        used = blocks = 0
+        history = []
+        initial = None
+        reason = "budget"
+        pc_seconds = 0.
+        while True:
+            if used:
+                owner.compact_matvec(vector=self.x, out=self.ap, rows=mg.rows, slots=mg.slots)
+            wp.launch(_residual, dim=n, device=device, inputs=[owner.rhs, mg.rows, owner.scale,
+                      self.ap, r, self.scaled, self.inverse_scale])
+            error = np.sqrt(self.dot(self.scaled, self.scaled))
+            history.append(dict(iterations=used, true_residual=error))
+            if initial is None:
+                initial = error
+            if progress_callback is not None:
+                progress_callback("Packed PCG true residual", iterations=used, residual=error,
+                                  target=absolute_tolerance)
+            if (not np.isfinite(error) or error <= absolute_tolerance or used >= max_iterations
+                    or reason == "nonpositive_curvature"):
+                break
+            blocks += 1
+            previous = None
+            while used < max_iterations:
+                start = perf_counter()
+                mg._cycle(0)
+                pc_seconds += perf_counter() - start
+                mg.record_applications(count=1)
+                rho = self.dot(r, z)
+                if not np.isfinite(rho) or rho <= 0.:
+                    reason = "nonpositive_curvature"
+                    break
+                beta = 0. if previous is None else rho/previous
+                wp.launch(_direction, dim=n, device=device, inputs=[self.p, z, beta])
+                wp.launch(_product, dim=n, device=device,
+                          inputs=[self.p, level.adj, level.weights, level.diag, self.ap])
+                curvature = self.dot(self.p, self.ap)
+                if not np.isfinite(curvature) or curvature <= 0.:
+                    reason = "nonpositive_curvature"
+                    break
+                wp.launch(_advance, dim=n, device=device, inputs=[self.x, self.p, r, self.ap,
+                          self.inverse_scale, rho/curvature, self.scaled])
+                used += 1
+                previous = rho
+                estimate = self.dot(self.scaled, self.scaled)
+                if not np.isfinite(estimate) or estimate <= absolute_tolerance**2:
+                    break
+        owner.delta.zero_()
+        wp.launch(scatter_vector, dim=n, device=device, inputs=[self.x, owner.delta, mg.rows])
+        krylov.preconditioner_seconds = pc_seconds
+        krylov._finish(used=used, beta=error, absolute_tolerance=absolute_tolerance,
+                       blocks=blocks, reason=reason, history=history, initial_residual=initial,
+                       mg_device_seconds=0., device_restart=False)
+        krylov.last_info.update(method="PCG", compact_krylov=True, device_arnoldi=False)
+        return used, error, absolute_tolerance
+
+
+def layout_reason(w, layout, preconditioner, controls):
+    """Return a documented reason for retaining the established solver."""
+    if layout == "dense":
+        return "dense selected"
+    if preconditioner != "kcycle":
+        return "explicit diagonal preconditioner"
+    if w.has_vertical_links:
+        return "pass-through links require the native vertical line hierarchy"
+    if not w.free_count:
+        return "no free cells"
+    if controls is not None:
+        from .npf662_kcycle import NPF662KCycleControls
+        if not isinstance(controls, NPF662KCycleControls):
+            raise ValueError("npf_kcycle_controls must be NPF662KCycleControls")
+        controls.validate()
+        if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
+            return "explicit line, mixed precision or cycle tuning"
+    if layout == "auto":
+        if not w.cpu or not w.confined or w.shape[0] != 1 or w.has_head_dependent_boundary:
+            return "outside measured single-layer confined CPU regime"
+        if w.free_count < 4096 or w.free_count > .75*w.n:
+            return "small or high occupancy grid"
+    return None
+
+
+def prepare_hierarchy(w, controls, method):
+    from .npf662_kcycle import NPF662KCycleControls
+
+    if controls is None:
+        controls = NPF662KCycleControls(levels=9)
+    mg = w.multigrid
+    reused = isinstance(mg, PackedHierarchy) and not mg.closed and mg.controls == controls
+    if reused:
+        mg.refresh(w)
+    else:
+        if mg is not None:
+            w.flexible.invalidate_graphs()
+            mg.close()
+        mg = w.multigrid = PackedHierarchy(w, controls)
+    w.fgmres_graphs = not w.cpu and controls.use_cuda_graph
+    # FGMRES remains the CUDA method until a device PCG wins a hardware trial.
+    # Only select PCG on the grounded symmetric physical equation.
+    mg.use_cg = (method is None and w.cpu and w._component_layout_static
+                 and not w.has_head_dependent_boundary and w.linear_diagonal is None)
+    return mg, reused

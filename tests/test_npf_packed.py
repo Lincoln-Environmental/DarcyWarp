@@ -66,3 +66,138 @@ def test_galerkin_and_symmetric_inverse(nz):
     assert u @ mu > 0. and v @ mv > 0.
     np.testing.assert_allclose(u @ mv, v @ mu, rtol=1.e-12, atol=1.e-13)
     mg.close()
+
+
+def _case(variant, nz=3, ny=9, nx=17):
+    from working_tests.validate_npf662_confined import make_case
+    return make_case(shape=(nz, ny, nx), spacing=(2., 3., 1.), variant=variant,
+                     end_heads=(12., 9.), contrast=(-1., 1.), source=-.2,
+                     seed=561, layer_kz=(.1, .2, 3.))
+
+
+def _solve(case, **kwargs):
+    from working_tests.validate_npf662_confined import make_gpu_model
+    with make_gpu_model(case=case, device="cpu") as model:
+        return model.solve(acceptance_mode="independent", npf_preconditioner="kcycle",
+                           npf_final_relative_tolerance=1.e-11, **kwargs)
+
+
+@pytest.mark.parametrize("variant", ["x", "layered", "disconnected"])
+def test_analytical(variant):
+    case = _case(variant)
+    h, info = _solve(case, npf_layout="packed")
+    assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+    assert info["krylov_method"] == "PCG" and info["npf_layout"] == "packed"
+    assert all(row["true_residual"] <= row["target"] for row in info["linear_history"])
+    mask = case.active != 0
+    np.testing.assert_allclose(h[mask], case.values[mask], atol=1.e-8, rtol=0.)
+
+
+def test_mf6_conductivity_and_flux(pinned_mf6, tmp_path):
+    from DARCY_WARP_PACKAGE.validation.npf662_mf6 import run_reference_mf6
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
+    case = _case("masked")
+    native, result, fields = run_reference_mf6(case=case, directory=tmp_path/"mf6", executable=pinned_mf6)
+    h, info = _solve(case, npf_layout="packed")
+    reference = NPF662Reference(case=case)
+    check, physical = reference.evaluate(head=h)
+    assert result["independent_conservation"] and info["converged"] and check["independent_accepted"]
+    error = np.max(np.abs(h[reference.free] - native[reference.free]))
+    flux_error = np.max(np.abs(physical["flux"]-fields["flux_native"]))
+    print("MF6 maximum errors", error, flux_error)
+    assert error < 1.e-7 and flux_error < 1.e-7
+
+
+@pytest.mark.parametrize("convertible,transient,route", [
+    (False, True, False), (True, True, False), (True, False, True)])
+def test_derivatives(convertible, transient, route):
+    from working_tests.npf_adjoint import run
+    options = dict(convertible=convertible, transient=transient, packages=convertible,
+                   streams=route, structures=route, storage=route, advance=route, dt=4. if route else .25)
+    # run checks the full joint dot product including direct flux and CHD terms.
+    reference, expected = run(gradients=True, **options)
+    base, v = run(layout="packed", gradients=True, restore=not route, **options)
+    np.testing.assert_allclose(base, reference, atol=1.e-8, rtol=1.e-8)
+    np.testing.assert_allclose(v, expected, atol=1.e-8, rtol=1.e-8)
+    step = 1.e-4
+    fd = (run(layout="packed", perturb=step, **options)
+          - run(layout="packed", perturb=-step, **options))/(2.*step)
+    error = np.linalg.norm(v-fd)/np.linalg.norm(fd)
+    print("Directional relative error", error)
+    assert error < 1.e-5
+
+
+def test_history_refresh_and_rebinding():
+    from working_tests.validate_npf662_confined import make_gpu_model
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+    case = _case("masked")
+    with make_gpu_model(case=case, device="cpu") as model:
+        opts = dict(npf_layout="packed", acceptance_mode="independent", npf_preconditioner="kcycle")
+        steady, info = model.solve(**opts)
+        assert info["converged"]
+        op = NPFLinearization(model)
+        previous = op.checkpoint()
+        response = op.jvp(dict(source=case.source))
+        h, history = model.solve_transient_npf(dt=[.2, 2., .5], head_prev=steady,
+            ss=.001, sy=0., source_factors=[.5, 2., 1.], **opts)
+        for step in history["periods"]:
+            assert step["converged"] and step["npf_layout"] == "packed"
+            assert step["multigrid"]["hierarchy_reused"]
+        op.refresh(conductivity_changed=False)
+        op.restore(previous)
+        np.testing.assert_allclose(response, op.jvp(dict(source=case.source)), atol=1.e-9, rtol=1.e-9)
+        op.close()
+        model.update_K_fields(kx_field=case.kx*1.2, ky_field=case.ky, kz_field=case.kz*.9)
+        new, info = model.solve(**opts)
+        assert info["multigrid"]["hierarchy_reused"] and info["converged"]
+        dense, check = model.solve(npf_preconditioner="kcycle", acceptance_mode="independent")
+        assert check["converged"] and check["npf_layout"] == "dense"
+        np.testing.assert_allclose(new, dense, atol=1.e-7, rtol=0.)
+    with make_gpu_model(case=case, device="cpu") as model:
+        baseline, history = model.solve_transient_npf(dt=[.2, 2., .5], head_prev=steady,
+            ss=.001, sy=0., source_factors=[.5, 2., 1.], acceptance_mode="independent")
+        assert history["converged"]
+        np.testing.assert_allclose(h, baseline, atol=1.e-7, rtol=0.)
+
+
+def test_pass_through_fallback():
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+    shape = (3, 1, 2)
+    active = np.ones(shape, dtype=bool)
+    active[1] = False
+    fixed = np.zeros_like(active)
+    fixed[:, :, 0] = active[:, :, 0]
+    head = np.broadcast_to(np.array([4., 3., 2.])[:, None, None], shape).copy()
+    k = np.ones(shape)
+    z = np.broadcast_to(np.arange(3., -1., -1.)[:, None, None], (4, 1, 2)).copy()
+    with WarpDarcySolver3D(nx=2, ny=1, nz=3, dx=1., dy=1., device="cpu",
+                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle") as model:
+        model.build_from_layers(z_interfaces=z, kx_field=k, ky_field=k, kz_field=k, active=active,
+                                pass_through=~active, bc_mask=fixed, bc_values=head, initial_head=head)
+        h, info = model.solve(npf_layout="packed", acceptance_mode="independent")
+        dense, baseline = model.solve(acceptance_mode="independent")
+        assert info["converged"] and baseline["converged"]
+        assert info["npf_layout"] == "dense" and "pass-through" in info["layout_reason"]
+        np.testing.assert_allclose(h, dense, atol=1.e-10)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("graphs", [True, False])
+def test_packed_cuda(graphs):
+    from working_tests.validate_npf662_confined import make_gpu_model
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+    case = _case("masked")
+    results = []
+    for device in ("cpu", "cuda:0"):
+        with make_gpu_model(case=case, device=device) as model:
+            h, info = model.solve(npf_layout="packed", npf_krylov_method="fgmres",
+                npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=graphs),
+                acceptance_mode="independent")
+            assert info["npf_layout"] == "packed" and info["converged"]
+            if device != "cpu" and wp.is_conditional_graph_supported():
+                assert bool(info["fgmres_graph_solves"]) == graphs
+            op = NPFLinearization(model)
+            results.append((h, op.jvp(dict(source=case.source)), op.vjp(case.source, fields=["source"])["source"]))
+            op.close()
+    for cpu, gpu in zip(*results, strict=True):
+        np.testing.assert_allclose(cpu, gpu, atol=5.e-8, rtol=1.e-6)

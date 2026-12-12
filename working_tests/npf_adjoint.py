@@ -10,7 +10,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
         streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
-        dry_reaches=False, depth_control=None, multiple=False):
+        dry_reaches=False, depth_control=None, multiple=False, layout="dense"):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -159,7 +159,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                         rhs=(src+perturb*d["source"])*active*~fixed,
                         ghb_conductance=.3*boundary+perturb*d["ghb_conductance"],
                         ghb_head=6.9+perturb*d["ghb_head"], **stresses)
-    options = dict(unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
+    options = dict(npf_layout=layout, unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
                    npf_final_relative_tolerance=1.e-11, acceptance_mode="independent", return_info=True)
     if storage:
         from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
@@ -180,6 +180,8 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     prep = perf_counter()-start
     start = perf_counter()
     heads, info = s.solve(**options)
+    if layout == "packed":
+        assert info["npf_layout"] == layout, info["layout_reason"]
     forward = perf_counter()-start
     if not info["converged"]:
         raise RuntimeError(info["stop_reason"])

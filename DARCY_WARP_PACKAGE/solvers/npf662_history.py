@@ -572,7 +572,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 relative_tolerance=thresholds['relative_cell_imbalance'],
                 roundoff_acceptance=thresholds.get('roundoff_acceptance',False),
                 npf_preconditioner='kcycle', npf_kcycle_controls=multigrid,
-                npf_krylov_method=first_info['krylov_method'].lower(), device_native=True,
+                npf_krylov_method=options.get('npf_krylov_method'), npf_layout=options.get('npf_layout', 'dense'),
+                device_native=True,
                 prepared_workspace=workspace, device_sequence=True, acceptance_mode=acceptance_mode,
                 acceptance_interval=acceptance_interval, acceptance_step=acceptance_step + index)
             head_readbacks += int(head is not None)

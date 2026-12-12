@@ -642,11 +642,19 @@ class RestartedFGMRES3D:
             raise RuntimeError('FGMRES workspace is closed')
         self.readbacks = 0
         self.synchronization_seconds = self.preconditioner_seconds = 0.
+        packed = getattr(preconditioner, 'packed', False)
+        if packed and preconditioner.use_cg:
+            from .npf662_packed import PackedCG
+            if preconditioner.cg is None:
+                preconditioner.cg = PackedCG(preconditioner)
+            return preconditioner.cg.solve(self, max_iterations, absolute_tolerance, progress_callback)
+        if packed:
+            self.rows, self.slots = preconditioner.rows, preconditioner.slots
         if getattr(self.owner, 'fgmres_graphs', False) and wp.is_conditional_graph_supported():
             self._prepare_state(max_iterations=max_iterations)
             graph = None
             if preconditioner not in self.failed_restart_graphs:
-                compact = (hasattr(self.owner, 'compact_matvec') and
+                compact = packed or (hasattr(self.owner, 'compact_matvec') and
                            0 < self.owner.free_count < self.n / 2)
                 self._set_layout(compact=compact)
                 self._set_corrections(preconditioner)
@@ -657,10 +665,12 @@ class RestartedFGMRES3D:
                     absolute_tolerance=absolute_tolerance, progress_callback=progress_callback,
                     stagnation_restarts=stagnation_restarts,
                     stagnation_min_reduction=stagnation_min_reduction)
-        self._set_layout(compact=False)
+        self._set_layout(compact=packed)
         self._set_corrections(preconditioner)
         self.owner.delta.zero_()
-        self._copy(src=self.owner.rhs, dst=self.r)
+        if self.compact:
+            self.delta.zero_()
+        self._load_rhs()
         beta = self._norm(x=self.r)
         initial_residual = beta
         history = [dict(iterations=0, true_residual=beta)]
@@ -682,7 +692,11 @@ class RestartedFGMRES3D:
             breakdown = False
             for column in range(count):
                 start = perf_counter()
-                if self.mixed_corrections:
+                if packed:
+                    out = self.Z[column]
+                    preconditioner.apply(vector=self.V[column], out=out, diagonal=self.owner.scale,
+                                         free=self.owner.free, rows=self.rows, slots=self.slots)
+                elif self.mixed_corrections:
                     out = self.Ax
                     preconditioner.apply(vector=self.V[column], out=out, saved=self.Z[column],
                                          diagonal=self.owner.scale, free=self.owner.free)
@@ -740,9 +754,9 @@ class RestartedFGMRES3D:
                     reason = 'singular_hessenberg'
                     break
                 for index in range(columns):
-                    self._axpy(y=self.owner.delta, x=self.Z[index], alpha=float(weights[index]))
-            self._matvec(x=self.owner.delta, out=self.Ax)
-            self._copy(src=self.owner.rhs, dst=self.r)
+                    self._axpy(y=self.delta, x=self.Z[index], alpha=float(weights[index]))
+            self._matvec(x=self.delta, out=self.Ax)
+            self._load_rhs()
             self._axpy(y=self.r, x=self.Ax, alpha=-1.)
             beta = self._norm(x=self.r)
             blocks += 1
@@ -770,6 +784,9 @@ class RestartedFGMRES3D:
                                           residual=beta, window_start=previous,
                                           target=absolute_tolerance)
                     break
+        if self.compact:
+            wp.launch(scatter_vector, dim=self.vector_size, device=self.device,
+                      inputs=[self.delta, self.owner.delta, self.rows])
         self._finish(used=used, beta=beta, absolute_tolerance=absolute_tolerance,
                      blocks=blocks, reason=reason, history=history, initial_residual=initial_residual,
                      mg_device_seconds=preconditioner.device_seconds - mg_device_start,
