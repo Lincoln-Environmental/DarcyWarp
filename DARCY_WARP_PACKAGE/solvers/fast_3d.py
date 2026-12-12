@@ -164,8 +164,9 @@ def _build_levels(
 def _upload_levels(
     host_levels: list[dict[str, Any]],
     device: str,
+    operator_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Upload host levels to fresh device arrays (first build)."""
+    """Upload FP64 operators. Mixed NPF builds its own FP32 solve buffers."""
     levels: list[dict[str, Any]] = []
     for level_index, host in enumerate(host_levels):
         cleaned_faces, diagonal = _sanitise_faces_and_diagonal(
@@ -183,16 +184,17 @@ def _upload_levels(
             "diag": wp.array(diagonal, dtype=wp.float64, device=device),
             "active": wp.array(host["active"], dtype=wp.int32, device=device),
             "bc_mask": wp.array(host["bc_mask"], dtype=wp.int32, device=device),
-            "bc_values": wp.array(host["bc_values"], dtype=wp.float64, device=device),
-            "rhs": wp.array(host["rhs"], dtype=wp.float64, device=device),
             "project_correction": bool(np.any(host_levels[0]["active"] == 0)),
-            "x": wp.zeros((nz, ny, nx), dtype=wp.float64, device=device), "work": wp.zeros((nz, ny, nx), dtype=wp.float64, device=device),
-            "residual": wp.zeros((nz, ny, nx), dtype=wp.float64, device=device), "correction": wp.zeros((nz, ny, nx), dtype=wp.float64, device=device),
-            "z1": wp.zeros((nz, ny, nx), dtype=wp.float64, device=device), "partials_a": wp.zeros(n_partials, dtype=wp.float64, device=device),
+            "partials_a": wp.zeros(n_partials, dtype=wp.float64, device=device),
             "partials_b": wp.zeros(n_partials, dtype=wp.float64, device=device), "num": wp.zeros(1, dtype=wp.float64, device=device),
             "den": wp.zeros(1, dtype=wp.float64, device=device), "alpha": wp.zeros(1, dtype=wp.float64, device=device), "dh_max": wp.zeros(1, dtype=wp.float64, device=device),
             "n_partials": int(n_partials), "n_cells": n_cells,
         }
+        if not operator_only:
+            level["bc_values"] = wp.array(host["bc_values"], dtype=wp.float64, device=device)
+            level["rhs"] = wp.array(host["rhs"], dtype=wp.float64, device=device)
+            for name in ("x", "work", "residual", "correction", "z1"):
+                level[name] = wp.zeros(level["dim"], dtype=wp.float64, device=device)
         levels.append(level)
     return levels
 

@@ -146,7 +146,9 @@ class NPF662Workspace:
         self.has_reducing_wel = case.reducing_wel_entries is not None
         self.has_evt = case.evt_entries is not None
         self.has_sfr = bool(case.sfr_packages)
-        self.sfr_cells = wp.zeros(shape=self.n if self.has_sfr else 0, dtype=wp.vec4d, device=self.device)
+        self._sfr_networks = self._sfr_mappings = self._sfr_audit_mappings = ()
+        self.sfr_slots = wp.empty(shape=0, dtype=wp.int32, device=self.device)
+        self.sfr_cells = wp.empty(shape=0, dtype=wp.vec4d, device=self.device)
         self.trial_sfr_cells = wp.empty_like(self.sfr_cells)
         self.sfr_audit_cells = self.sfr_audit_metrics = None
         self.sfr_failed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
@@ -650,6 +652,38 @@ class NPF662Workspace:
                   inputs=[self.operator_tangent, weights, value, typical_scale,
                           self.linear_diagonal], device=self.device)
 
+    def _load_sfr_layout(self, *, case):
+        """Share one exchange slot per connected cell across all packages.
+
+        Routing gathers heads by grid index. The audit separately reduces
+        reach rates using the sorted owning cells, independent of the device
+        lookup used by Newton assembly. Workspace masks are fixed.
+        """
+        networks = tuple(package.network for package in case.sfr_packages)
+        if networks == self._sfr_networks:
+            return
+        mappings = tuple(network.groundwater_mapping(active=case.active, fixed=case.fixed)
+                         for network in networks)
+        owners = np.unique(np.concatenate(mappings))
+        owners = owners[owners >= 0]
+        count = self.n
+        slots = np.empty(0, dtype=np.int32)
+        audit_maps = ()
+        if 2 * owners.size < self.n:
+            count = owners.size
+            if count:
+                slots = np.full(self.n, -1, dtype=np.int32)
+                slots[owners] = np.arange(count, dtype=np.int32)
+                audit_maps = tuple(wp.array(np.where(mapping < 0, -1, np.searchsorted(owners, mapping)),
+                                            dtype=wp.int32, device=self.device) for mapping in mappings)
+        self.sfr_slots = wp.array(slots, dtype=wp.int32, device=self.device)
+        self.sfr_cells = wp.zeros(shape=count, dtype=wp.vec4d, device=self.device)
+        self.trial_sfr_cells = wp.empty_like(self.sfr_cells)
+        self.sfr_audit_cells = None
+        self._sfr_networks = networks
+        self._sfr_mappings = mappings
+        self._sfr_audit_mappings = audit_maps
+
     def _load_sfr_packages(self, *, case):
         """Keep device geometry resident across forcing updates.
 
@@ -660,6 +694,7 @@ class NPF662Workspace:
         from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
 
         self.sfr_activation_routed = False
+        self._load_sfr_layout(case=case)
         routers = []
         cached = getattr(self, '_sfr_geometry', {})
         current = {}
@@ -669,15 +704,14 @@ class NPF662Workspace:
                         package.use_graph, package.storage_weight, package.max_picard, package.routing_backend)
             key = (index, network, controls)
             previous, router = cached.get(key, (None, None))
-            weights = package.connection_weights()
             sections_changed = previous is None or previous.cross_sections != package.cross_sections
             if sections_changed:
                 points, offsets = package.packed_sections()
                 if router is not None and len(router.sections.points) != len(points):
                     router = None
             if router is None:
-                inputs = package.router_inputs(mapping=network.groundwater_mapping(active=case.active, fixed=case.fixed),
-                    section_points=points, section_offsets=offsets, edge_weights=weights)
+                inputs = package.router_inputs(mapping=self._sfr_mappings[index],
+                    section_points=points, section_offsets=offsets, edge_weights=package.connection_weights())
                 router = SFRRouter(device=self.device, use_graph=package.use_graph, **inputs)
                 if package.routing_backend == 'cpu' and router.device.is_cuda:
                     router.enable_host_routing(router=SFRRouter(device='cpu', use_graph=False, **inputs))
@@ -686,7 +720,6 @@ class NPF662Workspace:
                 surface_changed = any(not np.array_equal(getattr(previous, name), getattr(package, name))
                                       for name in ('rainfall', 'lateral', 'evaporation'))
                 surface = package.surface_forcing() if surface_changed else None
-                weights_changed = weights.size and not np.array_equal(previous.upstream_fraction, package.upstream_fraction)
                 geometry_changed = sections_changed or any(
                     not np.array_equal(getattr(previous, name), getattr(package, name))
                     for name in ('manning_values', 'bed_k_values'))
@@ -695,6 +728,11 @@ class NPF662Workspace:
                     geometry = package.hydraulic_geometry()
                 updates = tuple(name for name in ('inflow', 'reach_status', 'constant_stage', 'diversion_values')
                                 if not np.array_equal(getattr(previous, name), getattr(package, name)))
+                # Inactive receivers also change the fraction normaliser.
+                weights = None
+                if ('reach_status' in updates or
+                        not np.array_equal(previous.upstream_fraction, package.upstream_fraction)):
+                    weights = package.connection_weights()
                 for destination in destinations:
                     if 'inflow' in updates:
                         destination.inflow.assign(package.inflow)
@@ -704,7 +742,7 @@ class NPF662Workspace:
                         destination.modes.status.assign(package.reach_status)
                     if 'constant_stage' in updates:
                         destination.modes.stage.assign(package.constant_stage)
-                    if weights_changed:
+                    if weights is not None and weights.size:
                         destination.connections.fractions.assign(weights)
                     if sections_changed:
                         if len(points):
@@ -729,7 +767,7 @@ class NPF662Workspace:
 
         :param head: Current device-resident groundwater heads.
         :param trial: Write groundwater contributions into the trial buffer.
-        :param parallel: Permit inexact intermediate inlet corrections on eligible networks.
+        :param parallel: Permit parallel inlet prediction with ordered repair on eligible networks.
         :return: None.
         """
         cells = self.trial_sfr_cells if trial else self.sfr_cells
@@ -738,7 +776,7 @@ class NPF662Workspace:
         for router in self.sfr_routers:
             router.parallel_trial = parallel and router.host_router is None
             try:
-                router.assemble(head=head, cells=cells, failed=self.sfr_failed)
+                router.assemble(head=head, cells=cells, slots=self.sfr_slots, failed=self.sfr_failed)
             finally:
                 router.parallel_trial = False
 
@@ -752,16 +790,19 @@ class NPF662Workspace:
         from DARCY_WARP_PACKAGE.physics.sfr_kernels import check_assembled_cell_exchange, sum_audited_cell_exchange
 
         if self.sfr_audit_cells is None:
-            self.sfr_audit_cells = wp.zeros(self.n, dtype=wp.vec3d, device=self.device)
+            self.sfr_audit_cells = wp.empty(self.sfr_cells.size, dtype=wp.vec3d, device=self.device)
             self.sfr_audit_metrics = wp.zeros(2, dtype=wp.float64, device=self.device)
         self.sfr_audit_cells.zero_()
         self.sfr_audit_metrics.zero_()
-        for router in self.sfr_routers:
+        for index, router in enumerate(self.sfr_routers):
             router.enqueue_endpoint_check(absolute=absolute, relative=relative)
-            wp.launch(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
-                      inputs=[router.mapping, router.exchange, self.sfr_audit_cells])
-        wp.launch(kernel=check_assembled_cell_exchange, dim=self.n, device=self.device,
-                  inputs=[self.sfr_audit_cells, self.sfr_cells, absolute, relative, self.sfr_audit_metrics])
+            if self.sfr_cells.size:
+                mapping = self._sfr_audit_mappings[index] if self._sfr_audit_mappings else router.mapping
+                wp.launch(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
+                          inputs=[mapping, router.exchange, self.sfr_audit_cells])
+        if self.sfr_cells.size:
+            wp.launch(kernel=check_assembled_cell_exchange, dim=self.sfr_cells.size, device=self.device,
+                      inputs=[self.sfr_audit_cells, self.sfr_cells, absolute, relative, self.sfr_audit_metrics])
         flag, error = self.sfr_audit_metrics.numpy()
         audits = tuple(router.endpoint_check() for router in self.sfr_routers)
         return audits, bool(flag == 0. and np.isfinite(error)), float(error)
@@ -818,14 +859,14 @@ class NPF662Workspace:
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
             if self.has_sfr:
-                self._route_sfr(head=head, parallel=self.transient)
+                self._route_sfr(head=head, parallel=True)
                 self.sfr_activation_routed = True
             wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
                     self.ghb_conductance if has_ghb else self.zero,
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                     self.riv_offsets, self.riv_entry_c, self.riv_entry_stage,
-                    self.riv_entry_bottom, self.well_offsets, self.well_entries, self.evt, self.sfr_cells,
+                    self.riv_entry_bottom, self.well_offsets, self.well_entries, self.evt, self.sfr_cells, self.sfr_slots,
                     head, has_ghb, int(self.has_head_dependent_boundary),
                     self.previous_ghb_operator], device=self.device)
 
@@ -935,7 +976,7 @@ class NPF662Workspace:
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
         if self.has_sfr:
             if trial or ordered or not self._matches_sfr_activation(head=head):
-                self._route_sfr(head=head, trial=trial, parallel=self.transient and not ordered)
+                self._route_sfr(head=head, trial=trial, parallel=not ordered)
             self.sfr_activation_routed = False
         row_count = self.n
         if self.has_head_dependent_boundary:
@@ -947,7 +988,7 @@ class NPF662Workspace:
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
                 self.drn_entry_rate, self.riv_entry_rate,
                 self.well_offsets, self.well_entries, self.evt,
-                self.trial_sfr_cells if trial else self.sfr_cells,
+                self.trial_sfr_cells if trial else self.sfr_cells, self.sfr_slots,
                 self.trial_boundary_throughput if trial else self.boundary_throughput,
                 self.trial_boundary_tangent if trial else self.boundary_tangent,
                 self.trial_boundary_operator if trial else self.boundary_operator))
@@ -989,9 +1030,7 @@ class NPF662Workspace:
             equation_throughput=float(m[3]),
             residual_l1=float(m[1]),signed_imbalance=float(m[8]),boundary_inflow=float(m[4]),boundary_outflow=float(m[5]),
             scaled_l2=float(np.sqrt(m[7])),finite=bool(m[6]==0 and np.all(np.isfinite(m[[0,1,3,4,5,7,8]]))))
-        parallel_trial = (not ordered and self.transient and any(
-            router.parallel_inlets is not None and router.host_router is None and router._uses_rectangular_levels()
-            for router in self.sfr_routers))
+        parallel_trial = not ordered and any(not router.last_route_ordered for router in self.sfr_routers)
         if parallel_trial:
             result['parallel_stream_trial'] = True
         roundoff_candidate = (self.roundoff_acceptance and result['finite'] and
@@ -1260,7 +1299,7 @@ class NPF662Workspace:
         wp.launch(kernel=kernels.mark_grounded_components, dim=self.n, device=self.device,
                   inputs=[self.component_labels, self.free, self.fixed, self.storage_tangent,
                           self.zero if boundary is None else boundary, boundary is not None,
-                          self.sfr_cells, self.has_sfr, self.component_sums])
+                          self.sfr_cells, self.sfr_slots, self.component_sums])
         self.certificate.zero_()
         wp.launch(kernel=kernels.final_storage_certificate,dim=self.n,
             inputs=[self.head,self.prescribed,self.free,self.fixed,self.storage_tangent,self.dl,self.dr,
@@ -1315,6 +1354,8 @@ class NPF662Workspace:
         self.reducing_wel_entry_rate = None
         self.evt = self.evt_cells = self.evt_entry_rate = self.evt_totals = None
         self.sfr_cells = self.sfr_failed = self.sfr_totals = self._sfr_geometry = None
+        self.sfr_slots = self.trial_sfr_cells = self.sfr_audit_cells = self.sfr_audit_metrics = None
+        self._sfr_networks = self._sfr_mappings = self._sfr_audit_mappings = ()
         self.sfr_routers = ()
         self.ghb_conductance = self.ghb_head = self.ghb_totals = None
         self.ghb_operator = self.trial_ghb_operator = self.previous_ghb_operator = None
@@ -2129,14 +2170,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     inverse_residual = np.inf
     ims_head_change = None
     ims_stream_changes = None
-    ims_previous = None
-    if controls.ims_outer_dvclose is not None and workspace.has_sfr and not roundoff_acceptance:
-        ims_previous = wp.empty_like(workspace.head)
+    ims_stream_check = controls.ims_outer_dvclose is not None and workspace.has_sfr and not roundoff_acceptance
     unshifted_trial_limit = getattr(model, "_mf6_unshifted_trial_limit", None) or controls.ims_outer_dvclose
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
-        if ims_previous is not None:
+        if ims_stream_check:
             # A small groundwater residual alone cannot certify the package changes.
             polishing = False
         if polishing:
@@ -2151,8 +2190,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 break
             if progress_callback is not None:
                 progress_callback("Refining accepted heads", previous_correction_m=displacement)
-        if ims_previous is not None:
-            wp.copy(dest=ims_previous, src=workspace.head)
+        if ims_stream_check:
+            for router in workspace.sfr_routers:
+                router.save_outer_heads(head=workspace.head)
         shift = 0.
         full_step = False
         if initial_shift:
@@ -2620,11 +2660,12 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if (last['direction'] == 'newton' and search['alpha'] == 1.
                     and search['mode'] in ('physical_descent', 'dual_descent', 'transient_physical_descent')):
                 if shift == 0. and search['raw_max'] <= controls.ims_outer_dvclose:
-                    if ims_previous is not None:
-                        prior = [router.ordered_outer_state(head=ims_previous) for router in workspace.sfr_routers]
+                    if ims_stream_check:
+                        for router in workspace.sfr_routers:
+                            router.ordered_outer_state()
                         current = workspace.evaluate(trial=False, linearize=True, ordered=True)
-                        changes = [router.outer_changes(previous=state, timestep=reference.dt if workspace.transient else 0.)
-                                   for router, state in zip(workspace.sfr_routers, prior, strict=True)]
+                        changes = [router.outer_changes(timestep=reference.dt if workspace.transient else 0.)
+                                   for router in workspace.sfr_routers]
                         ims_stream_changes = np.max(changes, axis=0)
                     if ims_stream_changes is None or np.all(ims_stream_changes <= controls.ims_outer_dvclose):
                         ims_head_change = search['raw_max']
@@ -2709,7 +2750,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     # No head/source/storage/scaling mutation follows the accepted evaluation.
     # Rejected trials have separate flux, derivative and storage buffers.
     sfr_endpoint_ready = ims_head_change is not None or not controls.reuse_trial_state or bool(current.get('parallel_stream_trial'))
-    if sfr_endpoint_ready:
+    # A successful IMS stream comparison just assembled this exact ordered endpoint.
+    if sfr_endpoint_ready and not (ims_stream_check and ims_head_change is not None):
         current = workspace.evaluate(trial=False, linearize=True, ordered=True)
     if wp.get_device(ident=model.device).is_cuda:wp.synchronize_device(device=model.device)
     iteration_finished = perf_counter()
@@ -2732,7 +2774,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 datum_head, nullspace_datum = reference.apply_nullspace_datum(head=datum_input)
                 if nullspace_datum:
                     workspace.head.assign(datum_head.ravel())
-                    current = workspace.evaluate(trial=False, linearize=True)
+                    current = workspace.evaluate(trial=False, linearize=True, ordered=True)
                     sfr_endpoint_ready = True
                     head = workspace.head.numpy().reshape(case.active.shape).copy()
                     certificate = workspace.final_certificate()
@@ -2763,7 +2805,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     strict_device_passed = device_passed
     ims_passed = bool(ims_head_change is not None and current['finite']
                       and sfr_restraint_verified and not nullspace_datum)
-    device_passed = ims_passed if ims_previous is not None else device_passed or ims_passed
+    device_passed = ims_passed if ims_stream_check else device_passed or ims_passed
     safeguard = None
     if certificate['ungrounded_free_rows']:
         safeguard = 'balanced or dry ungrounded components'
@@ -2940,6 +2982,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         fallbacks = sum(int(r.parallel_inlets.fallbacks.numpy()[0]) for r in workspace.sfr_routers
                         if r.parallel_calls and r.parallel_inlets is not None)
         result['sfr_routing_work'] = dict(
+            exchange_slots=workspace.sfr_cells.size,
+            exchange_buffer_bytes=sum(buffer.capacity for buffer in (
+                workspace.sfr_cells, workspace.trial_sfr_cells, workspace.sfr_slots,
+                workspace.sfr_audit_cells, *workspace._sfr_audit_mappings) if buffer is not None),
             ordered_sweeps=sum(r.ordered_calls for r in workspace.sfr_routers) + fallbacks,
             parallel_evaluations=sum(r.parallel_calls for r in workspace.sfr_routers),
             ordered_fallbacks=fallbacks)

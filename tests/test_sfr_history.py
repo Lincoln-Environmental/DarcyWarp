@@ -698,3 +698,49 @@ def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
     audit = audit_stream_endpoint(package=package, result=result, head=head, active=active, fixed=fixed,
                                   absolute=1.e-11, relative=1.e-11)
     assert audit['accepted']
+
+
+def test_sparse_exchange_shared_cells_status_change_and_remap(solver_device):
+    """Keep signed and gross rates across coincident packages and network replacement."""
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    shape = (2, 3, 11)
+    head = np.full(shape, 10.)
+    fixed = np.zeros(shape, dtype=bool)
+    fixed[:, :, 0] = True
+    shared = (0, 1, 7)
+    reach = Reach(length=10., width=3., bed_top=9.6, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=shared)
+    branches = SFRNetwork(reaches=[reach, replace(reach, cell=None), replace(reach, cell=(0, 0, 0))],
+                          connections=[(0, 1, .25), (0, 2, .75)])
+    split = SFRPackage(network=branches, inflow=[1., 0., 0.], lateral=[0.] * 3,
+                       unit_conversion=86400., depth_tolerance=1.e-10)
+    losing = SFRPackage(network=SFRNetwork([replace(reach, bed_top=10.5)], []),
+                        inflow=[2.], lateral=[0.], unit_conversion=86400., depth_tolerance=1.e-10)
+    k = np.ones(shape)
+    with WarpDarcySolver3D(nx=11, ny=3, nz=2, dx=10., dy=10., device=solver_device,
+                           formulation='mf6_6_6_2_npf', implementation='fast', solver='kcycle') as model:
+        interfaces = np.broadcast_to(np.array([15., 5., 0.])[:, None, None], (3, 3, 11)).copy()
+        model.build_from_layers(z_interfaces=interfaces, kx_field=k, ky_field=k, kz_field=k,
+            active=np.ones_like(fixed), bc_mask=fixed, bc_values=head, initial_head=head,
+            sfr_packages=[split, losing])
+        for status, fraction in (([1, 1, 1], .25), ([1, 1, 0], 1.)):
+            model.update_sfr_packages(packages=[replace(split, reach_status=status), losing])
+            _, info = model.solve(acceptance_mode='independent')
+            assert info['converged']
+            assert info['sfr_routing_work']['exchange_slots'] == 1
+            a, b = info['sfr_results']
+            assert a.upstream[1] == pytest.approx(fraction * a.outflow[0])
+            assert a.exchange[0] > 0. > b.exchange[0]
+            assert info['sfr_budget']['inflow'] == pytest.approx(-b.exchange[0])
+            assert info['sfr_budget']['outflow'] == pytest.approx(a.exchange[0])
+        for cell in ((1, 2, 5), None):
+            new_network = SFRNetwork([replace(reach, cell=cell)], [])
+            model.update_sfr_packages(packages=[replace(losing, network=new_network)])
+            _, info = model.solve(acceptance_mode='independent')
+            assert info['converged']
+            assert info['sfr_routing_work']['exchange_slots'] == int(cell is not None)
+            rhs = info['sfr_results'][0].groundwater_rhs
+            assert np.count_nonzero(rhs) == int(cell is not None)
+            if cell is not None:
+                assert rhs[cell] < 0.

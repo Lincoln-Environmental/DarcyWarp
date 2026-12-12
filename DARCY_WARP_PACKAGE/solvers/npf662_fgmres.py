@@ -244,6 +244,34 @@ def masked_axpy_device_scalar(y: wp.array(dtype=wp.float64), x: wp.array(dtype=w
         column[row] += scalar[0]
 
 
+@wp.kernel(enable_backward=False)
+def project_and_dot(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
+                    following: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
+                    scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
+                    row: int, norm: bool, partials: wp.array(dtype=wp.float64), span: int, lanes: int):
+    """Apply one MGS projection and form partials for the next dot in the same pass."""
+    thread = wp.tid()
+    block = thread // lanes
+    first = block * span
+    coefficient = scalar[0]
+    total = wp.float64(0.)
+    for i in range(first + thread % lanes, wp.min(first + span, w.shape[0]), lanes):
+        value = wp.float64(0.)
+        if free.shape[0] == 0 or free[i] != 0:
+            value = w[i] - coefficient * basis[i]
+            if norm:
+                total += value * value
+            else:
+                total += value * following[i]
+        w[i] = value
+    if lanes == 1:
+        partials[block] = total
+    else:
+        wp.tile_store(partials, wp.tile_sum(wp.tile(total)), offset=block)
+    if thread == 0:
+        column[row] += coefficient
+
+
 @wp.kernel
 def record_column_norm(scalar: wp.array(dtype=wp.float64),
     column: wp.array(dtype=wp.float64), row: int):
@@ -251,6 +279,19 @@ def record_column_norm(scalar: wp.array(dtype=wp.float64),
     if wp.isfinite(scalar[0]) and scalar[0] >= wp.float64(0.):
         value = wp.sqrt(scalar[0])
     column[row] = value
+
+
+@wp.kernel(enable_backward=False)
+def masked_dot_blocks(a: wp.array(dtype=wp.float64), b: wp.array(dtype=wp.float64),
+                      free: wp.array(dtype=wp.int32), partials: wp.array(dtype=wp.float64), block_span: int):
+    """Accumulate one ordered FP64 partial per CPU lane without per-cell atomics."""
+    block = wp.tid()
+    first = block * block_span
+    total = wp.float64(0.)
+    for i in range(first, wp.min(first + block_span, a.shape[0])):
+        if free.shape[0] == 0 or free[i] != 0:
+            total += a[i] * b[i]
+    partials[block] = total
 
 
 @wp.kernel
@@ -267,6 +308,7 @@ class RestartedFGMRES3D:
     def __init__(self, *, workspace, restart, iteration_capacity=0):
         self.owner = workspace
         self.device = workspace.device
+        self.cpu = wp.get_device(ident=self.device).is_cpu
         self.restart = restart
         self.iteration_capacity = iteration_capacity
         self.shape = workspace.shape
@@ -469,8 +511,11 @@ class RestartedFGMRES3D:
 
     def _dot_device(self, *, x, y):
         nz, ny, nx = self.shape
-        tiled = self.compact or getattr(self.owner, 'device_tiled', False)
-        if tiled:
+        tiled = not self.cpu and (self.compact or getattr(self.owner, 'device_tiled', False))
+        if self.cpu:
+            wp.launch(kernel=masked_dot_blocks, dim=self.partials.size,
+                      inputs=[x, y, self.mask, self.partials, BLOCK_SIZE_3D], device=self.device)
+        elif tiled:
             wp.launch(kernel=masked_dot_tiles,dim=self.vector_size,inputs=[x,y,self.mask,self.partials,BLOCK_SIZE_3D],
                 device=self.device,block_dim=BLOCK_SIZE_3D)
         else:
@@ -491,13 +536,27 @@ class RestartedFGMRES3D:
 
     def _enqueue_orthogonalize(self, *, column):
         self.column_state.zero_()
-        for unused in range(2):
-            for row in range(column+1):
-                self._dot_device(x=self.w, y=self.V[row])
-                wp.launch(kernel=masked_axpy_device_scalar, dim=self.vector_size,
-                    inputs=[self.w, self.V[row], self.mask, self.scalar,
-                            self.column_state, row], device=self.device)
-        self._dot_device(x=self.w, y=self.w)
+        self._dot_device(x=self.w, y=self.V[0])
+        # Keep both modified Gram-Schmidt passes in order. The last
+        # projection of the first pass starts the second pass at V[0].
+        fused = self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)
+        lanes = 1 if self.cpu else BLOCK_SIZE_3D
+        for sweep in range(2):
+            for row in range(column + 1):
+                norm = sweep == 1 and row == column
+                following = self.V[row + 1] if row < column else self.V[0]
+                if fused:
+                    wp.launch(kernel=project_and_dot, dim=self.partials.size * lanes,
+                              block_dim=BLOCK_SIZE_3D, device=self.device,
+                              inputs=[self.w, self.V[row], following, self.mask, self.scalar,
+                                      self.column_state, row, norm, self.partials, BLOCK_SIZE_3D, lanes])
+                    wp.launch(kernel=combine_partials_3d_f64_kernel if self.cpu else combine_scalar_tiled,
+                              dim=lanes, block_dim=BLOCK_SIZE_3D, device=self.device,
+                              inputs=[self.partials, self.scalar, self.partials.size])
+                else:
+                    wp.launch(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
+                              inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
+                    self._dot_device(x=self.w, y=self.w if norm else following)
         wp.launch(kernel=record_column_norm, dim=1,
             inputs=[self.scalar, self.column_state, column+1], device=self.device)
 

@@ -326,6 +326,25 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
+def test_mixed_kcycle_on_irregular_strips(solver_device):
+    """Insulating cuts parallel to flow retain the exact linear head on every active strip."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    shape, fields, exact = strip_problem(shape=(3, 11, 21))
+    active = np.ones(shape, dtype=bool)
+    active[0, 1::3, :] = False
+    active[1, 4:7, :] = False
+    active[2, ::4, :] = False
+    fields["bc_mask"][~active] = 0
+    controls = NPF662KCycleControls(levels=4, cached_line_factors=True, device_hierarchy_build=True,
+        preconditioner_precision="float32", coarse_sweeps=2, coefficient_state="current")
+    with groundwater_model(solver_device, shape, active=active, **fields) as model:
+        head, info = model.solve(npf_kcycle_controls=controls,
+            npf_newton_controls=NPF662NewtonControls(tiled_reductions=True))
+        assert info["converged"] and info["multigrid"]["applications"] > 0
+        np.testing.assert_allclose(head[active], exact[active], rtol=0., atol=1.e-6)
+
+
 @pytest.mark.parametrize("graphs", (True, False))
 def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
     from working_tests.qualify_package_kcycle import options_for

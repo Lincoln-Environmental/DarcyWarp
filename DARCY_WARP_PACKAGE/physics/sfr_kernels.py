@@ -663,9 +663,9 @@ def _surface_reach_solution(
 def _rectangular_surface_solution(
     i: int, head: wp.float64, geometry: wp.array2d(dtype=wp.float64), connected: bool,
     upstream: wp.float64, forcing: wp.vec3d, unit_conversion: wp.float64,
-    tolerance: wp.float64, max_iterations: int, sections: PackedSections, modes: ReachModes,
+    tolerance: wp.float64, max_iterations: int, channel: ChannelData, sections: PackedSections, modes: ReachModes,
 ) -> SurfaceSolution:
-    """Solve a rectangular reach with zero evaporation and channel storage.
+    """Solve a rectangular reach without evaporation, including transient channel storage.
 
     :param i: Reach index.
     :param head: Head in the mapped aquifer cell.
@@ -676,6 +676,7 @@ def _rectangular_surface_solution(
     :param unit_conversion: Manning unit factor.
     :param tolerance: Native depth tolerance.
     :param max_iterations: Native iteration limit.
+    :param channel: Previous endpoint flows, storage controls and timestep.
     :param sections: Empty station intervals for rectangular sections.
     :param modes: Reach status and fixed stages.
     :return: Native hydraulic solution and realized surface-water rates.
@@ -697,6 +698,10 @@ def _rectangular_surface_solution(
             solution.hydraulic = KinematicResult(zero, zero, -supply, zero, zero, zero, zero)
         else:
             solution.hydraulic = KinematicResult(depth, supply + gain, gain, zero, zero, zero, zero)
+    elif channel.dt[0] > zero:
+        solution.hydraulic = solve_reach_transient(head, reach, geometry[i, 0], upstream, lateral,
+            channel.upstream[i], channel.downstream[i], channel.downstream[i], channel.dt[0],
+            channel.weight, tolerance, max_iterations, channel.max_picard)
     else:
         steady = solve_reach_steady(head, reach, supply, upstream + wp.float64(0.5) * lateral,
                                    tolerance, max_iterations)
@@ -725,7 +730,7 @@ def _route_reach(
     exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32),
     diagnostics: wp.array(dtype=wp.vec3d),
-    rectangular: bool,
+    rectangular: bool, reuse_inlet: bool,
 ):
     """Gather upstream discharge and write one reach's hydraulic solution.
 
@@ -748,7 +753,8 @@ def _route_reach(
     :param exchange: Output aquifer-to-stream flow.
     :param errors: Output convergence flags.
     :param diagnostics: Storage release, continuity residual and Courant number per reach.
-    :param rectangular: The entire batch uses rectangular reaches with steady routing and zero evaporation.
+    :param rectangular: The entire batch uses rectangular reaches with zero evaporation.
+    :param reuse_inlet: Reuse a solution just evaluated at this head and identical inlet.
     :return: None.
     """
     if modes.status[i] == 0:
@@ -776,6 +782,11 @@ def _route_reach(
             rate = connections.remaining[parent] * connections.fractions[j]
         connections.edge_rates[j] = rate
         qu += rate
+    # The parallel predictor has already solved every reach with this
+    # head, forcing and previous state. Always rebuild the incoming edges.
+    # A changed inlet, even by one ULP, requires a fresh hydraulic solve.
+    if reuse_inlet and qu == upstream[i] and errors[i] == 0:
+        return
     upstream[i] = qu
     cell = cells[i]
     head = geometry[i, 2]
@@ -783,7 +794,7 @@ def _route_reach(
         head = heads[cell]
     if rectangular:
         solved = _rectangular_surface_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
-            unit_conversion, depth_tolerance, max_iterations, sections, modes)
+            unit_conversion, depth_tolerance, max_iterations, channel, sections, modes)
     else:
         solved = _surface_reach_solution(i, head, geometry, cell >= 0, qu, surface.forcing[i],
             unit_conversion, depth_tolerance, max_iterations, channel, sections, modes)
@@ -806,7 +817,7 @@ def _route_reach(
 
 @wp.kernel(enable_backward=False)
 def _steady_group(
-    reaches: wp.array(dtype=wp.int32), serial: int,
+    reaches: wp.array(dtype=wp.int32), serial: int, reuse_inlet: bool,
     geometry: wp.array2d(dtype=wp.float64), connections: ReachConnections,
     heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64), surface: SurfaceWater,
@@ -821,6 +832,7 @@ def _steady_group(
 
     :param reaches: Ordered reach indices in the group.
     :param serial: Number of successive reaches per lane.
+    :param reuse_inlet: Check the predictions from the current parallel evaluation.
     :param geometry: Per-reach hydraulic coefficients.
     :param connections: Incoming CSR edges and diversion allocation state.
     :param heads: Groundwater heads in solver order.
@@ -845,7 +857,7 @@ def _steady_group(
     for index in range(start, start + serial):
         _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
                      surface, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes, depths, upstream,
-                     outflow, exchange, errors, diagnostics, False)
+                     outflow, exchange, errors, diagnostics, False, reuse_inlet)
 
 
 @wp.func_native("""
@@ -859,7 +871,7 @@ def _route_level_barrier():
 
 @wp.kernel(enable_backward=False)
 def _rectangular_levels(
-    reaches: wp.array(dtype=wp.int32), offsets: wp.array(dtype=wp.int32), first: int, stop: int,
+    reaches: wp.array(dtype=wp.int32), offsets: wp.array(dtype=wp.int32), first: int, stop: int, reuse_inlet: bool,
     geometry: wp.array2d(dtype=wp.float64), connections: ReachConnections,
     heads: wp.array(dtype=wp.float64), cells: wp.array(dtype=wp.int32),
     inflow: wp.array(dtype=wp.float64), surface: SurfaceWater,
@@ -875,6 +887,7 @@ def _rectangular_levels(
     :param offsets: Offsets delimiting independent dependency levels.
     :param first: First dependency level in this launch.
     :param stop: Exclusive dependency level bound.
+    :param reuse_inlet: Check the predictions from the current parallel evaluation.
     """
     lane = wp.tid()
     for level in range(first, stop):
@@ -882,7 +895,7 @@ def _rectangular_levels(
         if index < offsets[level + 1]:
             _route_reach(reaches[index], geometry, connections, heads, cells, inflow,
                 surface, unit_conversion, depth_tolerance, max_iterations, channel, sections, modes,
-                depths, upstream, outflow, exchange, errors, diagnostics, True)
+                depths, upstream, outflow, exchange, errors, diagnostics, True, reuse_inlet)
         _route_level_barrier()
 
 
@@ -900,6 +913,41 @@ def _gather_heads(head: wp.array(dtype=wp.float64), mapping: wp.array(dtype=wp.i
     cell = mapping[reach]
     if cell >= 0:
         reach_head[reach] = head[cell]
+
+
+@wp.kernel(enable_backward=False)
+def _save_outer_state(depth: wp.array(dtype=wp.float64), inlet: wp.array(dtype=wp.float64),
+                      errors: wp.array(dtype=wp.int32), saved: wp.array(dtype=wp.vec3d)):
+    """Keep the preceding ordered IMS reach state on the routing device."""
+    i = wp.tid()
+    saved[i] = wp.vec3d(depth[i], inlet[i], wp.float64(errors[i]))
+
+
+@wp.kernel(enable_backward=False)
+def _outer_changes(previous: wp.array(dtype=wp.vec3d), depth: wp.array(dtype=wp.float64),
+                   inlet: wp.array(dtype=wp.float64), errors: wp.array(dtype=wp.int32),
+                   status: wp.array(dtype=wp.int32), geometry: wp.array2d(dtype=wp.float64),
+                   sections: PackedSections, dt: wp.float64, changes: wp.array(dtype=wp.float64)):
+    """Reduce the native IMS stage and flow-equivalent length limits over active reaches."""
+    i = wp.tid()
+    if status[i] == 0:
+        return
+    prior = previous[i]
+    if prior[2] != wp.float64(0.) or errors[i] != 0:
+        wp.atomic_max(changes, 2, wp.float64(1.))
+        return
+    width = geometry[i, 1]
+    first = sections.offsets[i]
+    last = sections.offsets[i + 1]
+    if last - first > 1:
+        width = sections.points[last - 1][0] - sections.points[first][0]
+    stage = wp.abs(depth[i] - prior[0])
+    flow = wp.abs(inlet[i] - prior[1]) * dt / (width * geometry[i, 0])
+    if not wp.isfinite(stage) or not wp.isfinite(flow):
+        wp.atomic_max(changes, 2, wp.float64(1.))
+        return
+    wp.atomic_max(changes, 0, stage)
+    wp.atomic_max(changes, 1, flow)
 
 
 @wp.kernel(enable_backward=False)
@@ -1108,7 +1156,7 @@ def _scatter_exchange(
     surface: SurfaceWater, exchange: wp.array(dtype=wp.float64),
     errors: wp.array(dtype=wp.int32), unit_conversion: wp.float64,
     tolerance: wp.float64, max_iterations: int, channel: ChannelData, sections: PackedSections, modes: ReachModes,
-    cells: wp.array(dtype=wp.vec4d),
+    slots: wp.array(dtype=wp.int32), cells: wp.array(dtype=wp.vec4d),
     failed: wp.array(dtype=wp.int32),
 ):
     """Accumulate routed fluxes and native local perturbations by GWF cell.
@@ -1126,6 +1174,7 @@ def _scatter_exchange(
     :param channel: Previous accepted endpoint discharges and timestep.
     :param sections: Packed reach cross sections.
     :param modes: Reach status and fixed-stage inputs.
+    :param slots: Optional grid-to-accumulator indices for sparse stream networks.
     :param cells: Cell flux, tangent, inflow and outflow accumulator.
     :param failed: Global reach failure flag.
     :return: None.
@@ -1147,6 +1196,8 @@ def _scatter_exchange(
         return
     rate = exchange[i]
     slope = (shifted[2] - rate) / perturbation
+    if slots.shape[0] > 0:
+        cell = slots[cell]
     wp.atomic_add(cells, cell, wp.vec4d(rate, slope, wp.max(-rate, wp.float64(0.0)),
                                      wp.max(rate, wp.float64(0.0))))
 
@@ -1201,11 +1252,7 @@ class SFRRouter:
             )
         self.resident_state = None
         self.count = len(mapping)
-        width = np.asarray(geometry)[:, 1].copy()
-        tabulated = np.flatnonzero(np.diff(section_offsets) > 1)
-        width[tabulated] = (section_points[section_offsets[tabulated + 1] - 1, 0]
-                            - section_points[section_offsets[tabulated], 0])
-        self.outer_surface_area = width * np.asarray(geometry)[:, 0]
+        self.outer_heads = self.outer_state = self.outer_metrics = None
         offsets = np.zeros(self.count + 1, dtype=np.int32)
         np.cumsum([len(edges) for edges in predecessors], out=offsets[1:])
         edges = [edge for incoming in predecessors for edge in incoming]
@@ -1257,11 +1304,12 @@ class SFRRouter:
                        self.surface, unit_conversion, depth_tolerance, max_iterations, self.channel, self.sections, self.modes]
         self.parallel_inlets = None
         self.parallel_trial = False
+        self.has_inlet_guess = False
         self.last_route_ordered = True
         self.ordered_calls = self.parallel_calls = 0
-        # Warp CPU routes execute synchronously. A narrow DAG benefits from
-        # traversing the ordered reaches in one compiled call.
-        if self.device.is_cpu and len(levels) > 1 and max(map(len, levels)) <= _CUDA_WARP_SIZE:
+        # Warp CPU executes lanes serially. All level widths can traverse
+        # the same topological ordering in a single compiled call.
+        if self.device.is_cpu and len(levels) > 1:
             ordered = wp.array(data=np.concatenate(levels), dtype=wp.int32, device=self.device)
             self.groups = [(ordered, self.count)]
             return
@@ -1315,11 +1363,11 @@ class SFRRouter:
         self.has_evaporation = bool(np.any(forcing[:, 2] != 0.))
 
     def _uses_rectangular_levels(self):
-        """Check whether every level can use the steady rectangular kernel.
+        """Check whether every level can use the rectangular kernel.
 
         :return: Whether the network fits the specialization on this timestep.
         """
-        return self.rectangular_levels is not None and self.routing_timestep is None and not self.has_evaporation
+        return self.rectangular_levels is not None and not self.has_evaporation
 
     def accept_channel(self, *, state, timestep):
         """Advance the persistent previous-state buffers after public acceptance.
@@ -1374,10 +1422,11 @@ class SFRRouter:
                 wp.copy(dest=target, src=source)
                 self.host_endpoint_copies += 1
 
-    def _launch(self, *, groups=None):
+    def _launch(self, *, groups=None, reuse_inlet=False):
         """Enqueue the routing groups in dependency order.
 
         :param groups: Optional ordered groups for a downstream-only recovery probe.
+        :param reuse_inlet: Repair only predictions inconsistent with the upstream route.
         :return: None.
         """
         if groups is None and self._uses_rectangular_levels():
@@ -1386,39 +1435,43 @@ class SFRRouter:
             for first in range(0, count, _ROUTING_LEVELS_PER_LAUNCH):
                 stop = min(first + _ROUTING_LEVELS_PER_LAUNCH, count)
                 wp.launch(kernel=_rectangular_levels, dim=_CUDA_WARP_SIZE, block_dim=_CUDA_WARP_SIZE,
-                    inputs=[indices, offsets, first, stop, *self.inputs], device=self.device,
+                    inputs=[indices, offsets, first, stop, reuse_inlet, *self.inputs], device=self.device,
                     outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
             return
         for indices, serial in self.groups if groups is None else groups:
             wp.launch(kernel=_steady_group, dim=len(indices) // serial,
-                      inputs=[indices, serial, *self.inputs], device=self.device,
+                      inputs=[indices, serial, reuse_inlet, *self.inputs], device=self.device,
                       outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
 
-    def ordered_outer_state(self, *, head):
-        """Route the current forcing at one groundwater iterate for the IMS package check.
+    def save_outer_heads(self, *, head):
+        """Save the preceding groundwater iterate only at mapped stream cells."""
+        if self.outer_heads is None:
+            self.outer_heads = wp.zeros_like(self.head)
+        wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
+                  outputs=[self.outer_heads], device=self.device)
 
-        :param head: Accepted groundwater head on the router device.
-        :return: Ordered stage depths, upstream flows and reach error flags.
-        """
-        self.evaluate(head=head)
+    def ordered_outer_state(self):
+        """Route the saved iterate before the final IMS comparison."""
+        wp.copy(dest=self.head, src=self.outer_heads)
+        self._route_gathered()
         endpoint = self.host_router or self
-        return (endpoint.depth.numpy().copy(), endpoint.upstream.numpy().copy(),
-                endpoint.errors.numpy().copy())
+        if self.outer_state is None:
+            self.outer_state = wp.empty(self.count, dtype=wp.vec3d, device=endpoint.device)
+            self.outer_metrics = wp.empty(3, dtype=wp.float64, device=endpoint.device)
+        wp.launch(kernel=_save_outer_state, dim=self.count, device=endpoint.device,
+                  inputs=[endpoint.depth, endpoint.upstream, endpoint.errors, self.outer_state])
 
-    def outer_changes(self, *, previous, timestep):
-        """Compute the native SFR outer stage and normalized inflow changes.
-
-        :param previous: Ordered reach state at the preceding groundwater iterate.
-        :param timestep: Groundwater timestep in model units, or zero for steady state.
-        :return: Maximum stage and flow-equivalent length changes in model units.
-        """
+    def outer_changes(self, *, timestep):
+        """Read two IMS maxima and an error flag after both ordered routes."""
         endpoint = self.host_router or self
-        active = endpoint.modes.status.numpy() != 0
-        if np.any(previous[2][active]) or np.any(endpoint.errors.numpy()[active]):
+        self.outer_metrics.zero_()
+        wp.launch(kernel=_outer_changes, dim=self.count, device=endpoint.device,
+                  inputs=[self.outer_state, endpoint.depth, endpoint.upstream, endpoint.errors,
+                          endpoint.modes.status, endpoint.inputs[0], endpoint.sections, timestep, self.outer_metrics])
+        stage, flow, failed = self.outer_metrics.numpy()
+        if failed:
             return np.inf, np.inf
-        stage = np.abs(endpoint.depth.numpy()[active] - previous[0][active])
-        flow = np.abs(endpoint.upstream.numpy()[active] - previous[1][active])
-        return float(stage.max(initial=0.)), float((flow * timestep / self.outer_surface_area[active]).max(initial=0.))
+        return float(stage), float(flow)
 
     def recovery_route(self, *, reaches):
         """Recompute downstream reaches on the CPU using their current predecessor flows.
@@ -1444,6 +1497,10 @@ class SFRRouter:
         """
         wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
                   outputs=[self.head], device=self.device)
+        self._route_gathered()
+
+    def _route_gathered(self):
+        """Route from the compact head buffer populated by the current or previous iterate."""
         self.last_route_ordered = True
         if self.host_router is not None:
             self.ordered_calls += 1
@@ -1455,7 +1512,8 @@ class SFRRouter:
                 wp.copy(dest=target, src=source)
             self.host_routing_calls += 1
             return
-        if self.parallel_trial and self.parallel_inlets is not None and self._uses_rectangular_levels():
+        if (self.parallel_trial and self.has_inlet_guess and self.parallel_inlets is not None
+                and self._uses_rectangular_levels()):
             try:
                 self.parallel_inlets.route()
                 self.parallel_calls += 1
@@ -1465,6 +1523,9 @@ class SFRRouter:
                 if self.parallel_inlets.graph is not None:
                     raise
                 self.parallel_inlets = None
+        # Start with one ordered sweep. A zero estimate on a dry network
+        # can take a full chain of corrections to propagate the first inflow.
+        self.has_inlet_guess = True
         self.ordered_calls += 1
         if not self.graph_enabled:
             self._launch()
@@ -1478,10 +1539,11 @@ class SFRRouter:
             self.graph_rectangular = rectangular
         wp.capture_launch(graph=self.graph)
 
-    def assemble(self, *, head, cells, failed):
+    def assemble(self, *, head, cells, failed, slots=None):
         """Route the network and add exchange to its coupled groundwater rows.
 
         :param head: Current or trial groundwater heads on the device.
+        :param slots: Optional grid-to-accumulator indices shared by all packages.
         :param cells: Shared per-cell boundary flux and derivative accumulator.
         :param failed: Shared convergence failure flag.
         :return: None.
@@ -1489,7 +1551,7 @@ class SFRRouter:
         self.evaluate(head=head)
         wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
             inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.surface,
-                    self.exchange, self.errors, *self.inputs[-6:], cells, failed])
+                    self.exchange, self.errors, *self.inputs[-6:], slots, cells, failed])
 
     def enqueue_endpoint_check(self, *, absolute, relative):
         """Check resident reaches and connections using fixed-shape scratch.

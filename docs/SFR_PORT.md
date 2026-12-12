@@ -70,14 +70,24 @@ importer's package checks. Legacy MODFLOW-NWT model import remains open.
   The independent NumPy endpoint check and CPU groundwater reference remain
   available through `acceptance_mode`. The NumPy path selects the
   Courant-number branch from the accepted history and current forcing.
-- Device geometry, CSR, forcing and scratch buffers persist across nonlinear
-  evaluations. CUDA graphs are enabled by default. Set `SFRPackage(use_graph=False, ...)`
-  to disable routing graph capture. Consecutive singleton levels run in one
-  kernel lane. Independent reaches run in parallel and sparse reach entries
-  scatter their exchange to groundwater cells. For long serial networks,
-  `SFRPackage(routing_backend="cpu", ...)` or
+- The 3D solver allocates exchange buffers per connected free cell when fewer
+  than half of the grid cells receive exchange. Reaches from all packages
+  share these buffers. Assembly preserves both gross rates when gains and
+  losses cancel. The endpoint audit sums reach rates using a separate map.
+  `sfr_routing_work` reports the slot count and exchange buffer bytes.
+- Warp CPU traverses the reach levels in one topologically ordered call.
+  CUDA graphs are enabled by default. Long rectangular networks with up to
+  32 reaches per level, no evaporation and bounded upstream path counts can
+  solve intermediate Newton routes in parallel. The predictor supports both
+  steady flow and kinematic storage. After up to five corrections, any inlet
+  mismatch triggers an ordered sweep that solves affected reaches again.
+  The solver checks the accepted endpoint in upstream order.
+- Set `SFRPackage(use_graph=False, ...)` to disable routing graph capture.
+  For hybrid routing, `SFRPackage(routing_backend="cpu", ...)` or
   `run_mf6_model(sfr_routing_backend="cpu", ...)` uses Warp CPU routing with
   sparse transfers and CUDA groundwater iteration, derivatives and acceptance.
+  When checking IMS closure, the solver saves only the preceding heads at
+  mapped reaches. Each router returns two maxima and a failure flag.
 
 ## Public API and outputs
 
@@ -262,6 +272,49 @@ The upstream example inventory also includes the following exclusions.
 | `ex-gwf-lgr` coupled configuration | Multiple GWF models and GWF–GWF exchange |
 | `ex-gwt-prudic2004t2` | LAK, MVR and GWT transport |
 | `ex-gwt-synthetic-valley` | DISV, LAK and GWT transport |
+
+## 3D NPF performance check
+
+Run the [convertible aquifer benchmark](../working_tests/benchmark_npf_sfr_runtime.py)
+from the repository root with `DARCY_FLOAT=float64 python -m working_tests.benchmark_npf_sfr_runtime`.
+It selects CUDA when available. It warms the kernels on a small case before
+solving a 4 × 120 × 216 grid with spatially variable conductivity, recharge
+and fixed heads on opposite sides. The transient history uses 1, 2 and 1 day
+steps with varying recharge and inflow. The existing five-level profile uses
+current conductances, FP32 multigrid, FP64 FGMRES and FP64 physical residuals.
+
+One run per revision on one Xeon Platinum 8573C core with Warp 1.17.0 gave
+the following numerical solve times. The timer covers residual evaluation
+and Newton and Krylov iterations. It excludes import, solver setup, output
+and independent verification. The script also prints public solve call times.
+
+| Grid and stream case | Baseline `56f6328` | Optimised | Krylov iterations on both |
+| --- | ---: | ---: | ---: |
+| Convertible, steady, no SFR | 2.250 s | 1.156 s | 22 |
+| Convertible, steady, 1,500 reaches | 2.295 s | 1.205 s | 22 |
+| Convertible, three steps with storage, 1,500 reaches | 3.002 s | 1.870 s | 31 |
+| Confined, steady plus three steps with storage, 3,000 reaches | 4.709 s | 2.656 s | 44 |
+
+The confined comparison used `build_sfr_benchmark` with 160 rows and 324
+columns, then the importer with device acceptance. Heads, stages, flows,
+exchange and storage matched the baseline at every saved step. Against
+native MF6 6.6.2 the largest head difference was 6.28e-8 m, the largest stage
+difference was 5.46e-10 m and the largest exchange difference was
+2.71e-9 m³/day. The 1,500-reach cases used 552,720 bytes for exchange
+and audit buffers including the extra maps, down from 9,123,840 bytes.
+Mixed multigrid device arrays fell from 33,716,944 to 23,355,568 bytes.
+These allocations cover only the named parts of the solver.
+
+The 500 × 1,000 two-layer case above also exercised the same importer on
+one million cells with 3,000 reaches. Its steady solve took 37.42 s on
+`56f6328` and 23.55 s after optimisation, with 41 Krylov iterations in both.
+The baseline process was killed at the transition to transient flow.
+Resuming it from the steady checkpoint gave identical heads, stream results
+and water budgets to the uninterrupted optimised run through all four steps.
+The latter took 36.58 s of numerical solve time. The stream exchange buffers
+used 4,276,000 bytes instead of 88,000,000 bytes. Both steady measurements
+used `MALLOC_ARENA_MAX=1`, `MALLOC_TRIM_THRESHOLD_=65536` and
+`MALLOC_MMAP_THRESHOLD_=131072` on this memory-limited host.
 
 ## Coupled solve timings
 

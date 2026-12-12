@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Parallel inlet corrections for steady rectangular SFR networks."""
+"""Parallel inlet corrections for rectangular SFR networks."""
 from weakref import proxy
 
 import numpy as np
 import warp as wp
 
 from .sfr_kernels import (ChannelData, PackedSections, ReachConnections, ReachModes, SurfaceWater,
-                          _rectangular_surface_solution, _route_reach, diversion_flow)
+                          _rectangular_surface_solution, _route_reach)
 
 
 @wp.kernel(enable_backward=False)
@@ -44,7 +44,7 @@ def local_solutions(guess: wp.array(dtype=wp.float64), geometry: wp.array2d(dtyp
     """
     i = wp.tid()
     _route_reach(i, geometry, independent, heads, cells, guess, surface, units, tolerance, limit,
-                 channel, sections, modes, depth, inlet, outlet, exchange, errors, diagnostics, True)
+                 channel, sections, modes, depth, inlet, outlet, exchange, errors, diagnostics, True, False)
     qu = inlet[i]
     remaining = outlet[i]
     slope = wp.float64(0.)
@@ -55,7 +55,7 @@ def local_solutions(guess: wp.array(dtype=wp.float64), geometry: wp.array2d(dtyp
         if cell >= 0:
             h = heads[cell]
         shifted = _rectangular_surface_solution(i, h, geometry, cell >= 0, qu + perturb, surface.forcing[i],
-                                               units, tolerance, limit, sections, modes).hydraulic
+                                               units, tolerance, limit, channel, sections, modes).hydraulic
         if shifted[5] == wp.float64(0.):
             slope = wp.clamp((shifted[1] - remaining) / perturb, wp.float64(-1.), wp.float64(1.))
     for j in range(independent.diversion_offsets[i], independent.diversion_offsets[i + 1]):
@@ -111,42 +111,44 @@ def balance_inlets(links: ReachConnections, modes: ReachModes, inflow: wp.array(
     if modes.status[i] == 0:
         q = wp.float64(0.)
     defect[i] = q - inlet[i]
-    if not wp.isfinite(defect[i]) or wp.abs(defect[i]) > wp.float64(1.e-12) * wp.max(q, wp.float64(1.)):
+    # In a DAG, exact inlet equality at every reach proves the ordered
+    # solution by induction. Otherwise repair in topological order.
+    if not wp.isfinite(q) or q != inlet[i]:
         wp.atomic_max(pending, 0, 1)
 
 
 @wp.kernel(enable_backward=False)
 def compose_weights(pair: wp.array(dtype=wp.vec2i), old: wp.array(dtype=wp.float64),
-                    new: wp.array(dtype=wp.float64)):
+                    updated: wp.array(dtype=wp.float64)):
     """Compose two path sensitivities for the doubled upstream distance.
 
     :param pair: Indices of adjacent half-paths.
     :param old: Half-path sensitivities.
-    :param new: Full-path sensitivities.
+    :param updated: Full-path sensitivities.
     :return: None.
     """
     i = wp.tid()
-    new[i] = old[pair[i][0]] * old[pair[i][1]]
+    updated[i] = old[pair[i][0]] * old[pair[i][1]]
 
 
 @wp.kernel(enable_backward=False)
 def upstream_sum(offsets: wp.array(dtype=wp.int32), sources: wp.array(dtype=wp.int32),
                  weight: wp.array(dtype=wp.float64), old: wp.array(dtype=wp.float64),
-                 new: wp.array(dtype=wp.float64)):
+                 updated: wp.array(dtype=wp.float64)):
     """Apply one sparse factor of the triangular inlet correction.
 
     :param offsets: Start of each receiving reach's path list.
     :param sources: Upstream endpoints of the paths.
     :param weight: Sensitivity along each path.
     :param old: Inlet corrections spanning shorter paths.
-    :param new: Accumulated correction after doubling the span.
+    :param updated: Accumulated correction after doubling the span.
     :return: None.
     """
     i = wp.tid()
     value = old[i]
     for j in range(offsets[i], offsets[i + 1]):
         value += weight[j] * old[sources[j]]
-    new[i] = value
+    updated[i] = value
 
 
 @wp.kernel(enable_backward=False)
@@ -272,12 +274,12 @@ class ParallelInlets:
         self._evaluate()
 
     def _ordered_fallback(self):
-        """Finish with the original ordered hydraulics when inlet iteration stalls.
+        """Recheck all inlets in order, recomputing any affected downstream solutions.
 
         :return: None.
         """
         wp.launch(kernel=count_fallback, dim=1, device=self.router.device, inputs=[self.fallbacks])
-        self.router._launch()
+        self.router._launch(reuse_inlet=True)
 
     def route(self):
         """Launch bounded inlet corrections and perform an ordered sweep on failure.

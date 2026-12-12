@@ -542,3 +542,62 @@ def test_warp_kinematic_and_sfr2_primitives(request):
         result = wp.zeros((2, 4), dtype=wp.float64, device=device)
         wp.launch(evaluate, dim=2, inputs=[waves], outputs=[result], device=device)
         np.testing.assert_allclose(result.numpy(), expected, rtol=1.0e-12, atol=1.0e-12)
+
+
+def test_parallel_inlet_repair_matches_ordered_channel(solver_device):
+    """Recheck predicted inlets across a split, diversion, confluence and channel storage."""
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+    from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
+    from DARCY_WARP_PACKAGE.physics.sfr_parallel import ParallelInlets, doubled_paths
+
+    count = 96
+    reaches = [Reach(length=20., width=3., bed_top=9.8 - .002 * i, bed_thickness=.5,
+                     bed_k=.0005, slope=.0001, manning_n=.03, cell=(0, 0, i)) for i in range(count)]
+    edges = [(i, i + 1, 1.) for i in range(count - 1) if i not in (2, 3, 4, 5)]
+    edges.extend([(2, 3, .65), (2, 4, .35), (3, 6, 1.), (4, 6, 1.), (5, 6, 1.)])
+    network = SFRNetwork(reaches=reaches, connections=edges, diversions=[(2, 5, 'FRACTION')])
+    inflow = np.zeros(count)
+    inflow[0] = 2000.
+    previous_flow = np.full(count, inflow[0])
+    previous_flow[3:6] *= [.65 * .9, .35 * .9, .1]
+    depths = (previous_flow * .03 / (3. * .01 * 86400.)) ** .6
+    package = SFRPackage(network=network, inflow=inflow, lateral=np.zeros(count),
+                         unit_conversion=86400., storage_weight=1., diversion_values=[.1],
+                         initial_stage=network.geometry[:, 2] + depths, depth_tolerance=1.e-9)
+    points, offsets = package.packed_sections()
+    inputs = package.router_inputs(mapping=np.arange(count, dtype=np.int32), section_points=points,
+                                   section_offsets=offsets, edge_weights=package.connection_weights())
+    router = SFRRouter(device=solver_device, **inputs)
+    factors = doubled_paths(predecessors=network.predecessors, path_limit=count * 32)
+    predictor = ParallelInlets(router=router, factors=factors)
+    heads = wp.array(np.linspace(10., 9., count), device=solver_device, dtype=wp.float64)
+    arrays = (router.upstream, router.outflow, router.exchange, router.depth, router.diagnostics,
+              router.errors, router.connections.edge_rates, router.connections.diversion_rates)
+    for timestep in (None, 1., .0001):
+        router.update_channel(previous=package.initial_state(), timestep=timestep)
+        router.evaluate(head=heads)
+        assert not np.any(router.errors.numpy()), timestep
+        expected = [array.numpy().copy() for array in arrays]
+        # Test the actual prediction kernels on CPU too, independent of
+        # CUDA graph support. Force one exact repair after a stale guess.
+        predictor.guess.assign(expected[0] * .97)
+        predictor._evaluate()
+        predictor._correct()
+        assert predictor.pending.numpy()[0]
+        predictor._ordered_fallback()
+        for array, reference in zip(arrays, expected, strict=True):
+            np.testing.assert_array_equal(array.numpy(), reference)
+        router.upstream.assign(expected[0] * .97)
+        if router.device.is_cpu:
+            # Replay the conditional graph with both stored and steady flows.
+            predictor.route()
+        elif wp.is_conditional_graph_supported():
+            router.parallel_trial = True
+            router.evaluate(head=heads)
+            router.parallel_trial = False
+            assert router.parallel_calls
+        else:
+            continue
+        for array, reference in zip(arrays, expected, strict=True):
+            np.testing.assert_array_equal(array.numpy(), reference)

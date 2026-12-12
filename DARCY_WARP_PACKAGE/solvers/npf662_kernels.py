@@ -775,6 +775,17 @@ def cell_boundary_flow(head: wp.float64, offsets: wp.array(dtype=wp.int32),
     return wp.vec4d(flow, tangent, inflow, outflow)
 
 
+@wp.func
+def stream_cell(i: int, sfr: wp.array(dtype=wp.vec4d), slots: wp.array(dtype=wp.int32)):
+    """Read a shared exchange accumulator, or zero away from the stream."""
+    if slots.shape[0] == 0:
+        return sfr[i]
+    slot = slots[i]
+    if slot >= 0:
+        return sfr[slot]
+    return wp.vec4d(wp.float64(0.))
+
+
 @wp.kernel
 def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32), fixed:wp.array(dtype=wp.int32),
@@ -790,7 +801,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     drn_entry_rate:wp.array(dtype=wp.float64), riv_entry_rate:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
-    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d), sfr_slots: wp.array(dtype=wp.int32),
     boundary_throughput:wp.array(dtype=wp.float64),
     boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64)):
     """Evaluate physical rows with CSR DRN/RIV entries per cell.
@@ -828,6 +839,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
     :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr_slots: Optional map from groundwater rows to stream accumulators.
     :param sfr: Routed SFR flux, tangent and gross exchange by cell.
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
@@ -843,7 +855,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
     et = evt_cell_flow(head[i], i, evt)
     if sfr.shape[0] > 0:
-        et = et + sfr[i]
+        et = et + stream_cell(i, sfr, sfr_slots)
     combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
     boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
     boundary_tangent[i] = combined_tangent
@@ -878,7 +890,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     drn_entry_rate:wp.array(dtype=wp.float64), riv_entry_rate:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
-    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d), sfr_slots: wp.array(dtype=wp.int32),
     boundary_throughput:wp.array(dtype=wp.float64),
     boundary_tangent:wp.array(dtype=wp.float64), operator_tangent:wp.array(dtype=wp.float64),
     active_rows: wp.array(dtype=wp.int32)):
@@ -913,6 +925,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
     :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr_slots: Optional map from groundwater rows to stream accumulators.
     :param sfr: Routed SFR flux, tangent and gross exchange by cell.
     :param boundary_throughput: Combined GHB/DRN/RIV discharge output.
     :param boundary_tangent: Combined boundary tangent output.
@@ -932,7 +945,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
     et = evt_cell_flow(head[i], i, evt)
     if sfr.shape[0] > 0:
-        et = et + sfr[i]
+        et = et + stream_cell(i, sfr, sfr_slots)
     combined_tangent = ghb_c[i] + drain[1] + river[1] + well[1] + et[1]
     boundary_throughput[i] = wp.abs(ghb_flow) + drain[2] + drain[3] + river[2] + river[3] + well[0] + et[2] + et[3]
     boundary_tangent[i] = combined_tangent
@@ -1129,7 +1142,7 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     riv_offsets:wp.array(dtype=wp.int32), riv_c:wp.array(dtype=wp.float64),
     riv_stage:wp.array(dtype=wp.float64), riv_bottom:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
-    evt: EvtData, sfr: wp.array(dtype=wp.vec4d),
+    evt: EvtData, sfr: wp.array(dtype=wp.vec4d), sfr_slots: wp.array(dtype=wp.int32),
     previous:wp.array(dtype=wp.float64), has_ghb:int, has_entries:int,
     result:wp.array(dtype=wp.float64)):
     """Combine every previous-state restraint into one preconditioner diagonal.
@@ -1153,6 +1166,7 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     :param well_offsets: CSR offsets for flow-reducing wells.
     :param well_entries: Per-entry withdrawal and reduction thresholds.
     :param evt: Device groundwater evapotranspiration inputs.
+    :param sfr_slots: Optional map from groundwater rows to stream accumulators.
     :param sfr: Routed SFR flux and tangent at the activation heads.
     :param previous: Previous accepted heads used to test branch activation.
     :param has_ghb: One when GHB arrays carry real fields.
@@ -1174,7 +1188,7 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
         tangent += reducing_wel_cell(previous[i], i, well_offsets, well_entries)[1]
         tangent += wp.max(wp.float64(0.), evt_cell_flow(previous[i], i, evt)[1])
     if sfr.shape[0] > 0:
-        tangent += wp.max(wp.float64(0.0), sfr[i][1])
+        tangent += wp.max(wp.float64(0.0), stream_cell(i, sfr, sfr_slots)[1])
     result[i] = tangent
 
 
@@ -1277,7 +1291,7 @@ def combine_physical_metrics(partials:wp.array2d(dtype=wp.float64),
 def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dtype=wp.int32),
     fixed: wp.array(dtype=wp.int32), storage: wp.array(dtype=wp.float64),
     boundary: wp.array(dtype=wp.float64), has_boundary: bool, sfr: wp.array(dtype=wp.vec4d),
-    has_sfr: bool, grounded: wp.array(dtype=wp.float64)):
+    sfr_slots: wp.array(dtype=wp.int32), grounded: wp.array(dtype=wp.float64)):
     """Mark wet components with a prescribed head or positive physical tangent.
 
     :param labels: Current hydraulic component indices by cell.
@@ -1286,8 +1300,8 @@ def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dt
     :param storage: Accepted storage tangent.
     :param boundary: Current boundary tangent when present.
     :param has_boundary: Whether the boundary array covers the active grid.
+    :param sfr_slots: Optional map from groundwater rows to stream accumulators.
     :param sfr: Per-cell SFR rate, tangent and gross exchange.
-    :param has_sfr: Whether the SFR array covers the active grid.
     :param grounded: Per-component flag, with 1 for SFR alone and 2 for other restraint.
     :return: None.
     """
@@ -1296,8 +1310,8 @@ def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dt
     if has_boundary:
         local_boundary = boundary[i]
     sfr_tangent = wp.float64(0.0)
-    if has_sfr:
-        sfr_tangent = sfr[i][1]
+    if sfr.shape[0] > 0:
+        sfr_tangent = stream_cell(i, sfr, sfr_slots)[1]
     if free[i] != 0 or fixed[i] != 0:
         if fixed[i] != 0 or storage[i] > wp.float64(0.0) or local_boundary - sfr_tangent > wp.float64(0.0):
             wp.atomic_max(grounded, labels[i], wp.float64(2.0))

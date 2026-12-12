@@ -6,23 +6,15 @@ import numpy as np
 import warp as wp
 
 from DARCY_WARP_PACKAGE.kernels_3d import (
-    vertical_line_relaxation_7point_kernel, copy_field_3d_kernel,
-    restrict_blockavg_axes_3d_kernel, prolong_bilinear_axes_3d_kernel,
-    add_correction_3d_kernel,
+    vertical_line_relaxation_7point_kernel, restrict_blockavg_axes_3d_kernel,
 )
-from .fast_3d import _build_levels, _upload_levels
+from .fast_3d import _build_levels, _sanitise_faces_and_diagonal, _upload_levels
 from DARCY_WARP_PACKAGE.solvers_3d import (
     _choose_horizontal_coarsening, _coarsen_max_edge_axes, _coarsen_bc_mask_axes,
 )
 from .npf662_line import factor_lines, factor_linked_lines, smooth_factored_lines, smooth_linked_lines
-from .npf662_kernels import combine_scalar_tiled
 from . import npf662_mixed_kernels as mixed
-from .face_kernels_3d_f64 import (
-    BLOCK_SIZE_3D,
-    dot_partials_3d_f64_kernel, combine_partials_3d_f64_kernel,
-    apply_a_dot_partials_3d_f64_kernel, compute_safe_alpha_3d_kernel,
-    axpy_active_device_scalar_3d_kernel, mask_correction_3d_kernel,
-)
+from .face_kernels_3d_f64 import BLOCK_SIZE_3D, axpy_active_device_scalar_3d_kernel
 
 
 @dataclass(frozen=True)
@@ -335,7 +327,8 @@ class NPF662KCycleWorkspace:
             host = _build_levels(faces=faces, active=active, bc_mask=fixed, bc_values=zeros,
                                  rhs=zeros, storage_diag=storage, max_levels=controls.levels,
                                  min_coarse_n=controls.min_coarse_n)
-        self.levels = _upload_levels(host_levels=host, device=self.device)
+        self.mixed = controls.preconditioner_precision == 'float32'
+        self.levels = _upload_levels(host_levels=host, device=self.device, operator_only=self.mixed)
         if vertical_links is not None and controls.pass_through_line_factors:
             upper, lower, values = vertical_links
             fine = self.levels[0]
@@ -348,24 +341,32 @@ class NPF662KCycleWorkspace:
             level['boundary_springs'] = wp.array(data=host_level.get('boundary_springs',
                 np.zeros(shape=level['dim'])), dtype=wp.float64, device=self.device)
             level['c_prime'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
-            level['d_prime'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
+            if not self.mixed:
+                level['d_prime'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
             if controls.cached_line_factors:
                 level['line_inverse'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
                 level['line_lower'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
                 if not controls.device_hierarchy_build:self._factor_lines(level=level)
-        self.mixed = controls.preconditioner_precision == 'float32'
         self.work_levels = self.levels
         if self.mixed:
             self.mixed_invalid = wp.zeros(shape=1, dtype=wp.int32, device=self.device)
             self.work_levels = []
-            for level in self.levels:
+            for index, level in enumerate(self.levels):
                 work = dict(level)
                 work['faces'] = tuple(wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device) for unused in level['faces'])
-                for name in ('storage', 'diag', 'bc_values', 'rhs', 'x', 'work', 'residual', 'correction', 'z1',
-                        'line_inverse', 'line_lower', 'c_prime', 'd_prime'):
+                for name in ('storage', 'diag', 'rhs', 'x', 'work', 'residual',
+                             'line_inverse', 'line_lower', 'c_prime', 'd_prime'):
                     work[name] = wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device)
+                if controls.cycle_kind == 'k':
+                    if index:
+                        work['z1'] = wp.empty_like(work['x'])
+                    if level['project_correction'] and index + 1 < len(self.levels):
+                        work['correction'] = wp.empty_like(work['x'])
                 self.work_levels.append(work)
             if not controls.device_hierarchy_build:self._refresh_mixed()
+        for level in self.work_levels:
+            level['flat_faces'] = tuple(face.flatten() for face in level['faces'])
+            level['flat_masks'] = (level['active'].flatten(), level['bc_mask'].flatten())
         self.graph = None
         self.refresh_graphs = {}
         self.refresh_graph_failed = False
@@ -380,19 +381,21 @@ class NPF662KCycleWorkspace:
         self.start_event = wp.Event(device=self.device, enable_timing=True) if self.cuda else None
         self.end_event = wp.Event(device=self.device, enable_timing=True) if self.cuda else None
         if controls.device_hierarchy_build:self.refresh_storage_device(refresh_faces=True)
-        # Compile before capture. Graph creation is outside FGMRES applications.
-        self._enqueue()
-        if wp.get_device(ident=self.device).is_cuda:
+        # The cycle only touches persistent arrays. Warp 1.17 can also replay
+        # this sequence as a native CPU command stream, avoiding repeated
+        # argument packing for the many small, recursive coarse solves.
+        if self.cuda:
+            self._enqueue()
             wp.synchronize_device(device=self.device)
-            if controls.use_cuda_graph:
-                try:
-                    with wp.ScopedCapture(device=self.device) as capture:
-                        self._enqueue()
-                    self.graph = capture.graph
-                    self.graph_captures = int(self.graph is not None)
-                except Exception as error:
-                    self.graph_failed = True
-                    self.graph_error = str(error)
+        if controls.use_cuda_graph:
+            try:
+                with wp.ScopedCapture(device=self.device) as capture:
+                    self._enqueue()
+                self.graph = capture.graph
+                self.graph_captures = int(self.graph is not None)
+            except (RuntimeError, ValueError) as error:
+                self.graph_failed = True
+                self.graph_error = str(error)
         self.construction_seconds = perf_counter() - start
 
     def compatible(self, *, faces, active, fixed, device, controls, storage_diag=None):
@@ -414,7 +417,9 @@ class NPF662KCycleWorkspace:
             raise ValueError('Finite nonnegative per-cell storage diagonal required')
         faces_changed = any(not np.array_equal(old, new) for old, new in zip(self.snapshots[:6], faces))
         if faces_changed:
-            for target, values in zip(self.levels[0]['faces'], faces):
+            # The flat stencil skips bounds checks on zero boundary faces.
+            cleaned, _ = _sanitise_faces_and_diagonal(faces=faces, active=active, storage=storage)
+            for target, values in zip(self.levels[0]['faces'], cleaned):
                 target.assign(values)
         if vertical_link_values is not None:
             self.levels[0]['long_links'][2].assign(vertical_link_values)
@@ -533,13 +538,23 @@ class NPF662KCycleWorkspace:
             *faces, level['active'], level['bc_mask'], level['line_inverse'],
             level['c_prime'], level['line_lower']], device=self.device)
 
-    def _smooth(self, *, level, sweeps):
+    def _smooth(self, *, level, sweeps, start_zero=False):
         x, work = level['x'], level['work']
         smoother = mixed.smooth_factored_lines if self.mixed else smooth_factored_lines
         omega = self.controls.omega
         if 'long_links' in level:
             smoother = smooth_linked_lines
             omega = wp.float64(omega)
+        if start_zero:
+            if (sweeps and self.controls.cached_line_factors and self.controls.line_smoother == 'jacobi'
+                    and 'long_links' not in level):
+                wp.launch(kernel=mixed.smooth_initial_lines, dim=level['dim'][1:], device=self.device,
+                          inputs=[level['rhs'], level['line_inverse'], level['c_prime'], level['line_lower'],
+                                  level['d_prime'], work, wp.float64(omega)])
+                x, work = work, x
+                sweeps -= 1
+            else:
+                x.zero_()
         for unused in range(sweeps):
             if self.controls.cached_line_factors:
                 if self.controls.line_smoother == 'red_black':
@@ -563,42 +578,41 @@ class NPF662KCycleWorkspace:
         if x is not level['x']:
             wp.copy(dest=level['x'], src=x)
 
-    def _residual(self, *, level):
-        # Restriction needs the residual field; its norm is never consumed by
-        # this preconditioner. Keep all convergence reductions in FP64 FGMRES.
-        wp.launch(kernel=mixed.residual_3d_kernel, dim=level['n_cells'],
-            inputs=[level['x'], level['rhs'], *level['faces'], level['storage'], level['active'],
-                    level['bc_mask'], level['residual'], level['partials_a'],
-                    level['nx'], level['ny'], level['nz'], BLOCK_SIZE_3D], device=self.device)
+    def _residual(self, *, level, out=None):
+        if out is None:
+            out = level['residual']
+        wp.launch(kernel=mixed.residual_3d_kernel, dim=level['n_cells'], device=self.device,
+            inputs=[level['x'].flatten(), level['rhs'].flatten(), *level['flat_faces'],
+                    level['storage'].flatten(), *level['flat_masks'],
+                    out.flatten(), level['nx'], level['nx'] * level['ny']])
         if 'long_links' in level:
             wp.launch(kernel=add_vertical_link_residual, dim=level['long_links'][0].size, device=self.device,
                       inputs=[*level['long_links'], level['active'].flatten(), level['bc_mask'].flatten(),
-                              level['x'].flatten(), level['residual'].flatten()])
+                              level['x'].flatten(), out.flatten()])
 
     def _energy_add(self, *, level, base, correction, rhs):
-        level['partials_a'].zero_()
-        level['partials_b'].zero_()
-        wp.launch(kernel=mixed.dot_partials_3d_f64_kernel if self.mixed else dot_partials_3d_f64_kernel, dim=level['n_cells'],
-            inputs=[rhs, correction, level['active'], level['bc_mask'], level['partials_a'],
-                    level['nx'], level['ny'], level['nz'], BLOCK_SIZE_3D], device=self.device)
-        wp.launch(kernel=mixed.apply_a_dot_partials_3d_f64_kernel if self.mixed else apply_a_dot_partials_3d_f64_kernel, dim=level['n_cells'],
-            inputs=[correction, *level['faces'], level['diag'], level['active'], level['bc_mask'],
-                    level['partials_b'], level['nx'], level['ny'], level['nz'], BLOCK_SIZE_3D], device=self.device)
+        lanes = BLOCK_SIZE_3D if self.cuda else 1
+        wp.launch(kernel=mixed.energy_partials, dim=level['n_partials'] * lanes,
+                  device=self.device, block_dim=BLOCK_SIZE_3D,
+                  inputs=[correction.flatten(), rhs.flatten(), *level['flat_faces'],
+                          level['diag'].flatten(), *level['flat_masks'], level['partials_a'],
+                          level['partials_b'], level['nx'], level['nx'] * level['ny'], BLOCK_SIZE_3D, lanes])
         if 'long_links' in level:
             wp.launch(kernel=add_vertical_link_energy, dim=level['long_links'][0].size, device=self.device,
                       inputs=[*level['long_links'], correction.flatten(), level['partials_b'], BLOCK_SIZE_3D])
-        for partial, scalar in (('partials_a', 'num'), ('partials_b', 'den')):
-            wp.launch(kernel=combine_scalar_tiled if self.cuda else combine_partials_3d_f64_kernel, dim=256 if self.cuda else 1,
-                inputs=[level[partial], level[scalar], level['n_partials']], device=self.device, block_dim=256)
-        wp.launch(kernel=compute_safe_alpha_3d_kernel, dim=1,
-                  inputs=[level['num'], level['den'], level['alpha']], device=self.device)
+        wp.launch(kernel=mixed.energy_weight, dim=lanes, device=self.device, block_dim=BLOCK_SIZE_3D,
+                  inputs=[level['partials_a'], level['partials_b'], level['alpha'], lanes])
         wp.launch(kernel=mixed.axpy_active_device_scalar_3d_kernel if self.mixed else axpy_active_device_scalar_3d_kernel, dim=level['dim'],
             inputs=[base, correction, level['active'], level['bc_mask'], level['alpha'],
                     level['nx'], level['ny'], level['nz']], device=self.device)
 
-    def _cycle(self, *, index):
+    def _cycle(self, *, index, start_zero=True, first_correction=False):
         level = self.work_levels[index]
-        self._smooth(level=level, sweeps=self.controls.pre_sweeps)
+        if first_correction:
+            # Write the first K-cycle solution directly into its saved buffer.
+            # Leave the persistent binding unchanged for other graph branches.
+            level = dict(level, x=level['z1'])
+        self._smooth(level=level, sweeps=self.controls.pre_sweeps, start_zero=start_zero)
         if index == len(self.work_levels) - 1:
             self._smooth(level=level, sweeps=self.controls.coarse_sweeps)
             return
@@ -608,38 +622,26 @@ class NPF662KCycleWorkspace:
             inputs=[level['residual'], level['active'], level['bc_mask'], coarse['rhs'],
                     level['nx'], level['ny'], level['nz'], coarse['nx'], coarse['ny'], coarse['nz'],
                     level['coarsen_y'], level['coarsen_x']], device=self.device)
-        coarse['x'].zero_()
-        self._cycle(index=index + 1)
+        k_cycle = self.controls.cycle_kind == 'k'
+        self._cycle(index=index + 1, first_correction=k_cycle)
         correction = coarse['x']
-        if self.controls.cycle_kind == 'k':
-            wp.copy(dest=coarse['z1'], src=coarse['x'])
-            self._residual(level=coarse)
-            wp.copy(dest=coarse['rhs'], src=coarse['residual'])
-            coarse['x'].zero_()
+        if k_cycle:
+            self._residual(level=dict(coarse, x=coarse['z1']), out=coarse['rhs'])
             self._cycle(index=index + 1)
             self._energy_add(level=coarse, base=coarse['z1'], correction=coarse['x'], rhs=coarse['rhs'])
             correction = coarse['z1']
-        wp.launch(kernel=mixed.prolong_bilinear_axes_3d_kernel if self.mixed else prolong_bilinear_axes_3d_kernel, dim=level['dim'],
-            inputs=[correction, level['correction'], level['nx'], level['ny'], level['nz'],
-                    coarse['nx'], coarse['ny'], coarse['nz'], level['coarsen_y'], level['coarsen_x']], device=self.device)
-        # In a V-cycle used as a right preconditioner, FGMRES selects the
-        # weight of the resulting vector and checks the true residual. Apply
-        # the masked prolongation directly. The K-cycle still minimizes the
-        # energy of its irregular coarse corrections within the cycle.
-        if self.controls.cycle_kind == 'k' and level['project_correction']:
-            wp.launch(kernel=mixed.mask_correction_3d_kernel if self.mixed else mask_correction_3d_kernel, dim=level['dim'],
-                      inputs=[level['correction'], level['active'], level['bc_mask']], device=self.device)
-            self._energy_add(level=level, base=level['x'], correction=level['correction'], rhs=level['residual'])
-        else:
-            wp.launch(kernel=mixed.add_correction_3d_kernel if self.mixed else add_correction_3d_kernel, dim=level['dim'],
-                inputs=[level['x'], level['correction'], level['active'], level['bc_mask'], level['bc_values'],
-                        level['nx'], level['ny'], level['nz']], device=self.device)
+        project = k_cycle and level['project_correction']
+        target = level['correction'] if project else level['x']
+        wp.launch(kernel=mixed.prolong_correction, dim=level['dim'], device=self.device,
+                  inputs=[correction, target, level['active'], level['bc_mask'],
+                          level['coarsen_y'], level['coarsen_x'], project])
+        if project:
+            self._energy_add(level=level, base=level['x'], correction=target, rhs=level['residual'])
         self._smooth(level=level, sweeps=self.controls.post_sweeps)
 
     def _enqueue(self):
-        self.work_levels[0]['x'].zero_()
-        for unused in range(self.controls.cycles):
-            self._cycle(index=0)
+        for cycle in range(self.controls.cycles):
+            self._cycle(index=0, start_zero=cycle == 0)
 
     def enqueue_apply(self, *, vector, out, diagonal, free, enclosing_graph=True,
                       rows=None, slots=None):
