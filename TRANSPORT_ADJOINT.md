@@ -76,3 +76,60 @@ model controls to receipt derivatives in this interface. Tests in
 native runs with two perturbation sizes, both advection schemes, backward
 Euler, an active donor limiter and dry inventory events. These were verified
 on Warp CPU with FP64. CUDA was unavailable.
+
+## Live steady NPF water-to-solute derivative
+
+Enable water receipts before solving. Use the latest converged
+`mf6_6_6_2_npf` K-cycle state and an initialised, matching Warp tracer.
+The following example uses the solver's native time unit of one day.
+
+```python
+from DARCY_WARP_PACKAGE.transport import TransientTransportSolver
+from DARCY_WARP_PACKAGE.transport_adjoint import NPFTransportStep
+
+model.enable_water_receipts()
+head, info = model.solve(return_info=True, **solve_options)
+grid = model.transport_grid(head=head, info=info)
+options = dict(effective_porosity=0.30, time_unit_seconds=86400.0,
+               steady_duration=600.0, injection_concentration=0.2)
+packet = model.solute_interval(grid, head=head, info=info, start_time=0., **options)
+tracer = TransientTransportSolver(grid, backend="warp", device="cpu")
+tracer.reset(0.1, water_volume=packet.water_volume_start)
+live = NPFTransportStep(model, tracer, head=head, info=info, **options)
+try:
+    dc = live.jvp({"conductivity": dK})["concentration"].numpy().copy()
+    grad = live.vjp({"concentration": well_weights})
+    d_well_d_K = grad["conductivity"].numpy().copy()
+finally:
+    live.close()
+```
+
+The chain uses native hydraulic JVP/VJP with oriented face and boundary
+forcing. It accounts for the fixed-head reaction balancing all physical
+cell sources, separate positive and negative exchange, extraction excluding
+evaporation, and initial cell mass equal to concentration times pore volume.
+Opposing well entries retain their individual signs and entry order.
+`source` is the volumetric RHS before prescribed wells and areal recharge.
+`recharge` is a horizontal depth rate. `wel` is a vector of prescribed
+entry rates. GHB, packed boundary entries, fixed heads, K and HFB controls
+follow the NPF derivative layouts. `effective_porosity`,
+`initial_concentration`, `injection_concentration`, `mass_loading` and
+`evaporation_fraction` are cell fields. Mass loading is mass per interval.
+Inputs and their gradients are in native top-first DIS order, with a
+trailing three components for K. Concentration and mass outputs are in
+ascending transport order. The converter handles horizontal row reversal.
+
+Only steady confined orthogonal 3-D NPF without SFR, with zero dispersion
+and one accepted transport update, is supported in this interface. The
+production converter's restrictions on moving geometry and unmatched elastic
+storage still apply. Zero signed source entries select the injection branch.
+A zero signed face rate selects the transport left donor. At a switching
+point validate that branch with a one-sided perturbation.
+
+`tests/test_npf_transport.py` exercises the actual receipt converter, opposing
+wells, GHB, CHD, DRN, RIV, recharge, hydraulic and direct tracer fields on
+a two-layer grid with inactive cells. Warp CPU directional relative errors
+were below 1.3e-10 for joint controls and 1.5e-8 for isolated hydraulic
+changes. An equal-head vertical face test gave 9.4e-8 or better on the
+selected side and demonstrated why a centred perturbation spanning two
+donors disagrees.
