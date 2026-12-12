@@ -1,6 +1,6 @@
 # Native NPF662 derivatives
 
-After a converged K-cycle step, import `NPFLinearization` from
+After a converged K-cycle or [packed V-cycle](NPF_PACKED.md) step, import `NPFLinearization` from
 `DARCY_WARP_PACKAGE.solvers.npf662_adjoint`. Construct `op = NPFLinearization(solver)`.
 Use `dh, dq = op.jvp(direction, face_flows=True)` and
 `gradient = op.vjp(head_weights, face_forcing=flux_weights)`. For a weighted
@@ -19,8 +19,9 @@ Use one accepted state per step, propagating previous head derivatives backwards
 until a steady step resets history. Model Optimizers implements this replay.
 
 The implicit solves use the final physical balance, endpoint face derivatives,
-storage tangent and the K-cycle as an approximate inverse on both paths.
-FGMRES checks the true row-scaled residual. The transpose is assembled as
+storage tangent and the forward multigrid hierarchy. Packed solves retain
+DIS indexing for all parameters and outputs. FGMRES and the packed CPU
+PCG path check the true row-scaled residual. The transpose is assembled as
 an action on both directed face contributions before row scaling.
 A single scalar gradient needs one linear solve, independent of field count.
 The derivative is local to the accepted active set. Check perturbations near
