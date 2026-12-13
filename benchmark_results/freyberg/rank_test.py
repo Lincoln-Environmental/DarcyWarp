@@ -10,17 +10,13 @@ import pandas as pd
 
 from freyberg.design import HDS, Design, heads
 from freyberg.laplace import worker
-from freyberg.sketch import RANKS, ROOT
+from freyberg.sketch import RANKS, ROOT, contract as contract
 from freyberg.validation import scores
 
 
 def cpu():
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return time.process_time() + usage.ru_utime + usage.ru_stime
-
-
-def contract(x, s, basis):
-    return x + ((x @ basis.T) * (1 / np.hypot(1, s) - 1)) @ basis
 
 
 def run(p, k):

@@ -5,13 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
-from freyberg.design import MONTHS, SIGMA
+from .design import MONTHS, SIGMA
 
 ROOT = Path(__file__).parent / "dw_comparison"
 RANKS = (64, 160)
 
 
-def sketch(jvp, vjp, n, m, width=192, checks=12):
+def sketch(jvp, vjp, n, m, width=192, checks=12, *, sigma=SIGMA):
     rng = np.random.default_rng(503)
     v = rng.normal(size=n)
     w = rng.normal(size=m)
@@ -24,14 +24,20 @@ def sketch(jvp, vjp, n, m, width=192, checks=12):
     def products(k, fn, size):
         rows = []
         for i in range(k):
-            rows.append(fn(i) / SIGMA)
+            rows.append(fn(i) / sigma)
             if (i + 1) % 48 == 0:
                 print(i + 1, size, flush=True)
         return np.stack(rows)
 
-    y = products(width + checks, lambda i: vjp(rng.normal(size=m)), "reverse")
+    def random_reverse(i):
+        return vjp(rng.normal(size=m))
+
+    def projected_forward(i):
+        return jvp(q[:, i])
+
+    y = products(width + checks, random_reverse, "reverse")
     q = np.linalg.qr(y[:width].T, mode="reduced")[0]
-    b = products(width, lambda i: jvp(q[:, i]), "forward")
+    b = products(width, projected_forward, "forward")
     u, s, _ = np.linalg.svd(b, full_matrices=False)
     return {
         "s": s,
@@ -43,6 +49,10 @@ def sketch(jvp, vjp, n, m, width=192, checks=12):
     }
 
 
+def contract(x, s, basis):
+    return x + ((x @ basis.T) * (1 / np.hypot(1, s) - 1)) @ basis
+
+
 def run(p, z=None):
     from freyberg.adjoint import Inverse
 
@@ -52,7 +62,11 @@ def run(p, z=None):
     ix = inv.d.select(p)
     y = inv.ref[MONTHS][:, ix]
     t = time.process_time()
-    result = inv.solve(z, (ix, y), linear=lambda f, g: sketch(f, g, z.size, y.size))
+
+    def decompose(f, g):
+        return sketch(f, g, z.size, y.size)
+
+    result = inv.solve(z, (ix, y), linear=decompose)
     cost = time.process_time() - t
     np.savez(f"sketch{p}.npz", **result, cpu=cost)
 

@@ -1,0 +1,96 @@
+"""Targeted checks for the 100 m inverse benchmark."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from benchmark_results.canterbury_hybrid.explore import novel
+from benchmark_results.canterbury_hybrid.fields import Cells, Pilots, split
+from benchmark_results.canterbury_hybrid.hydraulics import case_data, study
+from benchmark_results.canterbury_hybrid.optimise import adaptive_weight, aggregate
+
+
+def test_spatial_holdout():
+    c = case_data()
+    _, xy, _, _, test = split(c)
+    assert (test.sum(), len(test)) == (365, 1826)
+    assert not set(map(tuple, xy[test] // 50)).intersection(map(tuple, xy[~test] // 50))
+    c.obs_df.loc[:, "gwl"] += 180.0
+    np.testing.assert_array_equal(split(c)[-1], test)
+
+
+def test_graph_and_projection():
+    m = Pilots(case_data(), "fine")
+    assert m.n == 1012
+    x = m.start("tilt")
+    grid = np.zeros(m.mask.shape)
+    grid[m.mask] = x
+    value = study._regularisation(
+        log_t=grid, pilot_active=m.mask, sigma=0.2, weight=1.0
+    )
+    reg, g = m.penalty(x)
+    np.testing.assert_allclose(reg, value)
+    group, bounds = aggregate(m.positions, 120, x, m.bounds)
+    for i in range(2):
+        z = x + bounds[group, i]
+        assert z.min() >= 2.0 - 1.0e-12 and z.max() <= 4.0 + 1.0e-12
+    assert not novel(x, [x + 0.001], 0.01) and novel(x + 0.04, [x], 0.01)
+    assert adaptive_weight(1.0, 1.0e4) < adaptive_weight(30.0, 1.0e4) < 1.0
+    np.testing.assert_allclose(g @ x, 2 * value)
+
+
+@pytest.mark.parametrize("kind", ["original", "fine", "cells"])
+def test_interpolation_transpose(kind):
+    c = SimpleNamespace(active=np.ones((64, 96), int))
+    c.active[:20, :20] = 0
+    m = Cells(c) if kind == "cells" else Pilots(c, kind)
+    rng = np.random.default_rng(2)
+    x = m.start("flat") + 0.04 * rng.normal(size=m.n)
+    v = rng.normal(size=m.n)
+    w = rng.normal(size=int(c.active.sum()))
+    m.field(x)
+    right = v @ m.vjp(w)
+    np.testing.assert_allclose(m.jvp(v) @ w, right, rtol=1.0e-10)
+    fd = (m.field(x + 1.0e-6 * v) - m.field(x - 1.0e-6 * v)) @ w / 2.0e-6
+    np.testing.assert_allclose(fd, right, rtol=1.0e-6)
+
+
+def test_prediction_distribution():
+    from benchmark_results.canterbury_hybrid.score import forecast
+
+    x = np.ones((16, 5))
+    s = forecast(x, x[0], np.ones(5))
+    np.testing.assert_allclose(s["crps"], (np.sqrt(2) - 1) / np.sqrt(np.pi))
+    np.testing.assert_allclose(s["width"], 2.563103131, atol=1.0e-7)
+    assert s["latent_crps"] == 0 and s["coverage"] == 1
+
+
+def test_probe_uses_original_cost_and_charges_budget():
+    from benchmark_results.canterbury_hybrid.explore import probe
+    from benchmark_results.canterbury_hybrid.optimise import Limits, Run
+
+    class Quadratic:
+        def __init__(self):
+            self.flow = SimpleNamespace(
+                counts={"forward": 0, "adjoint": 0, "tangent": 0}, seconds=0.0
+            )
+            self.map = SimpleNamespace(n=2, bounds=(2.0, 4.0))
+
+        def evaluate(self, x, weight=1.0, gradient=True):
+            self.pred = x.copy()
+            self.flow.counts["forward"] += 1
+            self.flow.counts["adjoint"] += int(gradient)
+            cost = np.sum((x - 3.0) ** 2)
+            self.stats = {"phi": cost}
+            return weight * cost, 2 * weight * (x - 3.0)
+
+    run = Run(Quadratic(), Limits(pairs=4))
+    probe(run, np.array([2.3, 3.2]), "positive")
+    probe(run, np.array([2.0, 4.0]), "negative")
+    run.stage(run.best[1], 4, "full")
+    assert run.used() == 4 and run.best[0] < run.rows[0]["phi"]
+    assert run.clock()["forward"] == 5 and run.clock()["adjoint"] == 3
+    converged = Run(Quadratic())
+    z = converged.optimise(np.array([2.3, 3.2]), "baseline")
+    np.testing.assert_allclose(z, [3.0, 3.0], atol=1.0e-10, rtol=0.0)

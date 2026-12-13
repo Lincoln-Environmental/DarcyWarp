@@ -4,7 +4,7 @@ import numpy as np
 import pyemu
 from scipy.spatial.distance import cdist
 
-from freyberg.design import MONTHS
+from .design import MONTHS
 
 
 def taper(distance):
