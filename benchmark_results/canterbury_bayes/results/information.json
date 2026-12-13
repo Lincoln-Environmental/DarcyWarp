@@ -1,0 +1,21 @@
+{
+  "flux_gradient_error": 4.479983051197678e-11,
+  "wall": 13.055386433000422,
+  "numerical": 8.609964582000885,
+  "peak_mib": 1193.953125,
+  "forward": 7,
+  "adjoint": 1,
+  "tangent": 0,
+  "t": {
+    "mean_control_sd": 0.7976713442463135,
+    "spatial_variance_removed": 5.833343545734588
+  },
+  "r": {
+    "mean_control_sd": 0.9929590114303166,
+    "spatial_variance_removed": 0.007839413176627064
+  },
+  "c": {
+    "mean_control_sd": 0.7612828775988937,
+    "spatial_variance_removed": 0.37655322622576204
+  }
+}

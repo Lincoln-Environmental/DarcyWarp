@@ -20,13 +20,15 @@ from .hydraulics import OUT, peak_mib
 from .problem import Problem
 
 
-def prepare(p, root, n, steps):
+def prepare(
+    p, root, n, steps, *, initial=3.0, ensembles=None, localisation=None, options=None
+):
     names = [f"p{i}" for i in range(p.map.n)]
     obs = [f"h{i}" for i in range(len(p.y))]
     pst = pyemu.Pst.from_par_obs_names(names, obs)
     par = pst.parameter_data
     par["partrans"] = "none"
-    par["parval1"] = 3.0
+    par["parval1"] = initial
     par["parlbnd"], par["parubnd"] = p.map.bounds
     pst.observation_data.loc[obs, "obsval"] = p.y
     pst.observation_data.loc[obs, "weight"] = p.w
@@ -41,14 +43,18 @@ def prepare(p, root, n, steps):
         [["sim.ins", "sim.dat"]], columns=["pest_file", "model_file"]
     )
     pst.model_command = ["sh run.sh"]
-    prior, targets = draws(p, n)
+    prior, targets = draws(p, n) if ensembles is None else ensembles
     pd.DataFrame(prior, columns=names).to_csv(
         root / "prior.csv", index_label="real_name"
     )
     pd.DataFrame(targets, columns=obs).to_csv(
         root / "noise.csv", index_label="real_name"
     )
-    weights = taper(cdist(p.xy, p.map.positions) / 20.0)
+    weights = (
+        taper(cdist(p.xy, p.map.positions) / 20.0)
+        if localisation is None
+        else localisation
+    )
     if weights.max(axis=0).min() <= 0 or weights.max(axis=1).min() <= 0:
         raise ValueError("Disconnected localisation")
     pyemu.Matrix(x=weights, row_names=obs, col_names=names).to_binary(
@@ -69,6 +75,8 @@ def prepare(p, root, n, steps):
         ies_localization_type="local_analysis",
         ies_localize_how="parameters",
     )
+    if options is not None:
+        pst.pestpp_options.update(options)
     pst.control_data.noptmax = steps
     pst.write(str(root / "case.pst"), version=2)
     for name in ["request", "reply"]:
@@ -79,7 +87,7 @@ def prepare(p, root, n, steps):
     return names
 
 
-def simulate(p, root, seconds, n):
+def simulate(p, root, seconds, n, *, transform=None):
     fd = os.open(root / "request", os.O_RDWR | os.O_NONBLOCK)
     rows, xs, preds, ends = [], [], [], []
     start = perf_counter()
@@ -111,7 +119,8 @@ def simulate(p, root, seconds, n):
                     p.evaluate(x, gradient=False)
                 finally:
                     proc.send_signal(signal.SIGCONT)
-                np.savetxt(root / "sim.dat", p.pred[p.train])
+                output = p.pred[p.train] if transform is None else transform(p.pred)
+                np.savetxt(root / "sim.dat", output)
                 xs.append(x)
                 preds.append(p.pred)
                 rows.append(

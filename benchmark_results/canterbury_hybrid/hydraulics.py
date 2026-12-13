@@ -61,17 +61,21 @@ class Native:
             ghb_conductance=1000 * self.factor[None],
             ghb_head=self.stage,
         )
+        self.custom_source = False
         self.op = None
         self.seconds = 0.0
         self.counts = {"forward": 0, "adjoint": 0, "tangent": 0}
 
-    def forward(self, t):
+    def forward(self, t, *, source=None, conductance=None):
         k = np.ones(self.shape)
         k[0, self.active] = t / 300.0
         self.model.update_K_fields(kx_field=k, ky_field=k, kz_field=k)
-        self.model.update_ghb(
-            ghb_conductance=300 * k * self.factor, ghb_head=self.stage
-        )
+        if source is not None or self.custom_source:
+            self.model.update_rhs(self.rhs[None] if source is None else source)
+            self.custom_source = source is not None
+        if conductance is None:
+            conductance = 300 * k * self.factor
+        self.model.update_ghb(ghb_conductance=conductance, ghb_head=self.stage)
         head, info = self.model.solve(
             npf_layout="packed",
             max_outer=20,
@@ -156,14 +160,16 @@ class Budget:
             self.free[self.right] & self.sea[self.left]
         )
 
-    def check(self, t, h):
+    def check(self, t, h, *, source=None, conductance=None):
         i, j = self.left, self.right
         face = 2.0 * (h[i] - h[j]) / (1.0 / t[i] + 1.0 / t[j])
-        river = self.factor * t * (h - self.stage)
+        q = self.q if source is None else source
+        c = self.factor * t if conductance is None else conductance
+        river = c * (h - self.stage)
         div = np.bincount(i, face, len(h)) - np.bincount(j, face, len(h))
-        r = (div + river - self.q)[self.free]
+        r = (div + river - q)[self.free]
         rms = np.sqrt(np.mean(r * r))
-        rel = abs(r.sum()) / self.q.sum()
+        rel = abs(r.sum()) / q.sum()
         fixed_error = np.max(abs((h - self.fixed)[~self.free]))
         if not (rms < 1.0e-5 and rel < 1.0e-7 and fixed_error < 1.0e-10):
             raise ArithmeticError((rms, rel, fixed_error))
