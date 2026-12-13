@@ -351,6 +351,12 @@ class _PreparedForcing:
         """
         from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
 
+        # SQLite binds NumPy integer scalars as blobs. Period indices from
+        # pandas or NumPy must match the integer keys in prepared setups.
+        if isinstance(kper, np.integer):
+            kper = int(kper)
+        if isinstance(kstp, np.integer):
+            kstp = int(kstp)
         record = self.database.execute('SELECT forcing_id, diagnostics FROM steps WHERE period = ? AND step = ?',
                                        (kper, kstp)).fetchone()
         if record is None:

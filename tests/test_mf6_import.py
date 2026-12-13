@@ -540,7 +540,7 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
     :param monkeypatch: Patch the MF6 reader to reject calls during replay.
     """
     from DARCY_WARP_PACKAGE import mf6_import
-    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+    from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
 
     workspace = tmp_path / 'mf6'
     simulation = make_simulation(workspace=workspace)
@@ -563,6 +563,12 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
     with pytest.raises(FileExistsError):
         prepare_mf6_setup(model_directory=workspace, setup_file=setup_file)
     workspace.rename(tmp_path / 'archived_mf6')
+    with PreparedSetup(path=setup_file).for_run(routing_backend="device") as reader:
+        expected, _ = reader.read(kper=1, kstp=0)
+        from_array, _ = reader.read(kper=np.int64(1), kstp=np.int32(0))
+        np.testing.assert_array_equal(from_array["rhs"], expected["rhs"])
+        with pytest.raises(ValueError, match="missing period"):
+            reader.read(kper=np.int64(999), kstp=np.int32(0))
 
     def reject_mf6_access(**unused):
         raise AssertionError('Prepared execution must not open the MF6 workspace')
