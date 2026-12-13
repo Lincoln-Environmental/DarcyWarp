@@ -287,6 +287,13 @@ establish accuracy or runtime for every model or solver setting. Site models
 still require appropriate conceptualisation, boundary conditions and calibration
 or evaluation against observations.
 
+### Freyberg calibration and uncertainty
+
+The [Freyberg comparison](benchmark_results/freyberg/dw_comparison/workflow/README.md)
+compares adjoint calibration and randomized maximum likelihood with localized
+PEST++ IES under matched CPU budgets. It includes independent MODFLOW 6
+forecast checks, uncertainty scores and [reproduction instructions](benchmark_results/freyberg/README.md#reproduce).
+
 ### Run an ensemble benchmark
 
 For example, run the Warp recharge and transmissivity suites after the quick start:
