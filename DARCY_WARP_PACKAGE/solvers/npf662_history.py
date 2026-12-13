@@ -331,6 +331,7 @@ class DeviceHistoryReference:
 
 def prepare_next_step(*, workspace, sources, index, dt, area, activation_head=None):
     """Freeze the accepted previous head and recompute storage/scaling in place."""
+    workspace.accepted_step = None
     wp.copy(dest=workspace.storage_previous, src=workspace.head)
     sources.apply(workspace, index)
     workspace.gross_source_adjustment = None
@@ -640,6 +641,9 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         model._session.sfr_packages = original_sfr
         model._session.update_rhs(source_host)
         model.update_initial_head(initial_head=old_initial)
+    # Restoring the public source schedule above does not modify the accepted
+    # workspace. The derivative still represents the final physical period.
+    workspace.accepted_revision = model._session.revision
     wp.synchronize_device(device=model.device)
     return heads, dict(converged=len(periods) == len(factors) and all(row['converged'] for row in periods),
         execution='device_transient_history', periods=periods, requested_steps=len(factors),

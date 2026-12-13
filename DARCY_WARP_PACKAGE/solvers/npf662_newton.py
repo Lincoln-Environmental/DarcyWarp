@@ -337,6 +337,8 @@ class NPF662Workspace:
                                   and np.array_equal(self.fixed_snapshot,case.fixed)))
 
     def load(self,*,model,case,reference=None,initial_head_device=None):
+        # Loading a step can fail after overwriting part of a borrowed operator.
+        self.accepted_step = None
         self._accepted_static_fields = None
         self.anchored_head_tolerance_m = getattr(case, '_anchored_cell_head_tolerance_m', None) or 1.e-6
         native = getattr(reference, 'device_storage_state', False)
@@ -406,6 +408,9 @@ class NPF662Workspace:
         types_changed = (revisions.get('types') != reference.cell_type_revision if resident
                          else not static_reused or not np.array_equal(self._types_snapshot, case.cell_type))
         if types_changed:
+            # Keep the host representation for checkpoint compatibility. A
+            # scalar type need not be expanded into another full DIS buffer.
+            self.derivative_types = np.asarray(case.cell_type)
             self.types.assign(case.cell_types.astype(np.int32).ravel())
             self._types_snapshot = np.asarray(case.cell_type).copy() if not resident else None
         if self.confined is None or types_changed or revisions.get('faces') != session.face_revision:
@@ -3155,4 +3160,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         # Keep the owning token out of the JSON diagnostic normaliser.  Turning
         # this dict subclass into a plain dict releases its session snapshot.
         result['accepted_state'] = accepted_state
+    # Residual counters restart at zero every step. A distinct token also
+    # detects two successive solves taking exactly the same number of iterations.
+    workspace.accepted_step = object() if converged else None
+    workspace.accepted_revision = model._session.revision
     return (workspace.head if resident_head else head), result

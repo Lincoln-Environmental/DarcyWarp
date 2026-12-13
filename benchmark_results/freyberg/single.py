@@ -9,11 +9,14 @@ from freyberg.adjoint import Inverse
 from freyberg.design import MONTHS
 
 
-def run(p, limit=370):
+def run(p, limit=370, *, targets=None):
     inv = Inverse()
     d = inv.d
-    ix = d.select(p)
-    y = inv.ref[MONTHS][:, ix]
+    if targets is None:
+        ix = d.select(p)
+        y = inv.ref[MONTHS][:, ix]
+    else:
+        ix, y = targets
     path = []
     calls = 0
 

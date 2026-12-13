@@ -58,7 +58,7 @@ def metrics(d, ref, fields, sim, p):
     return row
 
 
-def pest(d, p, root=None, iteration=2):
+def pest(d, p, root=None, iteration=2, *, observations=None):
     root = root or Path(f"pest{p}")
     members = len(d.prior)
     cols = [f"z{i}" for i in range(d.prior.shape[1])]
@@ -73,7 +73,9 @@ def pest(d, p, root=None, iteration=2):
     np.testing.assert_allclose(read(0), d.prior, rtol=1.0e-5, atol=1.0e-6)
     target = pd.read_csv(root / "case.obs_data.csv", index_col=0)
     ix = d.select(p)
-    truth = heads(Path("model") / HDS)[:, d.active][MONTHS][:, ix].ravel()
+    if observations is None:
+        observations = heads(Path("model") / HDS)[:, d.active][MONTHS][:, ix]
+    truth = observations.ravel()
     obs = [f"h{i}" for i in range(truth.size)]
     np.testing.assert_allclose(target.loc[obs, "obsval"], truth)
     noisy = pd.read_csv(root / "case.obs+noise.csv", index_col=0).loc[

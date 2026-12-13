@@ -1,5 +1,7 @@
 # Transient Freyberg cellwise benchmark
 
+[Robust adjoint and uncertain recharge](dw_comparison/robust/README.md)
+
 [Sparse 2% and 3% comparison](dw_comparison/sparse/README.md)
 
 [Single adjoint and localized IES in DarcyWarp](dw_comparison/README.md)
@@ -130,9 +132,9 @@ The [full adjoint and IES comparison](dw_comparison/workflow/README.md#reproduct
 uses the setup below through `python -m freyberg.baseline`. The remaining
 commands below reproduce the initial benchmark. The archived results
 came from Riverlands commit `724a97d9da99f16b1dc71b688007b05aa2c0e5ae`.
-The install command pins the solver revision used in those runs.
-To test the current checkout instead, use `python -m pip install -e '.[mf6]'`
-in place of the Git install.
+Use the current source tree for the benchmark suite, including the new
+observation loss. The historical runs used DarcyWarp
+`76834345c6dcf80f527b9609b1b10910031d0ebb` with the earlier scripts.
 
 Use a fresh working directory. The test environment used Python 3.12,
 NumPy 2.3.5, SciPy 1.17.0, pandas 2.2.3, FloPy 3.12.0, pyEMU 1.7.0 and
@@ -142,7 +144,7 @@ on PATH. From the DarcyWarp repository root in a virtual environment run
 
 ```bash
 python -m pip install numpy==2.3.5 scipy==1.17.0 pandas==2.2.3 flopy==3.12.0 pyemu==1.7.0 matplotlib pytest
-python -m pip install 'DarcyWarp[mf6] @ git+https://github.com/Lincoln-Environmental/DarcyWarp.git@76834345c6dcf80f527b9609b1b10910031d0ebb'
+python -m pip install -e '.[mf6]'
 export PYTHONPATH="$PWD/benchmark_results:${PYTHONPATH:-}" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 python -m pytest -q benchmark_results/freyberg
 mkdir -p outputs/freyberg

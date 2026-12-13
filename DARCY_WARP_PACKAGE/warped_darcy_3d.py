@@ -845,6 +845,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
         head_only_legacy = not kwargs.get('return_info', True) and self.formulation != 'mf6_6_6_2_npf'
         if head_only_legacy:
             kwargs['return_info'] = True
+        if self.formulation == "mf6_6_6_2_npf" and self._session is not None:
+            workspace = self._session._npf662_workspace_holder.get("workspace")
+            if workspace is not None:
+                workspace.accepted_step = None
         result = self._solve(**kwargs)
         if isinstance(result, tuple):
             accepted_physics = result[1].pop('_accepted_water_physics', None)
@@ -868,6 +872,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
             attach_water_receipt(model=self, context=receipt_context, head=result[0], info=result[1])
             result[1]['public_total_seconds'] = perf_counter()-started
             result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and final physical acceptance'
+            if self.formulation == "mf6_6_6_2_npf" and not result[1]["converged"]:
+                workspace = self._session._npf662_workspace_holder.get("workspace")
+                if workspace is not None:
+                    workspace.accepted_step = None
             if head_only_legacy:
                 from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
                 return accepted_head_result(head=result[0], info=result[1], return_info=False)

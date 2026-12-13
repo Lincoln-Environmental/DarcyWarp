@@ -145,15 +145,31 @@ def _balance(left: wp.array2d(dtype=wp.int32), free: wp.array(dtype=wp.int32),
 
 
 @wp.kernel(enable_backward=False)
+def _check_direction(values: wp.array(dtype=wp.float64), invalid: wp.array(dtype=wp.int32)):
+    if not wp.isfinite(values[wp.tid()]):
+        wp.atomic_max(invalid, 0, 1)
+
+
+@wp.kernel(enable_backward=False)
 def _weighted_seed(residual: wp.array(dtype=wp.float64), weights: wp.array(dtype=wp.float64),
-                   scalar: wp.float64, weighted: wp.array(dtype=wp.float64)):
+                   scalar: wp.float64, cutoff: wp.float64, weighted: wp.array(dtype=wp.float64)):
     i = wp.tid()
     weight = scalar
     if weights.shape[0]:
         weight = weights[i]
     value = weight*residual[i]
-    weighted[i] = value
-    residual[i] = weight*value
+    if cutoff > wp.float64(0.):
+        # rho(r) = r² / (1 + hypot(1, r/c)). Store signed sqrt(2*rho)
+        # for the existing device reduction and d(rho)/d(head) for the VJP.
+        mag = wp.max(wp.abs(value), cutoff)
+        x = value/mag
+        y = cutoff/mag
+        attenuation = y/wp.sqrt(x*x+y*y)
+        weighted[i] = value*wp.sqrt(wp.float64(2.)*attenuation/(wp.float64(1.)+attenuation))
+        residual[i] = weight*(value*attenuation)
+    else:
+        weighted[i] = value
+        residual[i] = weight*value
 
 
 @wp.kernel(enable_backward=False)
@@ -194,6 +210,7 @@ class StepState:
     """Accepted cell fields and combined local restraint, no face or Krylov matrices."""
     owner: object
     revision: int
+    type_token: object
     head: wp.array
     previous: wp.array
     ss: wp.array
@@ -214,6 +231,31 @@ class StepState:
             self.head, self.previous, self.ss, self.sy, self.ghb, self.stage, self.diagonal))
 
 
+def _cutoff(value):
+    if value is None:
+        return 0.
+    if np.ndim(value) or not np.isfinite(value) or value <= 0.:
+        raise ValueError("Expected a finite positive soft-L1 cutoff")
+    return float(value)
+
+
+def observation_loss(standardized, *, cutoff=None):
+    """Cost and derivative with respect to standardized observation residuals.
+
+    With cutoff=None return half the sum of squares. A positive cutoff c
+    uses c² (hypot(1, r/c) - 1) per residual, with bounded influence.
+    """
+    r = np.asarray(standardized, dtype=float)
+    c = _cutoff(cutoff)
+    if not np.isfinite(r).all():
+        raise ValueError("Expected finite standardized residuals")
+    with np.errstate(over="raise", invalid="raise"):
+        if c == 0.:
+            return .5*float(np.sum(r*r)), r
+        scale = np.hypot(1., r/c)
+        return float(np.sum(r*(r/(scale+1.)))), r/scale
+
+
 class NPFLinearization:
     """One accepted head/face-flow state. Refresh after each new solver step.
 
@@ -223,10 +265,12 @@ class NPFLinearization:
     """
 
     def __init__(self, solver, *, rtol=1.e-11, max_iterations=500, restart=24):
-        if not 0. < rtol < 1. or max_iterations < 1 or restart < 1:
+        if (not 0. < rtol < 1. or any(isinstance(x, (bool, np.bool_)) or
+                not isinstance(x, (int, np.integer)) or x < 1 for x in (max_iterations, restart))):
             raise ValueError("Invalid NPF derivative solver controls")
         self.rtol = float(rtol)
         self.max_iterations = int(max_iterations)
+        self.closed = False
         self.solver = solver
         self.w = w = self._current()
         self.n, self.shape, self.device = w.n, w.shape, w.device
@@ -240,6 +284,8 @@ class NPFLinearization:
         self.mode = wp.ones(1, dtype=wp.int32, device=w.device)
         self.counter = wp.zeros(1, dtype=wp.int64, device=w.device)
         self.empty = wp.empty(0, dtype=wp.float64, device=w.device)
+        self.invalid_input = wp.zeros(1, dtype=wp.int32, device=w.device)
+        self.check_device_input = False
         self.fields = {key: wp.zeros_like(w.head) for key in (
             "source", "ss", "sy", "previous", "ghb_conductance", "ghb_head", "fixed")}
         self.fields["conductivity"] = wp.zeros_like(w.q)
@@ -253,12 +299,21 @@ class NPFLinearization:
         self.refresh()
 
     def _current(self):
+        if self.closed:
+            raise RuntimeError("NPF derivative is closed")
         session = self.solver._session
         holder = getattr(session, "_npf662_workspace_holder", {})
         w = holder.get("workspace")
         if w is None or w.closed or w.multigrid is None:
             raise ValueError("Run a converged native NPF662 K-cycle solve first")
+        if w.accepted_step is None or w.accepted_revision != session.revision:
+            raise RuntimeError("Solve the current NPF model to convergence before differentiation")
         return w
+
+    def _require_step(self):
+        w = self._current()
+        if w is not self.w or w.accepted_step is not self.step or w.residual_evaluations != self.revision:
+            raise RuntimeError("Refresh the NPF derivative after changing the forward state")
 
     def _barriers(self):
         records = self.solver._session.hfb_entries
@@ -282,9 +337,16 @@ class NPFLinearization:
         w = self.w
         if self._current() is not w:
             raise RuntimeError("NPF workspace changed. Rebind the derivative to the new solver state")
+        self.step = None
+        if not conductivity_changed and self.face_revision != self.solver._session.face_revision:
+            raise RuntimeError("Face conductances changed. Refresh with conductivity_changed=True")
         if conductivity_changed:
             k = np.stack((self.solver._kx_field, self.solver._ky_field, self.solver._kz_field), axis=-1)
             self.k.assign(k.reshape(-1, 3))
+        self.face_revision = self.solver._session.face_revision
+        if not hasattr(self, "_types") or not np.array_equal(self._types, w.derivative_types):
+            self._types = w.derivative_types.copy()
+            self.type_token = object()
         self._barriers()
         self.stress = StressActions(self)
         # A converged trial can be accepted without another Newton iteration.
@@ -298,6 +360,7 @@ class NPFLinearization:
         else:
             w.evaluate(trial=False, linearize=True, ordered=False)
             self.diagonal = w.operator_tangent
+        self.step = w.accepted_step
         self.revision = w.residual_evaluations
         self.dl, self.dr, self.c = w.dl, w.dr, w.c
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
@@ -316,7 +379,8 @@ class NPFLinearization:
     def checkpoint(self):
         """Save an accepted step after refresh, for fixed geometry and K fields."""
         w = self.w
-        if self.revision != w.residual_evaluations or self.balance_inputs[3] is not w.head:
+        self._require_step()
+        if self.balance_inputs[3] is not w.head:
             raise RuntimeError("Refresh before capturing the current accepted step")
         def saved(field):
             return wp.clone(field) if field is not None else self.empty
@@ -326,7 +390,7 @@ class NPFLinearization:
             from .npf662_sfr_adjoint import StreamState, entry_channel
             with entry_channel(w) as pairs:
                 streams = StreamState(pairs, snapshot=True)
-        return StepState(self, self.solver._session.face_revision, saved(w.head),
+        return StepState(self, self.face_revision, self.type_token, saved(w.head),
                          saved(w.storage_previous) if w.transient else self.empty,
                          saved(w.storage_ss) if w.transient else self.empty,
                          saved(w.storage_sy) if w.transient else self.empty, w.storage_factor,
@@ -341,8 +405,9 @@ class NPFLinearization:
         preconditioner. FGMRES still tests the saved step's physical operator.
         """
         w = self.w
-        if (state.owner is not self or state.revision != self.solver._session.face_revision
-                or self._current() is not w or self.revision != w.residual_evaluations):
+        self._require_step()
+        if (state.owner is not self or state.revision != self.face_revision
+                or state.type_token is not self.type_token):
             raise RuntimeError("Incompatible NPF checkpoint")
         if self.workspace is None:
             self.workspace = tuple(wp.zeros_like(w.q) for _ in range(4))
@@ -361,8 +426,14 @@ class NPFLinearization:
         self.balance_inputs = [w.left, w.free, w.fixed, state.head, state.previous, w.bottom,
                                w.thickness, w.types, state.ss, state.sy, state.factor, state.ghb, state.stage]
 
-    def objective_gradient(self, residual, weights, *, fields=None, device=False):
-        """Weighted least squares, supplied residual = simulated minus observed."""
+    def objective_gradient(self, residual, weights, *, fields=None, device=False, cutoff=None):
+        """Weighted head loss for simulated minus observed, with optional soft-L1.
+
+        Weights are inverse standard deviations. A positive cutoff is in
+        standardized units. Leave it unset for the original least squares.
+        """
+        c = _cutoff(cutoff)
+        self._require_step()
         if isinstance(residual, wp.array) or isinstance(weights, wp.array):
             self._set(self.rhs, residual)
             field, scalar = self.empty, 1.
@@ -372,7 +443,7 @@ class NPFLinearization:
             else:
                 scalar = float(weights)
             wp.launch(_weighted_seed, dim=self.n, device=self.device,
-                      inputs=[self.rhs, field, scalar, self.delta])
+                      inputs=[self.rhs, field, scalar, c, self.delta])
             cost = .5*float(wp.utils.array_inner(self.delta, self.delta))
             if not np.isfinite(cost):
                 raise ArithmeticError("Nonfinite weighted head residual")
@@ -381,8 +452,9 @@ class NPFLinearization:
         weights = np.asarray(weights, float)
         if residual.shape != self.shape or weights.shape not in ((), self.shape):
             raise ValueError("Expected residual and inverse errors on the DIS grid")
-        weighted = weights*residual
-        return .5*float(np.sum(weighted*weighted)), self.vjp(weighted*weights, fields=fields, device=device)
+        with np.errstate(over="raise", invalid="raise"):
+            cost, seed = observation_loss(weights*residual, cutoff=cutoff)
+            return cost, self.vjp(seed*weights, fields=fields, device=device)
 
     def matvec(self, x, y, z, alpha, beta):
         w = self.w
@@ -424,6 +496,10 @@ class NPFLinearization:
                               self.diagonal, rows, slots, True])
 
     def _solve(self, reverse):
+        # Check once per action, including directions at masked grid entries
+        # that would disappear from the norm of the physical right-hand side.
+        if self.check_device_input and self.invalid_input.numpy()[0]:
+            raise ValueError("Expected finite device directions")
         self.reverse = reverse
         wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
         mg = self.w.multigrid
@@ -458,8 +534,10 @@ class NPFLinearization:
             raise ArithmeticError(f"NPF derivative solve failed after {used} iterations ({error} > {target})")
 
     def _reset(self):
-        if self._current() is not self.w or self.w.residual_evaluations != self.revision:
-            raise RuntimeError("Refresh the NPF derivative after changing the forward state")
+        self._require_step()
+        if self.check_device_input:
+            self.invalid_input.zero_()
+            self.check_device_input = False
         for a in self.fields.values():
             a.zero_()
 
@@ -468,6 +546,10 @@ class NPFLinearization:
             if values.shape != array.shape or values.dtype != array.dtype:
                 raise ValueError("Unexpected device direction")
             wp.copy(array, values)
+            if array.size:
+                self.check_device_input = True
+                wp.launch(_check_direction, dim=array.size, device=self.device,
+                          inputs=[array.flatten(), self.invalid_input])
             return
         v = np.asarray(values, float)
         shape = array.shape if packed else self.shape+array.shape[1:]
@@ -556,7 +638,9 @@ class NPFLinearization:
         return {key: self._get(self.fields[key], device, packed=self._packed(key)) for key in keys}
 
     def close(self):
-        self.krylov.close()
+        if not self.closed:
+            self.krylov.close()
+            self.closed = True
 
 
 

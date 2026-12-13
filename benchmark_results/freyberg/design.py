@@ -40,6 +40,24 @@ def layers(folder, name):
     )
 
 
+def bounded_yield(raw):
+    """Return specific yield and its slope with respect to log storage.
+
+    Preserve the proportional Sy/Ss coupling through 0.9. Above that,
+    a C1 rational tail tends to one and has unit slope at the join.
+    """
+    raw = np.asarray(raw, dtype=float)
+    if not np.isfinite(raw).all() or np.any(raw < 0.0):
+        raise ValueError("Expected finite nonnegative specific yield")
+    tail = raw > 0.9
+    value = raw.copy()
+    slope = raw.copy()
+    ratio = 0.1 / (raw[tail] - 0.8)
+    value[tail] = 1.0 - 0.1 * ratio
+    slope[tail] = raw[tail] * ratio**2
+    return value, slope
+
+
 class Design:
     def __init__(self, folder, members=MEMBERS):
         self.folder = Path(folder)
@@ -82,7 +100,7 @@ class Design:
             ("npf_k", hk),
             ("npf_k33", hk * r),
             ("sto_ss", ss),
-            ("sto_sy", self.sy * ss / np.exp(self.truth[2])),
+            ("sto_sy", bounded_yield(self.sy * ss / np.exp(self.truth[2]))[0]),
         ]:
             field = np.ones(self.active.shape)
             field[self.active] = v

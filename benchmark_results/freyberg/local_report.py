@@ -16,7 +16,9 @@ from freyberg.validation import scores
 
 
 def verify(d, p, root):
-    groups, weights = geometry(d.active, d.select(p))
+    groups, weights = geometry(
+        d.active, d.select(p), regional=d.prior.shape[1] == 3 * d.n + 4
+    )
     names = [f"tile{i}" for i in range(weights.shape[1])]
     loc = pyemu.Matrix.from_binary(str(root / "local.jcb")).to_dataframe()
     np.testing.assert_allclose(

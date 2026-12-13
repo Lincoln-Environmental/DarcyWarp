@@ -29,9 +29,28 @@ def cpu(proc=None):
     return total
 
 
-def run(p, localized=False, *, members=N, limit=LIMIT, cap=CAP, driver=None, design=None):
+def run(
+    p,
+    localized=False,
+    *,
+    members=N,
+    limit=LIMIT,
+    cap=CAP,
+    driver=None,
+    design=None,
+    observations=None,
+):
     root = Path(f"big{p}" if driver is None else f"dw{members}_{p}")
-    d = prepare(p, root, members, limit, "sh run.sh", localized=localized, design=design)
+    d = prepare(
+        p,
+        root,
+        members,
+        limit,
+        "sh run.sh",
+        localized=localized,
+        design=design,
+        observations=observations,
+    )
     d.folder = root
     ix = d.select(p)
     tdis = root / "freyberg6.tdis"

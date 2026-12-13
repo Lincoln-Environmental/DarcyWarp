@@ -1,5 +1,7 @@
 # Sparse Freyberg forecasts at 2% and 3% sampling
 
+[Follow-up with uncertain recharge and noisy observations](../robust/README.md)
+
 [Forecast scores](scores.csv) · [Matched CPU costs](matched.csv) ·
 [Spatial groups](spatial.csv) · [Monthly forecasts](monthly.csv) ·
 [Equal update counts](common.csv) · [Changes across cells](change.csv) ·

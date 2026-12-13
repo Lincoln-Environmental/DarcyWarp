@@ -278,3 +278,45 @@ excluding calibration, full trajectory replay and independent perturbations.
 Total is forward + binding + reverse for a weighted scalar sum. Reverse
 cost was 0.58 and 0.74 times forward time respectively, with one transposed
 hydraulic solve per scalar gradient. No CUDA measurements were made.
+
+## Observation errors and stale steps
+
+The default objective remains weighted least squares. Where the measurement
+model allows occasional large errors, set a positive soft-L1 cutoff in
+standard deviations. The following example uses a 10 mm standard deviation
+with heads in metres.
+
+```python
+op = NPFLinearization(solver)
+try:
+    value, gradient = op.objective_gradient(
+        simulated - observed, weights=100.0,
+        fields=("conductivity", "source"), cutoff=2.0,
+    )
+finally:
+    op.close()
+```
+
+For a standardized residual `r = weight * (simulated - observed)` and
+cutoff `c`, the cost per observation is `c² (sqrt(1 + (r/c)²) - 1)`.
+The derivative with respect to r tends to ±c. Multiply by the weight
+again before using it as the head seed. The host helper
+`observation_loss(r, cutoff=c)` returns summed cost and the derivative
+with respect to r for arbitrary observation arrays. The device path
+uses the same loss with a single reduction. Use finite values at every
+cell, with zero weight at unobserved cells. Raw heads and simulated
+discharges remain unchanged by this choice of objective.
+
+Each accepted solve has a distinct identity even if iteration counts
+repeat. Re-solve after changing forcing or conductivity. Refresh after
+each accepted step. Use the default `op.refresh()` when faces change.
+A rejected step cannot supply derivatives. Rebuild the derivative if
+the solver replaces its workspace. Checkpoints from another operator,
+changed faces or changed cell types cannot be restored. The derivative
+raises on use after close. Nonfinite direction fields are invalid even
+at masked cells.
+
+See the [Freyberg stress tests](benchmark_results/freyberg/dw_comparison/robust/README.md)
+for a transient example combining regional and cellwise controls,
+uncertain recharge, scattered observation errors and independent native
+MODFLOW 6 replays.

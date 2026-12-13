@@ -20,13 +20,21 @@ def prepare(
     command="python -m freyberg.design",
     localized=False,
     design=None,
+    observations=None,
 ):
     d = design if design is not None else Design("model", members)
     shutil.copytree("model", root)
     ix = d.select(p)
     np.save(root / "index.npy", ix)
-    y = heads(Path("model") / HDS)[:, d.active][MONTHS][:, ix].ravel()
-    pars = [f"z{i}" for i in range(d.n * 3)]
+    if observations is None:
+        observations = heads(Path("model") / HDS)[:, d.active][MONTHS][:, ix]
+    if (
+        observations.shape != (len(MONTHS), len(ix))
+        or not np.isfinite(observations).all()
+    ):
+        raise ValueError("Invalid IES observations")
+    y = observations.ravel()
+    pars = [f"z{i}" for i in range(d.prior.shape[1])]
     obs = [f"h{i}" for i in range(y.size)]
     pst = pyemu.Pst.from_par_obs_names(pars, obs)
     par = pst.parameter_data

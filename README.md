@@ -289,6 +289,8 @@ or evaluation against observations.
 
 ### Freyberg calibration and uncertainty
 
+[Robust adjoint calibration and recharge uncertainty](benchmark_results/freyberg/dw_comparison/robust/README.md) includes fresh noisy networks and paired outlier tests.
+
 The [Freyberg comparison](benchmark_results/freyberg/dw_comparison/workflow/README.md)
 compares adjoint calibration and randomized maximum likelihood with localized
 PEST++ IES under matched CPU budgets. It includes independent MODFLOW 6
