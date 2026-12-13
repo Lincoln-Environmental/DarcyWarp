@@ -11,6 +11,8 @@ import pandas as pd
 from matplotlib.colors import TwoSlopeNorm
 from matplotlib.ticker import MaxNLocator
 
+from annual import forecasts
+
 ROOT = Path("results")
 DARK = "#18354a"
 BLUE = "#1968a7"
@@ -41,15 +43,12 @@ def name(site):
     return "G40/" + site.rsplit("_", 1)[1]
 
 
-def water_levels(rollout=False):
+def water_levels(year=None):
+    rollout = year is not None
     if rollout:
-        data = pd.read_csv(ROOT / "temporal/rollout.csv")
-        half = pd.read_csv(ROOT / "temporal/rollout_half.csv")
-        data = data.merge(half[["name", "half"]], on="name", how="left", validate="1:1")
-        if data.half.isna().any():
-            raise ValueError("Missing half-step prediction")
-        filename = "rollout.png"
-        heading = "A year of weekly heads without state resets"
+        data = forecasts(year)
+        filename = "rollout.png" if year == 1 else "rollout_year2.png"
+        heading = f"Year {year}  /  Weekly heads without state resets"
         lines = [
             ("prior", "Published K", BLUE),
             ("fitted", "Full update", ORANGE),
@@ -318,7 +317,8 @@ def shared_uncertainty():
 
 if __name__ == "__main__":
     water_levels()
-    water_levels(rollout=True)
+    water_levels(1)
+    water_levels(2)
     maps()
     intervals()
     shared_uncertainty()

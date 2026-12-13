@@ -8,7 +8,7 @@ Both inputs retain the published conductivity field. Run the simulation from `mo
 
 ## Which field should I use?
 
-Keep the published conductivity field as the reference. The full adjoint update reduced error on the early monitoring records by 27%. It also improved short predictions started from known model states. In a continuous year it overshot the correction at one well and increased overall RMSE slightly. The [full](results/temporal/experimental.dw), [half](results/temporal/experimental_half.dw) and [survey](results/spatial/experimental.dw) updates are experimental DarcyWarp files.
+**Keep the published conductivity field as the reference.** The full adjoint update reduced error on the early monitoring records by 27% but increased error in both annual forecasts. Halving the change in log conductivity improved pooled RMSE by 11% relative to the DarcyWarp baseline. Almost all of that gain came from one well. The archived NWT simulation still had the lowest pooled RMSE. The [full](results/temporal/experimental.dw), [half](results/temporal/experimental_half.dw) and [survey](results/spatial/experimental.dw) updates are experimental DarcyWarp files.
 
 The published NWT model already used this observation archive. Holding out data here tests the incremental benefit of a new field. Independent validation would require new observations. Neither calibration estimates a five-year trajectory jointly.
 
@@ -20,20 +20,36 @@ All errors below are root mean square head errors in metres against field record
 | --- | ---: | ---: | ---: |
 | Early monitoring records used for fitting | 28 | 0.365 | 0.267 |
 | Later monitoring dates with weekly restarts | 50 | 0.428 | 0.382 |
-| Continuous year at five monitoring wells | 260 | 0.449 | 0.455 |
 | Survey and monitoring records used for fitting | 42 | 2.349 | 2.325 |
 | Withheld survey locations | 12 | 3.050 | 3.048 |
 | Four following weeks at monitoring wells | 20 | 0.509 | 0.380 |
 
 **Time split.** The [monitoring fit](results/temporal/iterations.csv) used ten early windows at up to three wells. [Ten later windows](results/temporal/scores.csv) included two additional wells. Each window starts from the preceding simulated state of the original field. This limits how far a changed K can affect the next reading.
 
-The [continuous test](results/temporal/rollout_scores.csv) starts with the same heads for both models and runs 364 steps without further resets. This is a stronger test of persistence. It overlaps some of the short windows. Average signed error fell from +0.219 to +0.106 m. At G40/0366 it changed from +0.505 to −0.450 m. Despite the lower average bias, RMSE increased slightly in both groups of wells.
+### Did the change last a year?
 
-After seeing the overshoot, we tried [half of the change in log K](results/temporal/rollout_half_scores.csv). Annual RMSE fell to **0.391 m**, 13% below baseline. Most of the gain came from G40/0366, where RMSE fell from 0.515 to 0.161 m. The three wells used in fitting improved as a group from 0.420 to 0.306 m. The two additional wells deteriorated slightly from 0.489 to 0.492 m. The choice to halve the update used knowledge of this year's errors.
+Each of the two 52-week forecasts starts from the corresponding baseline DarcyWarp state and advances 364 steps without further resets. Every column below is scored against the same weekly measurements. The archived NWT column is a reference from the original continuous simulation. [All annual scores](results/temporal/annual_scores.csv) include signed errors, individual wells and the effect of dropping any one well from scoring.
+
+| Head RMSE in metres | Readings | Archived NWT | DW baseline | DW full | DW half |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Year 1](results/rollout.png), Jan 2018 to Jan 2019 | 260 | 0.347 | 0.449 | 0.455 | 0.391 |
+| [Year 2](results/rollout_year2.png), Jan 2019 to Jan 2020 | 260 | 0.355 | 0.448 | 0.487 | 0.408 |
+| Both years | 520 | 0.351 | 0.448 | 0.471 | 0.400 |
+| G40/0366 alone | 104 | 0.171 | 0.517 | 0.540 | 0.204 |
+| Other four wells | 416 | 0.383 | 0.429 | 0.453 | 0.435 |
+| Two wells omitted from the time fit | 208 | 0.409 | 0.495 | 0.508 | 0.501 |
+
+In [year 1](results/temporal/rollout_scores.csv), the full change overshot at G40/0366. Average signed error fell from +0.219 to +0.106 m. At G40/0366 it changed from +0.505 to −0.450 m. Despite the lower average bias, RMSE increased slightly in both groups of wells.
+
+After seeing those errors, we tried [half the change in log K](results/temporal/rollout_half_scores.csv). This is the geometric mean of the original and fitted K in each cell. Year 1 RMSE fell by 13% relative to the DW baseline.
+
+We then kept both fields fixed for [year 2](results/temporal/rollout_half_year2_scores.csv). The half update reduced overall RMSE by 9% but increased error at each of the other four wells. The results point to a local correction for the head shift at G40/0366 during conversion. Resolving that bias is a higher priority than further tuning this update. Some annual dates overlap the short-window analysis.
 
 ![Weekly observed heads compared with the original field and two updates](results/rollout.png)
 
-**Site split.** The source assigned a September 2011 survey to August 2019. We used each survey reading once as a proxy and excluded two dry locations. [The site fit](results/spatial/scores.csv) barely moved predictions at the twelve withheld survey locations. The forecast for the next four weeks improved, with only twenty readings. These outcomes give little evidence that conductivity away from monitored sites is well identified.
+### Did it transfer to different sites?
+
+The source assigned a September 2011 survey to August 2019. We used each survey reading once as a proxy and excluded two dry locations. [The site fit](results/spatial/scores.csv) barely moved predictions at the twelve withheld survey locations. The forecast for the next four weeks improved, with only twenty readings. These outcomes give little evidence that conductivity away from monitored sites is well identified.
 
 ## What did the observations constrain?
 

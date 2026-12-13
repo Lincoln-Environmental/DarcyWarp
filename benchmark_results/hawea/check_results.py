@@ -1,11 +1,16 @@
 """Verify the published comparison without rerunning the transient solves."""
 
+import json
+import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.special import ndtri
+
+from annual import scores
 
 ROOT = Path("results")
 
@@ -86,21 +91,62 @@ class TestResults(unittest.TestCase):
         self.assertEqual(pairs.shape, (40, 10))
         self.assertTrue(np.isfinite(pairs.to_numpy()).all())
 
+    def test_exported_models(self):
+        from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
+
+        from linearize import basis
+
+        def forcing(path):
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+                metadata = json.loads(
+                    db.execute("SELECT metadata FROM setup").fetchone()[0]
+                )
+                del metadata["id"]
+                for key in ("kx", "ky", "kz"):
+                    del metadata["arrays"][key]
+                return (
+                    metadata,
+                    db.execute("SELECT * FROM forcing ORDER BY id").fetchall(),
+                    db.execute("SELECT * FROM steps ORDER BY period, step").fetchall(),
+                )
+
+        path = Path("model.dw").resolve()
+        m = PreparedSetup(path=path).model
+        ref = forcing(path)
+        B = basis(m)
+        for folder, suffix, scale in (
+            ("temporal", "", 1.0),
+            ("temporal", "_half", 0.5),
+            ("spatial", "", 1.0),
+        ):
+            directory = ROOT / folder
+            exported = (directory / f"experimental{suffix}.dw").resolve()
+            self.assertEqual(ref, forcing(exported))
+            other = PreparedSetup(path=exported).model
+            expected = m.kx.copy()
+            expected[m.active] *= np.exp(
+                scale * (B @ np.load(directory / "controls.npy"))
+            )
+            for axis in ("kx", "ky", "kz"):
+                np.testing.assert_allclose(
+                    getattr(other, axis), expected, rtol=1e-12, atol=0
+                )
+            check = pd.read_csv(directory / f"export_check{suffix}.csv")
+            np.testing.assert_allclose(
+                check.in_memory, check.from_export, atol=1e-8, rtol=0
+            )
+
     def test_same_continuous_forecast(self):
         d = ROOT / "temporal"
-        a = pd.read_csv(d / "rollout.csv").set_index("name")
-        b = pd.read_csv(d / "rollout_half.csv").set_index("name")
-        self.assertEqual(len(a), 260)
-        self.assertTrue(a.index.is_unique)
-        pd.testing.assert_frame_equal(a.drop(columns="fitted"), b.drop(columns="half"))
-        baseline = pd.read_csv(ROOT / "head_targets.csv").set_index("name")
-        np.testing.assert_allclose(
-            a.prior, baseline.loc[a.index, "dw"], rtol=0, atol=1e-6
+        expected = scores()
+        pd.testing.assert_frame_equal(
+            expected, pd.read_csv(d / "annual_scores.csv"), rtol=1e-8, atol=1e-8
         )
-        for suffix in ["", "_half"]:
-            budget = pd.read_csv(d / f"rollout{suffix}_balance.csv")
-            self.assertEqual(len(budget), 364)
-            self.assertLessEqual(budget.relative_imbalance.max(), 2e-6)
+        for year in ["", "_year2"]:
+            for suffix in ["", "_half"]:
+                budget = pd.read_csv(d / f"rollout{suffix}{year}_balance.csv")
+                self.assertEqual(len(budget), 364)
+                self.assertLessEqual(budget.relative_imbalance.max(), 2e-6)
 
 
 if __name__ == "__main__":
