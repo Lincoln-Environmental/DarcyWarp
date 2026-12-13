@@ -9,7 +9,7 @@ from freyberg.adjoint import Inverse
 from freyberg.design import MONTHS
 
 
-def run(p):
+def run(p, limit=370):
     inv = Inverse()
     d = inv.d
     ix = d.select(p)
@@ -29,7 +29,7 @@ def run(p):
             (elapsed, calls, intermediate_result.fun, intermediate_result.x.copy())
         )
         print(len(path), elapsed, calls, intermediate_result.fun, flush=True)
-        if elapsed >= 370:
+        if elapsed >= limit:
             raise StopIteration
 
     start = time.process_time()

@@ -27,14 +27,14 @@ def check_prior(d, p):
         )
 
 
-def evaluate(n, p):
+def evaluate(n, p, *, ies_cap=None):
     is_rml = n == 0
     d = design(n or 32)
     ref = heads(Path("model") / HDS)[:, d.active]
     ix = d.select(p)
     root = Path(f"rml_{p}" if is_rml else f"dw{n}_{p}")
     checks = {}
-    if n != 100:
+    if n != 100 and ies_cap is None:
         check_prior(d, p)
     if is_rml:
         root.mkdir(exist_ok=True)
@@ -43,7 +43,8 @@ def evaluate(n, p):
     else:
         info = json.loads((root / "budget.json").read_text())
         it = info["iteration"]
-        assert it > 0 and info["cpu"] <= sum(costs(p).values())
+        cap = sum(costs(p).values()) if ies_cap is None else ies_cap
+        assert it > 0 and info["cpu"] <= cap
         checks.update(verify(d, p, root))
         z, count, _ = pest(d, p, root, it)
         assert count == info["used"]
@@ -71,18 +72,29 @@ def evaluate(n, p):
         replay_rmse_mm=1000 * rmse(diff), max_difference_mm=1000 * abs(diff).max()
     )
     assert checks["replay_rmse_mm"] < 0.1 and checks["max_difference_mm"] < 0.5
+    save_scores(
+        root, d, p, ref, fields, sim, z, elapsed, "RML" if is_rml else f"IES{n}", checks
+    )
+
+
+def save_scores(root, d, p, ref, fields, sim, z, elapsed, method, checks):
     np.savez_compressed(root / "replay.npz", z=z, sim=sim)
     row = scores(d, ref, fields, sim, p)
     row.update(interval(sim[:, 7:], ref[7:]))
     row.update(
-        method="RML" if is_rml else f"IES{n}",
+        method=method,
         members=len(z),
         forecast_cpu=elapsed,
         **checks,
     )
     pd.DataFrame([row]).to_csv(root / "score.csv", index=False)
     print(
-        p, n, row["future_mm"], row["coverage80_pct"], row["future_crps_mm"], flush=True
+        p,
+        method,
+        row["future_mm"],
+        row["coverage80_pct"],
+        row["future_crps_mm"],
+        flush=True,
     )
 
 

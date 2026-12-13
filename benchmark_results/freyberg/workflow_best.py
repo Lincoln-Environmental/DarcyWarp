@@ -14,12 +14,15 @@ from freyberg.validation import scores
 from freyberg.workflow import design
 
 
-def audit(n, p):
+def audit(n, p, *, step=None):
     root = Path(f"dw{n}_{p}")
     info = json.loads((root / "budget.json").read_text())
     phi = pd.read_csv(root / "case.phi.meas.csv")
     phi = phi[phi.iteration <= info["iteration"]]
-    step = int(phi.loc[phi["mean"].idxmin(), "iteration"])
+    filename = "common.csv" if step is not None else "best.csv"
+    if step is None:
+        step = int(phi.loc[phi["mean"].idxmin(), "iteration"])
+    assert 0 <= step <= info["iteration"]
     if step == info["iteration"]:
         row = pd.read_csv(root / "score.csv").iloc[0].to_dict()
     else:
@@ -47,10 +50,10 @@ def audit(n, p):
         ies_members=n,
         selected=step,
         final=info["iteration"],
-        mean_phi=phi["mean"].min(),
+        mean_phi=phi.loc[phi.iteration == step, "mean"].item(),
         final_phi=phi["mean"].iloc[-1],
     )
-    pd.DataFrame([result]).to_csv(root / "best.csv", index=False)
+    pd.DataFrame([result]).to_csv(root / filename, index=False)
     print(result, flush=True)
 
 

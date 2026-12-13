@@ -1,5 +1,7 @@
 # Transient Freyberg cellwise benchmark
 
+[Sparse 2% and 3% comparison](dw_comparison/sparse/README.md)
+
 [Single adjoint and localized IES in DarcyWarp](dw_comparison/README.md)
 
 [Full adjoint workflow versus localized IES](dw_comparison/workflow/README.md)

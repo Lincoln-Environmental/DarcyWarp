@@ -25,6 +25,7 @@ STYLES = [
 
 
 def chart(frame):
+    densities = sorted(frame.percent.unique())
     fig, axes = plt.subplots(2, 3, figsize=(12.4, 7.5))
     fig.subplots_adjust(
         top=0.81, bottom=0.14, left=0.065, right=0.98, wspace=0.26, hspace=0.53
@@ -43,13 +44,21 @@ def chart(frame):
     ):
         for method, label, color, marker in STYLES:
             f = frame[frame.method == method].sort_values("percent")
-            ax.plot(range(3), f[key], c=color, marker=marker, label=label, lw=2.0, ms=5)
+            ax.plot(
+                range(len(densities)),
+                f[key],
+                c=color,
+                marker=marker,
+                label=label,
+                lw=2.0,
+                ms=5,
+            )
         if key == "coverage80_pct":
             ax.axhline(80, color="#475365", ls="--", lw=1.3)
             ax.set_ylim(0, 104)
         ax.set_ylim(bottom=0)
         ax.set_title(title, loc="left", pad=9, fontsize=11)
-        ax.set_xticks(range(3), [f"{p}%" for p in DENSITIES])
+        ax.set_xticks(range(len(densities)), [f"{p}%" for p in densities])
         ax.grid(axis="y", alpha=0.23)
         ax.spines[["right", "top"]].set_visible(False)
     fig.text(
@@ -91,15 +100,15 @@ def distances(d, p):
     }
 
 
-def run():
+def run(densities=DENSITIES, cost_fn=costs, ies_cap=None):
     OUT.mkdir(exist_ok=True)
     d = Design("model")
     ref = heads(Path("model") / HDS)[:, d.active]
     rows, adjusted, monthly, history, comparisons = [], [], [], [], []
     fits, matched = {}, {}
     spatial = []
-    for p in DENSITIES:
-        components = costs(p)
+    for p in densities:
+        components = cost_fn(p)
         cap = sum(components.values())
         for n in (0, 32, 100):
             root = Path(f"dw{n}_{p}" if n else f"rml_{p}")
@@ -148,7 +157,10 @@ def run():
                             matched[key + "_" + field] = a[field]
             else:
                 row.update(cpu=cap, spent=cap, stop="eight RML steps", **components)
-            row.update(cap=cap, total_cpu=row["spent"] + row["forecast_cpu"])
+            row.update(
+                cap=ies_cap if n and ies_cap is not None else cap,
+                total_cpu=row["spent"] + row["forecast_cpu"],
+            )
             rows.append(row)
             for group, mask in distances(d, p).items():
                 if mask.any():
@@ -213,7 +225,7 @@ def run():
     pd.concat(
         [
             pd.read_csv(Path(f"dw{n}_{p}") / "best.csv")
-            for p in DENSITIES
+            for p in densities
             for n in (32, 100)
         ],
         ignore_index=True,

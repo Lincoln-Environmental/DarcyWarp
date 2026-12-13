@@ -1,5 +1,7 @@
 # Full adjoint workflow versus localized PEST++ IES
 
+[Follow-up at 2% and 3% sampling](../sparse/README.md)
+
 [Primary scores](scores.csv) · [Cost sensitivity](matched.csv) ·
 [Training-selected IES](best.csv) ·
 [IES progress](ies_history.csv) · [Optional scaling](adjusted.csv) ·

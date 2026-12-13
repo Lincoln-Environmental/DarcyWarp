@@ -22,13 +22,13 @@ def inputs(p):
     return center, s, v
 
 
-def fit(inv, p, i, limit=12):
+def fit(inv, p, i, limit=12, posterior=None):
     out = Path(f"fit_{p}_{i}.npz")
     if out.exists():
         return
     d = inv.d
     ix = d.select(p)
-    center, s, v = inputs(p)
+    center, s, v = inputs(p) if posterior is None else posterior
     n = len(center)
     prior = np.random.default_rng(4200).standard_normal((i + 1, n))[-1]
     noise = np.random.default_rng(4201).standard_normal((i + 1, len(MONTHS), d.n))[-1]

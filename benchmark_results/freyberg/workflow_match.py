@@ -31,9 +31,10 @@ def trajectory(p):
     return totals + parts["map_cpu"] + parts["sketch_cpu"]
 
 
-def match(p, n, source):
+def match(p, n, source, curve=None):
     target = json.loads(Path(f"dw{n}_{p}/budget.json").read_text())["cpu"]
-    curve = trajectory(p)
+    if curve is None:
+        curve = trajectory(p)
     affordable = curve[curve <= target + 1e-6]
     if affordable.empty:
         print("IES terminated before the shared RML setup cost", flush=True)
@@ -41,13 +42,19 @@ def match(p, n, source):
     step = int(affordable.index[-1])
     out = Path(f"match{n}_{p}")
     out.mkdir(exist_ok=True)
-    if step == 0:
+    if source is not None:
+        z = []
+        for i in FRESH:
+            with np.load(source / f"fit_{p}_{i}.npz") as a:
+                z.append(a["z"][step])
+        z = np.stack(z)
+    elif step == 0:
         z = np.load(ROOT / "rml" / "paired.npz")[f"Laplace_{p}"]
     elif step == 8:
         z = np.load(ROOT / "rml" / "paired.npz")[f"RML_{p}"]
     elif step in (3, 4):
         z = np.load(ROOT / "rml" / "early.npz")[f"step{step}_{p}"]
-    elif source is None:
+    else:
         saved = ROOT / "workflow"
         rows = pd.read_csv(saved / "matched.csv")
         same = rows.query("percent == @p and step == @step")
@@ -58,12 +65,6 @@ def match(p, n, source):
         key = f"IES{int(same.iloc[0].ies_members)}_{p}_z"
         with np.load(saved / "matched.npz") as archive:
             z = archive[key]
-    else:
-        z = []
-        for i in FRESH:
-            with np.load(source / f"fit_{p}_{i}.npz") as a:
-                z.append(a["z"][step])
-        z = np.stack(z)
     d = design(32)
     ref = heads(Path("model") / HDS)[:, d.active]
     d.folder = out / "eval"

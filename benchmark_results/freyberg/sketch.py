@@ -43,11 +43,12 @@ def sketch(jvp, vjp, n, m, width=192, checks=12):
     }
 
 
-def run(p):
+def run(p, z=None):
     from freyberg.adjoint import Inverse
 
     inv = Inverse()
-    z = np.load(ROOT / "fits.npz")[f"adj_fixed_{p}"]
+    if z is None:
+        z = np.load(ROOT / "fits.npz")[f"adj_fixed_{p}"]
     ix = inv.d.select(p)
     y = inv.ref[MONTHS][:, ix]
     t = time.process_time()
