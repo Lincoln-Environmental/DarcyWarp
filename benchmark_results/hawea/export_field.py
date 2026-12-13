@@ -1,6 +1,6 @@
 """Prepare and verify an experimental DW setup with just K replaced."""
 
-import sys
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -14,7 +14,7 @@ from run_dw import setup
 from windows import design
 
 
-def export(which):
+def export(which, half=False):
     obs = design(which)
     p = int(obs.nper.min())
     obs = obs[(obs.nper == p) & (obs.split == "fit")]
@@ -22,9 +22,12 @@ def export(which):
     src = setup()
     m = src.model
     logk = basis(m) @ np.load(out / "controls.npy")
+    if half:
+        logk *= 0.5
+    suffix = "_half" if half else ""
     hk = m.kx.copy()
     hk[m.active] *= np.exp(logk)
-    target = out / "experimental.dw"
+    target = out / f"experimental{suffix}.dw"
     with TemporaryDirectory() as tmp, ZipFile("hawea-mf6.zip") as archive:
         model = Path(tmp) / "model"
         model.mkdir()
@@ -52,9 +55,15 @@ def export(which):
     np.testing.assert_allclose(check, baseline, rtol=0, atol=1.0e-8)
     pd.DataFrame(
         {"name": obs.name, "in_memory": baseline, "from_export": check}
-    ).to_csv(out / "export_check.csv", index=False, float_format="%.12g")
+    ).to_csv(out / f"export_check{suffix}.csv", index=False, float_format="%.12g")
     print(target, len(check), np.max(abs(check - baseline)))
 
 
 if __name__ == "__main__":
-    export(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("experiment", choices=["temporal", "spatial"])
+    parser.add_argument(
+        "--half", action="store_true", help="apply half of the log K change"
+    )
+    args = parser.parse_args()
+    export(args.experiment, half=args.half)

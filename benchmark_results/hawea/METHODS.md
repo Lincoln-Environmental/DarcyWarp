@@ -13,9 +13,10 @@ python -m pip install -r requirements.txt -e ../..
 python -m pip install "git+https://github.com/Lincoln-Environmental/model_optimizers.git@431c19458c12ea8da20bf7e6769d00bd52c97abe"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 python check_benchmark.py
+python check_results.py
 ```
 
-The seven checks cover indexing, time windows, the prior, agreement with dense linear algebra, the input archive, restart states and one real DarcyWarp forward/reverse week. The benchmark reuses results in `cache/` keyed by forcing file, starting state, target names, parameters and core solver code. Run each command in its own process. Use a fresh cache after changing dependencies.
+The seven benchmark checks cover indexing, time windows, the prior, agreement with dense linear algebra, the input archive, restart states and one real DarcyWarp forward/reverse week. Four additional checks in `check_results.py` verify the saved transfer metrics, derivative checks, EOF reconstruction and continuous forecast alignment. They use the completed result tables. The benchmark reuses results in `cache/` keyed by forcing file, starting state, target names, parameters and core solver code. Run each command in its own process. Use a fresh cache after changing dependencies.
 
 ### Run the models
 
@@ -27,7 +28,7 @@ python check_solver.py
 python check_reduction.py
 ```
 
-The MF6 input archive can be run independently. The `model.dw` file contains all forcing and geometry. The runner uses a converged MF6 pilot steady solution (`steady_seed.npz`) only as an initial guess for DarcyWarp's steady solve. It independently checks convergence, then advances every transient step with no external head updates. `restarts.npz` contains the selected prior DarcyWarp states so the fits can run without a full model rerun. Fresh files in `dw_output/` take precedence. The benchmark verified the pre-event segment up to period index 117 against the original requested-rate trajectory and continued the corrected run from that common fifth-step state. The verification checks exact equality across all saved active heads through the join. The ordinary runner needs no such split. Keep the supplied states with their matching model. If you modify the physical inputs, rerun MF6 and DarcyWarp and regenerate the states before calibration.
+The MF6 input archive can be run independently. The `model.dw` file contains all forcing and geometry. The runner uses a converged MF6 pilot steady solution (`steady_seed.npz`) only as an initial guess for DarcyWarp's steady solve. It independently checks convergence, then advances every transient step with no external head updates. `restarts.npz` contains the selected prior DarcyWarp states so the fits can run without a full model rerun. Fresh files in `dw_output/` take precedence. The benchmark verified the pre-event segment up to period index 117 against the original requested-rate trajectory and continued the corrected run from that common fifth-step state. Across 118 saved states the maximum absolute difference was 5.69 × 10⁻¹⁴ m or less. The heads at the join matched exactly. See [the comparison by period](results/before_reduction.csv). The ordinary runner needs no such split. Keep the supplied states with their matching model. If you modify the physical inputs, rerun MF6 and DarcyWarp and regenerate the states before calibration.
 
 ### Reproduce calibration and uncertainty
 
@@ -39,14 +40,18 @@ python check_derivatives.py temporal fitted
 python nonlinear_check.py
 python interval_check.py
 python rollout.py
+python rollout.py --half
 python fit.py spatial
 python uncertainty.py spatial
 python check_derivatives.py spatial fitted
 python export_field.py temporal
+python export_field.py temporal --half
 python export_field.py spatial
 ```
 
 The first six commands use the selected DarcyWarp restarts. `rollout.py` uses the preceding full DW run for its initial state and baseline. Each fit starts independently from the original field. The markers `prior` and `fitted` refer to the beginning and end of this experiment. Neither the MF6 archive nor `model.dw` is overwritten by calibration. `export_field.py` makes `results/<experiment>/experimental.dw` with only K changed. It verifies every active K, checks grid and storage, and reruns the first fitted window using the new file. These experimental setups do not have their own continuous five-year calibration runs. For a full alternative run use the selected experimental setup as `model.dw` in a new working copy and keep its results separate from the baseline.
+
+After seeing the full field overshoot at G40/0366, we ran a single sensitivity test using the same starting state, weekly forcings and observations. `--half` applies 50% of the fitted change in log K, so the cell values are the geometric mean of the published and fitted conductivities. The extra run writes `rollout_half*.csv` and the export writes `experimental_half.dw` and `export_check_half.csv`. This is a retrospective check. Neither the fit nor the uncertainty tables use those later errors to adjust conductivity. The covariance and EOF results describe the full updates only.
 
 ### Rebuild from the published files
 
@@ -90,7 +95,6 @@ To regenerate the figures after both the validation and inverse runs, execute `p
 4. The published PEST weights are preserved in the tables. The inverse problem uses `Measurement_sd` from `opt.res` on selected positive-weight head records, treating errors as independent. Every step is checkpointed. The discrete adjoint propagates each head sensitivity through previous heads and sums x, y and z conductivity derivatives before applying the log transform and B transpose. The fit minimizes half the squared control norm plus soft-L1 data loss with threshold two standardized residuals. The iterated Gauss–Newton step solves a small reweighted system in observation space. Each accepted step must decrease the objective on a fresh nonlinear run. The experiment caps fitting at three updates and reports the gradient norm.
 5. Let G denote the derivative of the selected heads with respect to the normalized controls. The local Gaussian approximation uses precision I + GᵀWG for fit rows only. At residual r and assumed error SD σ, the soft-L1 curvature weight is (1 + (r / (2σ))²)⁻³ᐟ² / σ². A Woodbury solve gives marginal log K variances and the complete head covariance without a dense cell-by-cell matrix. Empirical orthogonal functions (EOFs) are computed from the forecast correlation matrix. The mode loadings have units of metres. Central 80% intervals use the full marginal head variance plus measurement variance, including modes outside any truncated display.
 6. `nonlinear_check.py` uses 40 conditional draws from the same local approximation and propagates each through the nonlinear model at the first later date. It compares paired linear and nonlinear head responses. These conditional posterior checks exclude uncertainty in forcing, boundary conditions, initial conditions and model structure. The published baseline already used these field records. Withheld results measure transfer of the new changes and cannot establish independent field validation.
-
 7. `interval_check.py` separates measurement and model variance. As a retrospective sensitivity test, it fits site-wise split-conformal multipliers on the first five later dates and evaluates the next five. Five calibration dates make the 80% empirical threshold the largest standardized error at each well. Both the small sample and dependence between dates limit interpretation. The mean interval score adds ten times the distance of any reading outside its limits to the interval width. Lower scores indicate a better balance of width and missed observations. This calculation does not change the fit or the primary nominal intervals.
 
 ## Credit and use

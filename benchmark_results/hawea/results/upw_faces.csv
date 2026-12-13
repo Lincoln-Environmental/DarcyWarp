@@ -1,0 +1,5 @@
+face,law,n,relative_L1,rmse_m3_day
+FLOW FRONT FACE,upstream thickness,9246,5.985691645e-05,0.07450853895
+FLOW FRONT FACE,harmonic transmissivity,9246,0.031259534,69.41909996
+FLOW RIGHT FACE,upstream thickness,9092,8.744553462e-05,0.07489193699
+FLOW RIGHT FACE,harmonic transmissivity,9092,0.03022520241,45.67677452

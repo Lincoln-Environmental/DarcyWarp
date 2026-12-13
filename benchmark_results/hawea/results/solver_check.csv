@@ -1,0 +1,3 @@
+backend,seconds,period,step,newton,relative_imbalance,head_residual,comparison_rmse_m,comparison_max_m
+direct,3.679582596,1,0,5,7.046082321e-08,2.131469836e-09,4.536416698e-08,2.432866552e-06
+standard,39.09358788,1,0,6,1.117725811e-07,2.185742627e-08,4.536416698e-08,2.432866552e-06

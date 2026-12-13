@@ -44,11 +44,16 @@ def name(site):
 def water_levels(rollout=False):
     if rollout:
         data = pd.read_csv(ROOT / "temporal/rollout.csv")
+        half = pd.read_csv(ROOT / "temporal/rollout_half.csv")
+        data = data.merge(half[["name", "half"]], on="name", how="left", validate="1:1")
+        if data.half.isna().any():
+            raise ValueError("Missing half-step prediction")
         filename = "rollout.png"
         heading = "A year of weekly heads without state resets"
         lines = [
-            ("prior", "Published K in DarcyWarp", BLUE),
-            ("fitted", "Fitted K in DarcyWarp", ORANGE),
+            ("prior", "Published K", BLUE),
+            ("fitted", "Full update", ORANGE),
+            ("half", "Half update", TEAL),
         ]
     else:
         data = pd.read_csv(ROOT / "head_targets.csv")
@@ -64,7 +69,14 @@ def water_levels(rollout=False):
     for a, (site, s) in zip(ax, data.groupby("site")):
         s = s.set_index(pd.to_datetime(s.model_date)).sort_index().asfreq("7D")
         for col, label, c in lines:
-            a.plot(s.index, s[col], lw=1.75, label=label, c=c)
+            a.plot(
+                s.index,
+                s[col],
+                lw=1.75,
+                label=label,
+                c=c,
+                ls="--" if col == "half" else "-",
+            )
         a.scatter(
             s.index,
             s.measured,
@@ -94,7 +106,7 @@ def water_levels(rollout=False):
     fig.legend(
         *ax[0].get_legend_handles_labels(),
         frameon=False,
-        ncol=3,
+        ncol=len(lines) + 1,
         bbox_to_anchor=(0.97, 0.93),
         loc="upper right",
     )
@@ -234,8 +246,79 @@ def intervals():
     plt.close(fig)
 
 
+def shared_uncertainty():
+    """Joint hydraulic uncertainty across the ten later dates at each gauge."""
+    d = ROOT / "temporal"
+    t = (
+        pd.read_csv(d / "predictions.csv")
+        .query("split=='later'")
+        .sort_values(["site", "nper"])
+    )
+    a = pd.read_csv(d / "fitted_modes.csv", index_col=0).loc[t.name].to_numpy()
+    cov = a @ a.T
+    sd = np.sqrt(np.diag(cov))
+    np.testing.assert_allclose(sd, t.fitted_head_sd, rtol=2e-8)
+    corr = cov / np.outer(sd, sd)
+    fig, (left, right) = plt.subplots(
+        1, 2, figsize=(11, 5.4), gridspec_kw={"width_ratios": [1.07, 1]}
+    )
+    fig.subplots_adjust(left=0.095, right=0.97, bottom=0.19, top=0.76, wspace=0.31)
+    fig.text(
+        0.03,
+        0.91,
+        "Shared uncertainty across 50 later head predictions",
+        fontsize=18,
+        fontweight=650,
+    )
+    fig.text(
+        0.03,
+        0.84,
+        "Ten dates per well, in time order. These modes describe the effect of conductivity uncertainty alone.",
+        fontsize=10,
+        color=SLATE,
+    )
+    left.set_title("Correlation after calibration", fontsize=11, pad=11)
+    im = left.imshow(corr, vmin=-1, vmax=1, cmap="RdBu_r", interpolation="nearest")
+    labels = [name(s) for s in sorted(t.site.unique())]
+    left.set_xticks(
+        np.arange(5) * 10 + 4.5, [s.split("/")[-1] for s in labels], fontsize=9
+    )
+    left.set_yticks(np.arange(5) * 10 + 4.5, labels, fontsize=9)
+    for k in (9.5, 19.5, 29.5, 39.5):
+        left.axhline(k, color="white", lw=0.8)
+        left.axvline(k, color="white", lw=0.8)
+    cb = fig.colorbar(im, ax=left, shrink=0.8, pad=0.05, aspect=21)
+    cb.outline.set_visible(False)
+    cb.ax.tick_params(length=0, labelsize=9)
+    right.set_title("Cumulative standardized variance (%)", fontsize=11, pad=11)
+    for label, c, s in [("prior", SLATE, "--"), ("fitted", TEAL, "-")]:
+        f = pd.read_csv(d / (label + "_spectrum.csv")).head(12)
+        right.plot(
+            f["mode"],
+            100 * f.cumulative,
+            color=c,
+            ls=s,
+            lw=2,
+            marker="o",
+            ms=4,
+            label="Prior" if label == "prior" else "Posterior",
+        )
+    right.axhline(90, color=ORANGE, lw=1, ls=":", label="90%")
+    right.set_ylim(0, 104)
+    right.set_xticks([1, 3, 5, 7, 9, 11])
+    right.set_xlabel("Number of EOFs")
+    right.yaxis.grid(True, color="#e5ebef")
+    right.set_axisbelow(True)
+    right.legend(frameon=False, loc="lower right")
+    for axis in (left, right):
+        axis.tick_params(length=0)
+    fig.savefig(ROOT / "eofs.png", dpi=160, facecolor="white")
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     water_levels()
     water_levels(rollout=True)
     maps()
     intervals()
+    shared_uncertainty()
