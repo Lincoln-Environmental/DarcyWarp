@@ -1,0 +1,8 @@
+/source/
+/model/
+/nwt/
+/data/
+/dw_output/
+/cache/
+/.venv/
+*.log

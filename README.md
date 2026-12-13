@@ -296,6 +296,13 @@ compares adjoint calibration and randomized maximum likelihood with localized
 PEST++ IES under matched CPU budgets. It includes independent MODFLOW 6
 forecast checks, uncertainty scores and [reproduction instructions](benchmark_results/freyberg/README.md#reproduce).
 
+### Hāwea field example
+
+[ORC Hāwea](benchmark_results/hawea/README.md) includes the converted
+MODFLOW 6 and DarcyWarp models, calibration against published heads,
+a continuous forecast and conditional uncertainty checks. The accompanying
+transfer checks cover wet and dry cells, pumping reductions and river exchange.
+
 ### Run an ensemble benchmark
 
 For example, run the Warp recharge and transmissivity suites after the quick start:

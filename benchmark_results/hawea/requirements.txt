@@ -1,0 +1,9 @@
+# Also install this checkout of DarcyWarp and the pinned model_optimizer
+# revision from the README. These versions reproduce the CPU benchmark.
+numpy==2.3.5
+scipy==1.17.0
+pandas==2.2.3
+matplotlib==3.10.8
+flopy==3.12.0
+py7zr==1.1.4
+warp-lang==1.17.0
