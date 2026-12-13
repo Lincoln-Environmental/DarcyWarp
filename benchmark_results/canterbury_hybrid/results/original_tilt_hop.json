@@ -1,0 +1,27 @@
+[
+  {
+    "stage": "prefix",
+    "source": "original_tilt_baseline",
+    "steps": 30
+  },
+  {
+    "stage": "hop",
+    "trial": 30,
+    "refined": 43,
+    "gain": 0.0002565304972794724,
+    "retained": 1.0,
+    "distance": 0.05294217420770628,
+    "scale": 170.0,
+    "amplitude": 0.08
+  },
+  {
+    "stage": "hop",
+    "trial": 45,
+    "refined": 59,
+    "gain": 0.0,
+    "retained": 1.0,
+    "distance": 0.06621492741212519,
+    "scale": 272.0,
+    "amplitude": 0.12
+  }
+]

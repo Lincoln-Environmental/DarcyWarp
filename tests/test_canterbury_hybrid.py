@@ -94,3 +94,29 @@ def test_probe_uses_original_cost_and_charges_budget():
     converged = Run(Quadratic())
     z = converged.optimise(np.array([2.3, 3.2]), "baseline")
     np.testing.assert_allclose(z, [3.0, 3.0], atol=1.0e-10, rtol=0.0)
+
+
+def test_saved_budgets_and_paired_draws():
+    import pandas as pd
+
+    from benchmark_results.canterbury_hybrid.hydraulics import ROOT
+
+    folder = ROOT / "results"
+    cal = pd.read_csv(folder / "calibration.csv")
+    matched = cal[cal.budget == "120 solves"]
+    count = matched[["forward", "tangent", "adjoint"]].sum(axis=1)
+    assert len(matched) == 22 and (count == 120).all()
+    assert cal.max_imbalance.max() < 1.0e-7 and cal.max_rms.max() < 1.0e-5
+    with (
+        np.load(folder / "original_rml_local.npz") as a,
+        np.load(folder / "original_rml_hybrid.npz") as b,
+        np.load(folder / "original_ies.npz") as ies,
+    ):
+        np.testing.assert_array_equal(a["prior"], b["prior"])
+        np.testing.assert_array_equal(a["targets"], b["targets"])
+        np.testing.assert_allclose(a["prior"], ies["x"][ies["indices"][0]], atol=1.0e-8)
+        assert a["targets"].shape == (16, 1461)
+    uq = pd.read_csv(folder / "uncertainty.csv")
+    assert (uq.max_imbalance < 1.0e-7).all() and (uq.max_rms < 1.0e-5).all()
+    rml = uq[uq.method.str.contains("rml")].groupby("method").tail(1)
+    assert (rml[["forward", "tangent", "adjoint"]].sum(axis=1) == 531).all()

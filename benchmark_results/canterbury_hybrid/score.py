@@ -60,11 +60,19 @@ def rmse(x):
 
 
 def scores(pred):
-    _, _, y, w, test = observations()
+    _, xy, y, w, test = observations()
     r = pred - y
+    _, ids, counts = np.unique(
+        xy[test] // 50, axis=0, return_inverse=True, return_counts=True
+    )
+    mse = np.bincount(ids, r[test] ** 2) / counts
+    outside = r[test][ids != counts.argmax()]
     return {
         "train_rmse": rmse(r[~test]),
         "holdout_rmse": rmse(r[test]),
+        "equal_block_rmse": np.sqrt(mse.mean()),
+        "outside_dense_rmse": rmse(outside),
+        "dense_rmse": np.sqrt(mse[counts.argmax()]),
         "bias": r[test].mean(),
         "train_sse": np.sum((w[~test] * r[~test]) ** 2),
     }
@@ -92,6 +100,7 @@ def calibration():
         calls = df[COST[:3]].sum(axis=1)
         assert np.all(np.diff(calls) > 0)
         for label, eligible in [
+            ("initial", calls == calls.iloc[0]),
             ("120 solves", calls <= 120),
             ("end", df.wall > 0),
             *[(str(s), df.wall <= s) for s in HORIZONS],
@@ -259,6 +268,37 @@ def robustness():
     return pd.DataFrame(rows)
 
 
+def ensemble_fields():
+    rows = []
+    c = case_data()
+    for kind in ("original", "fine"):
+        m = Pilots(c, kind)
+        methods = ["ies", "rml_local", "rml_hybrid"] if kind == "original" else ["ies"]
+        for method in methods:
+            stem = kind + "_" + method
+            with np.load(OUT / f"{stem}.npz") as saved:
+                if method == "ies":
+                    idx = saved["indices"][-1]
+                else:
+                    df = pd.read_csv(OUT / f"{stem}.csv")
+                    idx = df.groupby("member").phi.idxmin().to_numpy()
+                for i, x in enumerate(saved["x"][idx]):
+                    t = m.field(x)
+                    q = np.percentile(t, [5, 50, 95])
+                    rows.append(
+                        {
+                            "method": stem,
+                            "member": i,
+                            "t05": q[0],
+                            "t50": q[1],
+                            "t95": q[2],
+                            "lo_pct": 100 * np.mean(t == 100.0),
+                            "hi_pct": 100 * np.mean(t == 10000.0),
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
 def write(frame, name):
     frame.to_csv(OUT / f"{name}.csv", index=False, float_format="%.10g")
 
@@ -271,6 +311,7 @@ if __name__ == "__main__":
     write(calibration(), "calibration")
     write(fields(), "fields")
     write(robustness(), "robustness")
+    write(ensemble_fields(), "ensemble_fields")
     rows = []
     for stem in [
         "original_ies",

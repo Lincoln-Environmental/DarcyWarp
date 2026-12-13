@@ -1,0 +1,13 @@
+{
+  "source": "original_flat_baseline",
+  "sketch": {
+    "wall": 14.874353025999994,
+    "numerical": 13.065319351000198,
+    "peak_mib": 1258.12109375,
+    "forward": 1,
+    "adjoint": 13,
+    "tangent": 13
+  },
+  "members": 16,
+  "pairs": 12
+}

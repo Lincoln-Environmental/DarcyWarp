@@ -210,7 +210,7 @@ def maps():
     ax.set_ylabel("Net groundwater to rivers (million m³/day)")
     ax.grid(color="#e2e9ec")
     ax.set_title("Unvalidated fluxes   |   120 hydraulic solves")
-    ax.legend(loc="lower left", fontsize=8, frameon=False)
+    ax.legend(loc="upper right", fontsize=8, frameon=False)
     fig.subplots_adjust(left=0.02, right=0.98, bottom=0.16, top=0.89, wspace=0.23)
     fig.text(
         0.025,
