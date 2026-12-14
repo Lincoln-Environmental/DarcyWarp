@@ -1,75 +1,56 @@
 # ORC Hāwea groundwater model
 
-This is a conversion of Otago Regional Council’s published [3d_v1d MODFLOW-NWT model](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/tree/1e76483203312c3666c8fc54b441df96a1f33a8d/optimisation/final_opt_models/3d_v1d) and an independent calibration experiment. The three-layer model covers the Hāwea aquifer and Maungawera Valley on a 100 m grid. It has 32,436 active cells, 419 stream reaches, 534 well records and 375 active lake connections. One steady period and 258 transient weeks make up 1,807 steps.
+This is a conversion of Otago Regional Council’s published [3d_v1d MODFLOW-NWT model](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/tree/1e76483203312c3666c8fc54b441df96a1f33a8d/optimisation/final_opt_models/3d_v1d) and a DarcyWarp adjoint calibration using the full published observation record. The three-layer model covers the Hāwea aquifer and Maungawera Valley on a 100 m grid. It has 32,436 active cells, 419 stream reaches, 534 well records and 375 active lake connections. One steady period and 258 transient weeks make up 1,807 steps.
 
-[MF6 inputs](hawea-mf6.zip) · [DarcyWarp model](model.dw) · [Reproduction and assumptions](METHODS.md) · [Original licence](ORC-LICENSE.txt)
+[MF6 inputs](hawea-mf6.zip) · [DarcyWarp model](model.dw) · [Conversion details](METHODS.md) · [Original licence](ORC-LICENSE.txt)
 
-Both inputs retain the published conductivity field. Run the simulation from `model/mfsim.nam` with MODFLOW 6.6.2 or use `python run_dw.py` for the CPU benchmark. The supplied DarcyWarp runner uses a converged MF6 steady solution to initialise Newton iteration.
+Both baseline inputs retain the published conductivity field. Run the simulation from `model/mfsim.nam` with MODFLOW 6.6.2 or use `python run_dw.py` for the CPU benchmark. The supplied DarcyWarp runner uses a converged MF6 steady solution to initialise Newton iteration.
 
-## Which field should I use?
+## Five-year calibration
 
-**Keep the published conductivity field as the reference.** The full adjoint update reduced error on the early monitoring records by 27% but increased error in both annual forecasts. Halving the change in log conductivity improved pooled RMSE by 11% relative to the DarcyWarp baseline. Almost all of that gain came from one well. The archived NWT simulation still had the lowest pooled RMSE. The [full](results/temporal/experimental.dw), [half](results/temporal/experimental_half.dw) and [survey](results/spatial/experimental.dw) updates are experimental DarcyWarp files.
+**All 258 weeks enter one fit.** The [observation ledger](results/continuous/observations.csv) matches the names, values, groups and weights in ORC’s PEST file. Of 1,872 records, 1,568 head targets and six river exchanges carry positive weights. The other 35 heads and 263 seasonal summaries retain their original zero weights. There are no withheld dates or sites.
 
-The published NWT model already used this observation archive. Holding out data here tests the incremental benefit of a new field. Independent validation would require new observations. Neither calibration estimates a five-year trajectory jointly.
+[Download the fitted DW model](results/continuous/fitted.dw) · [Results by group, well and year](results/continuous/scores.csv) · [Trial steps](results/continuous/trials.csv) · [Method and reproduction](CONTINUOUS.md)
 
-## Forecasts and calibration
-
-All errors below are root mean square head errors in metres against field records. The baseline is the translated DarcyWarp model with the original K. Both experiments allowed a log K change in each active cell under a spatially correlated prior. Each fit took three robust Gauss–Newton updates with a discrete transient adjoint. The two fits started separately from the same model.
-
-| Experiment | Head readings | Baseline | Full update |
+| Measure | Archived NWT | DW before fit | DW fitted |
 | --- | ---: | ---: | ---: |
-| Early monitoring records used for fitting | 28 | 0.365 | 0.267 |
-| Later monitoring dates with weekly restarts | 50 | 0.428 | 0.382 |
-| Survey and monitoring records used for fitting | 42 | 2.349 | 2.325 |
-| Withheld survey locations | 12 | 3.050 | 3.048 |
-| Four following weeks at monitoring wells | 20 | 0.509 | 0.380 |
+| PEST data objective (φ) | 20.373 | 25.166 | 19.079 |
+| Regular monitoring heads, 1,020 readings, RMSE (m) | 0.336 | 0.429 | 0.300 |
+| Regular monitoring heads, mean simulated minus measured (m) | -0.017 | 0.169 | 0.003 |
+| All 1,568 positive-weight heads, RMSE (m) | 4.537 | 4.534 | 4.533 |
+| River contribution to φ, six targets | 0.667 | 0.816 | 0.655 |
 
-**Time split.** The [monitoring fit](results/temporal/iterations.csv) used ten early windows at up to three wells. [Ten later windows](results/temporal/scores.csv) included two additional wells. Each window starts from the preceding simulated state of the original field. This limits how far a changed K can affect the next reading.
+**The data objective fell 24.2% from the converted baseline.** It is the sum of squared weighted residuals, excluding the separate prior penalty of 0.083. Regular monitoring heads account for 94% of the reduction. G40/0366 alone accounts for 76%, with RMSE falling from 0.521 to 0.139 m. Monitoring RMSE improved at all five wells and in every July-to-June year compared with the DW baseline.
 
-### Did the change last a year?
+DW accepted two updates. The first reduced φ to 19.259 and the second to 19.079. The second also reduced the prior penalty from 0.122 to 0.083.
 
-Each of the two 52-week forecasts starts from the corresponding baseline DarcyWarp state and advances 364 steps without further resets. Every column below is scored against the same weekly measurements. The archived NWT column is a reference from the original continuous simulation. [All annual scores](results/temporal/annual_scores.csv) include signed errors, individual wells and the effect of dropping any one well from scoring.
+These scores measure **in-sample fit**. DW starts from the published conductivity field and adjusts conductivity in 32,436 active cells using 19 spatial patterns selected by the transient adjoint. Other model properties are fixed. ORC’s control file lists 135 parameters. The two calibrations share an observation record and use different parameterisations and optimisers. A lower score here does not demonstrate a better forecast.
 
-| Head RMSE in metres | Readings | Archived NWT | DW baseline | DW full | DW half |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| [Year 1](results/rollout.png), Jan 2018 to Jan 2019 | 260 | 0.347 | 0.449 | 0.455 | 0.391 |
-| [Year 2](results/rollout_year2.png), Jan 2019 to Jan 2020 | 260 | 0.355 | 0.448 | 0.487 | 0.408 |
-| Both years | 520 | 0.351 | 0.448 | 0.471 | 0.400 |
-| G40/0366 alone | 104 | 0.171 | 0.517 | 0.540 | 0.204 |
-| Other four wells | 416 | 0.383 | 0.429 | 0.453 | 0.435 |
-| Two wells omitted from the time fit | 208 | 0.409 | 0.495 | 0.508 | 0.501 |
+![Modelled and observed heads over the full calibration record](results/continuous/hydrographs.png)
 
-In [year 1](results/temporal/rollout_scores.csv), the full change overshot at G40/0366. Average signed error fell from +0.219 to +0.106 m. At G40/0366 it changed from +0.505 to −0.450 m. Despite the lower average bias, RMSE increased slightly in both groups of wells.
+### Where the remaining error sits
 
-After seeing those errors, we tried [half the change in log K](results/temporal/rollout_half_scores.csv). This is the geometric mean of the original and fitted K in each cell. Year 1 RMSE fell by 13% relative to the DW baseline.
+The same 32 records are dry in all three runs. The published rule assigns each the bottom of the model column minus 5 m. These records contribute **9.53**, or 49.9% of fitted φ. The prediction stays constant while a cell remains dry. Across all positive-weight head records, unweighted RMSE changed by less than 1 mm. The chart counts each record once, separating dry records from the survey and other head groups.
 
-We then kept both fields fixed for [year 2](results/temporal/rollout_half_year2_scores.csv). The half update reduced overall RMSE by 9% but increased error at each of the other four wells. The results point to a local correction for the head shift at G40/0366 during conversion. Resolving that bias is a higher priority than further tuning this update. Some annual dates overlap the short-window analysis.
+The six river exchanges have a smaller weighted contribution after fitting, but their unweighted RMSE rose from 26,906 to 27,552 m³/day. At period 115 the third reach group has a target of −49,939 m³/day. The fitted simulation gives +2,292 m³/day, still in the opposite direction.
 
-![Weekly observed heads compared with the original field and two updates](results/rollout.png)
+![Contributions to the PEST objective by observation group](results/continuous/contributions.png)
 
-### Did it transfer to different sites?
+### What the data constrain
 
-The source assigned a September 2011 survey to August 2019. We used each survey reading once as a proxy and excluded two dry locations. [The site fit](results/spatial/scores.csv) barely moved predictions at the twelve withheld survey locations. The forecast for the next four weeks improved, with only twenty readings. These outcomes give little evidence that conductivity away from monitored sites is well identified.
+The median cell’s log K standard deviation fell by **0.79%**. At the 95th percentile the reduction was 21.4%. Most cells remain close to their prior uncertainty. The first 8 [empirical orthogonal functions](results/continuous/regular_spectrum.csv) explain 93.4% of the standardised monitoring-head variance represented by the 19 directions. Cell uncertainties retain prior variance outside those directions. The reported head uncertainty propagates only those directions and omits structural and forcing errors.
 
-## What did the observations constrain?
+![Spatial changes in log conductivity and standard deviation](results/continuous/conductivity.png)
 
-The median reduction in marginal log K standard deviation was 0.102% for the monitoring fit and 0.056% for the survey fit. The strongest local reductions reached 12.5% and 7.0% respectively. The [monitoring](results/temporal/cell_k.csv.gz) and [survey](results/spatial/cell_k.csv.gz) tables contain all three layers. The maps below show the upper layer on identical scales.
+[Cell values and marginal uncertainties](results/continuous/cell_k.csv.gz) · [Variance by well and EOF](results/continuous/site_modes.png) · [EOF loadings](results/continuous/regular_modes.csv) · [Local sensitivity data](results/continuous/local.npz)
 
-![Upper layer conductivity changes, reductions in uncertainty and starting field](results/maps.png)
+### Numerical checks
 
-Four [empirical orthogonal functions](results/temporal/fitted_spectrum.csv) explained **93.3% of standardized head variance** across the 50 later monitoring records. The first alone accounted for 34.8%. These modes summarize how conductivity uncertainty affects several predictions together. The [survey experiment](results/spatial/fitted_spectrum.csv) needed nine modes to exceed 90%. All modes contribute to the prediction intervals.
+The [full-history directional derivative](results/continuous/direction.csv) agreed with central differences to a relative error of 5.4 × 10⁻⁶. The exported DW model passed [native balance and stream checks](results/continuous/balance.csv) for all 1,807 steps using fitted states as Newton guesses. A [separate run](results/continuous/start.csv) from the supplied steady seed through the first week had a maximum active head difference of 0.047 mm.
 
-![Shared variability of later predictions and cumulative EOF variance](results/eofs.png)
+[Earlier split-window experiments](SPLIT_WINDOWS.md) are separate diagnostics. Their holdouts were introduced for those tests and play no role in this calibration.
 
-At the first later date, [40 posterior samples](results/temporal/paired_draws.csv) propagated through DarcyWarp gave [correlations of 0.963 to 0.971](results/temporal/draw_check.csv) with the matching linearized predictions across the five wells. The RMS differences ranged from 0.028 to 0.084 m. This check tests local linearization at one date.
-
-The [nominal 80% intervals](results/temporal/predictions.csv) included 50 of 50 later readings and averaged 1.96 m wide. On average, the [assumed measurement error](results/temporal/variance_sources.csv) accounted for 91.2% of total predictive variance. The bands look conservative here. A [retrospective rescaling](results/temporal/rescaling.csv) using the first five later dates reduced mean interval width from 1.97 to 1.27 m on the next five dates. Both covered all 25 readings. Five dates per well give too little information to recommend a new error scale.
-
-These are local, conditional uncertainties around the fitted field. They hold the starting state, recharge, storage, boundary forcing and numerical model fixed. Time dependence between records, uncertainty in these inputs and the transfer discrepancies below could materially change longer-term prediction errors.
-
-![Later errors compared with nominal intervals](results/intervals.png)
-
-## Numerical transfer
+## Conversion checks before calibration
 
 The two stages of the translation have different error scales. Both CPU runs completed all 1,807 time steps. The maximum absolute MF6 water budget discrepancy was 0.0105%. Full [step diagnostics](results/balance.csv) and [weekly comparisons](results/weekly.csv) are included.
 
@@ -83,19 +64,11 @@ The two stages of the translation have different error scales. Both CPU runs com
 
 NWT and MF6 differed in wet or dry classification at about 23 cells per saved state on average. Those cell values are excluded from their head comparison. In [27 cells](results/large_differences.csv) their heads differed by over 20 m at least once, with a maximum of 30.58 m. Review these locations before local use.
 
-Against [1,020 regular readings](results/head_scores.csv), NWT had 0.336 m RMSE and both translated models had 0.429 m RMSE. The largest shift in mean head occurred at G40/0366, where MF6 averaged 0.568 m above NWT. Across all 1,603 head targets, 32 dry records were excluded. The remaining 1,571 include repeated survey assignments. Their pooled error is less informative for the monitoring wells.
+Against [1,020 regular readings](results/head_scores.csv), NWT had 0.336 m RMSE and both translated models had 0.429 m RMSE. The largest shift in mean head occurred at G40/0366, where MF6 averaged 0.568 m above NWT. The numerical transfer check excluded 32 dry records from the 1,603 head targets. The 1,571 remaining targets include repeated survey assignments. All 32 dry records contribute to the calibration objective above.
 
 The original budget showed curtailed pumping at one well on six saved dates. Using the requested rates throughout produced a 223.47 m error in the cell below that well at period index 128. Tapering extraction over the bottom 5% of convertible well cells reduced that particular error to 1.17 m. All six [realised pumping rates](results/abstraction.csv) were within 5% of NWT. This taper approximates the archived behaviour.
 
-[Horizontal face flows](results/upw_faces.csv) also show a remaining difference in how the two groundwater formulations weight saturated thickness. The imposed-stage stream conversion preserves exchange conductance. The [six river gain targets](results/river_targets.csv) were reserved for comparison and excluded from calibration. Some have large residuals in both models. For example, the third reach group at period 115 has a target of −49,939 m³/day against +1,303 in NWT and +143 in MF6 under the groundwater budget sign convention.
-
-![Observed heads at five wells and the archived and translated models](results/monitoring.png)
-
-## Adjoint and solver checks
-
-The largest relative discrepancy from central differences was 0.106% over 14 directional checks. These covered [three early windows](results/temporal/derivatives_prior.csv), [three windows with fitted K](results/temporal/derivatives_fitted.csv) and [the five-week site experiment](results/spatial/derivatives_fitted.csv) at two perturbation sizes. A separate [active pumping reduction check](results/reducing_well_gradient.csv) gave a relative error of 2.63 × 10⁻⁸.
-
-To make repeated CPU solves practical, the runner uses a sparse direct solve on the native DarcyWarp operator. A [single-step comparison](results/solver_check.csv) with the standard CPU iterative solve gave an RMSE of 4.54 × 10⁻⁸ m. The repository defaults are unchanged. The three exported fields reproduced the in-memory first-window heads exactly in [the time split](results/temporal/export_check.csv), [the half update](results/temporal/export_check_half.csv) and [the site split](results/spatial/export_check.csv).
+[Horizontal face flows](results/upw_faces.csv) also show a remaining difference in how the two groundwater formulations weight saturated thickness. The imposed-stage stream conversion preserves exchange conductance. The full calibration includes the [six river gain targets](results/river_targets.csv) with their PEST weights. Some have large residuals in both models. For example, the third reach group at period 115 has a target of −49,939 m³/day against +1,303 in NWT and +143 in MF6 under the groundwater budget sign convention.
 
 ## Data credit
 

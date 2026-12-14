@@ -43,9 +43,19 @@ def name(site):
     return "G40/" + site.rsplit("_", 1)[1]
 
 
-def water_levels(year=None):
+def water_levels(year=None, *, continuous=False):
     rollout = year is not None
-    if rollout:
+    if continuous:
+        data = pd.read_csv(ROOT / "continuous/observations.csv")
+        data = data[data.group.isin(["h_hf", "h_hf_riv"])]
+        filename = "continuous/hydrographs.png"
+        heading = "Hāwea   /   Five years of calibration data"
+        lines = [
+            ("archived", "NWT", SLATE),
+            ("baseline", "DW baseline", ORANGE),
+            ("fitted", "DW fitted", TEAL),
+        ]
+    elif rollout:
         data = forecasts(year)
         filename = "rollout.png" if year == 1 else "rollout_year2.png"
         heading = f"Year {year}  /  Weekly heads without state resets"

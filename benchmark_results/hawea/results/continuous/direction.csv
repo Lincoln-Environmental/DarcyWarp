@@ -1,0 +1,2 @@
+epsilon,adjoint_phi,finite_difference_phi,relative_error,projected_relative_l2
+0.0001,35.141286036,35.1414750064,5.37741718391e-06,9.39628156016e-06

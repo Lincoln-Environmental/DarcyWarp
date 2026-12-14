@@ -1,4 +1,6 @@
-# Reproducing the Hāwea experiment
+# Hāwea conversion and earlier split-window experiments
+
+For the continuous five-year calibration, see [the full-record method](CONTINUOUS.md). The split-window fits documented below were separate diagnostics.
 
 The prepared model represents the Otago Regional Council final **3d_v1d** Hāwea groundwater model. The baseline contains the published optimised hydraulic conductivities. Separate result folders hold fitted fields. All array, layer, row, column, stress period and time step indices in the tables are zero-based.
 
@@ -30,7 +32,7 @@ python check_reduction.py
 
 The MF6 input archive can be run independently. Recompiling `model.dw` assigns a new setup ID. A clean rebuild reproduced all stored values, forcing and step records and all other setup metadata. The `model.dw` file contains all forcing and geometry. The runner uses a converged MF6 pilot steady solution (`steady_seed.npz`) only as an initial guess for DarcyWarp's steady solve. It independently checks convergence, then advances every transient step with no external head updates. `restarts.npz` contains the selected prior DarcyWarp states so the fits can run without a full model rerun. Fresh files in `dw_output/` take precedence. The benchmark verified the pre-event segment up to period index 117 against the original requested-rate trajectory and continued the corrected run from that common fifth-step state. Across 118 saved states the maximum absolute difference was 5.69 × 10⁻¹⁴ m or less. The heads at the join matched exactly. See [the comparison by period](results/before_reduction.csv). The ordinary runner needs no such split. Keep the supplied states with their matching model. If you modify the physical inputs, rerun MF6 and DarcyWarp and regenerate the states before calibration.
 
-### Reproduce calibration and uncertainty
+### Reproduce the earlier split-window fits and uncertainty
 
 ```bash
 python fit.py temporal
@@ -93,7 +95,7 @@ To regenerate the figures after the validation and inverse runs, including all f
 - The CPU runner uses the native NPF 6.6.2 physics, device-routed SFR on the CPU and native NPFLinearization. A process-local context substitutes SuperLU for the iterative linear solve during this benchmark. It reconstructs the seven-point active-cell stencil by graph colouring, checks each new matrix against a separate native operator action, and checks the actual residual for each solve. Transpose factorizations are reused only within a single restored step. This shortcut is specific to the local stencil and fails on unexpected nonlocal routing derivatives. It changes no package defaults. Do not use that context concurrently with another solve in the same Python process.
 - Very large GHB conductances amplify floating-point cancellation in boundary fluxes. The DW final relative cell-imbalance tolerance is 2 × 10⁻⁶ with the independent acceptance check retained. `results/balance.csv` records DW relative imbalance and head residual alongside the MF6 signed volumetric budget percentage error. These quantities use different normalizations.
 
-## What is estimated
+## What the split-window experiments estimated
 
 1. Each active cell has a log multiplier on its isotropic hydraulic conductivity. A sparse matrix B maps 33,942 standard normal controls to natural log K changes. It includes independent cell variation (SD 0.12), a smooth component for each layer (SD 0.45) and one layer-wide component (SD 0.15). Gaussian basis functions have 500 m scale, centres on a 500 m grid and 1,500 m truncation. Each row is normalized for equal marginal variance. These are experiment assumptions. The prior marginal SD is about 0.49 log units. Elevations, lake forcing, recharge, storage and river properties remain fixed.
 2. The monitored-well experiment uses every 13th weekly period from index 1. It fits the first ten windows and tests the next ten. Each window starts at the last saved prior DW state, with the first window starting from steady state. Except in the first five-step window, the forward and reverse passes include the two remaining steps of the preceding week and the five steps to the saved head. This measures responses conditional on the baseline state. Two continuous forecasts start at the prior DW states in periods 130 and 182 respectively. Each advances 364 steps with no resets. The second year starts afresh to give all fields identical initial heads.

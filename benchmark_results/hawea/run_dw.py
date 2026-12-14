@@ -1,5 +1,6 @@
 """Full-grid DarcyWarp run and the forward kernel shared with the inverse run."""
 
+import argparse
 import csv
 import time
 from contextlib import contextmanager
@@ -8,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from DARCY_WARP_PACKAGE.mf6_import import _update_forcing
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
+from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
 from direct import cpu_direct
@@ -34,8 +36,8 @@ def saved_head(p):
     return h
 
 
-def setup():
-    model = PreparedSetup(path=Path("model.dw").resolve())
+def setup(path="model.dw"):
+    model = PreparedSetup(path=Path(path).resolve())
     m = model.model
     assert m.shape == (3, 235, 170) and m.active.sum() == 32436
     assert len(m.periods) == 259 and sum(len(x[1]) for x in m.periods) == 1807
@@ -67,9 +69,13 @@ def simulation(model, initial, hk):
     ):
         solver._mf6_newton_under_relaxation = m.newton_under_relaxation
 
-        def advance(p, s):
+        def advance(p, s, *, guess=None):
             nonlocal head, previous
             forcing, _ = reader.read(kper=p, kstp=s)
+            # Supplying a Newton guess must never overwrite the old head in storage.
+            initial_guess = (
+                head if guess is None else np.where(m.active, guess, m.initial)
+            )
             if previous is None:
                 solver.build_from_layers(
                     z_interfaces=m.interfaces,
@@ -77,7 +83,7 @@ def simulation(model, initial, hk):
                     ky_field=hk,
                     kz_field=hk,
                     active=m.active,
-                    initial_head=head,
+                    initial_head=initial_guess,
                     pass_through=m.pass_through,
                     **forcing,
                 )
@@ -85,7 +91,7 @@ def simulation(model, initial, hk):
                 _update_forcing(
                     solver=solver, forcing=forcing, previous=previous, previous_ghb=True
                 )
-                solver.update_initial_head(initial_head=head)
+                solver.update_initial_head(initial_head=initial_guess)
             previous = forcing
             transient, lengths = m.periods[p]
             kw = (
@@ -98,6 +104,10 @@ def simulation(model, initial, hk):
                 npf_cell_type=m.cell_type,
                 transient=transient,
                 npf_layout="dense",
+                # This benchmark uses the direct solver, so no graph is required.
+                npf_kcycle_controls=NPF662KCycleControls(
+                    levels=2, use_cuda_graph=False
+                ),
                 npf_final_relative_tolerance=2.0e-6,
                 acceptance_mode="independent",
                 return_info=True,
@@ -121,11 +131,14 @@ def simulation(model, initial, hk):
         yield solver, advance
 
 
-def full():
-    model = setup()
+def full(fitted=False):
+    model = setup("results/continuous/fitted.dw") if fitted else setup()
     m = model.model
     base = Path("dw_output")
-    base.mkdir(exist_ok=True)
+    if fitted:
+        base = base / "continuous"
+
+    base.mkdir(exist_ok=True, parents=True)
     start = time.time()
     with (
         simulation(model, steady_seed(), m.kx) as (_, advance),
@@ -145,4 +158,10 @@ def full():
 
 
 if __name__ == "__main__":
-    full()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fitted",
+        action="store_true",
+        help="run the five-year fitted setup and save under dw_output/continuous",
+    )
+    full(parser.parse_args().fitted)

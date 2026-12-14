@@ -14,20 +14,8 @@ from run_dw import setup
 from windows import design
 
 
-def export(which, half=False):
-    obs = design(which)
-    p = int(obs.nper.min())
-    obs = obs[(obs.nper == p) & (obs.split == "fit")]
-    out = Path("results") / which
-    src = setup()
+def write_setup(src, hk, target):
     m = src.model
-    logk = basis(m) @ np.load(out / "controls.npy")
-    if half:
-        logk *= 0.5
-    suffix = "_half" if half else ""
-    hk = m.kx.copy()
-    hk[m.active] *= np.exp(logk)
-    target = out / f"experimental{suffix}.dw"
     with TemporaryDirectory() as tmp, ZipFile("hawea-mf6.zip") as archive:
         model = Path(tmp) / "model"
         model.mkdir()
@@ -50,6 +38,24 @@ def export(which, half=False):
         np.testing.assert_array_equal(getattr(dst.model, name)[m.active], hk[m.active])
     for name in ("active", "interfaces", "ss", "sy", "initial", "cell_type"):
         np.testing.assert_array_equal(getattr(dst.model, name), getattr(m, name))
+    return dst
+
+
+def export(which, half=False):
+    obs = design(which)
+    p = int(obs.nper.min())
+    obs = obs[(obs.nper == p) & (obs.split == "fit")]
+    out = Path("results") / which
+    src = setup()
+    m = src.model
+    logk = basis(m) @ np.load(out / "controls.npy")
+    if half:
+        logk *= 0.5
+    suffix = "_half" if half else ""
+    hk = m.kx.copy()
+    hk[m.active] *= np.exp(logk)
+    target = out / f"experimental{suffix}.dw"
+    dst = write_setup(src, hk, target)
     baseline = evaluate(src, logk, obs, p, p)[0]
     check = evaluate(dst, np.zeros_like(logk), obs, p, p)[0]
     np.testing.assert_allclose(check, baseline, rtol=0, atol=1.0e-8)
