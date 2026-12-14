@@ -6,6 +6,12 @@ This is a conversion of Otago Regional Council’s published [3d_v1d MODFLOW-NWT
 
 Both baseline inputs retain the published conductivity field. Run the simulation from `model/mfsim.nam` with MODFLOW 6.6.2 or use `python run_dw.py` for the CPU benchmark. The supplied DarcyWarp runner uses a converged MF6 steady solution to initialise Newton iteration.
 
+## How much do the starting values matter?
+
+[Uniform and random starting values](BLANK.md) · [Methods and reproduction](BLANK_METHODS.md) · [100 starting sets](results/blank/starts.csv) · [Screening results](results/blank/screen.csv)
+
+The new comparison starts HK at 10 m/day, Sy at 0.10, Ss at 0.0001 per metre and recharge at 100% of the unscaled source. It restores the original 58 pilot locations and geological masks. Three of 100 random starts go through the same five-year adjoint fit. The [results](BLANK.md) distinguish the fit to the five calibration years from performance on 187 later readings.
+
 ## Later groundwater levels and abstraction impacts
 
 [Full assessment](ASSESSMENT.md) · [Methods and reproduction](ASSESSMENT_METHODS.md) · [Study report](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Final_report.pdf) · [Peer review](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Peer%20Review_Hawea%20GW%20Models_Final.pdf)

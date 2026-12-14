@@ -306,6 +306,9 @@ adjusts conductivity, riverbed conductance, recharge, storage and inflow.
 The [128-member assessment](benchmark_results/hawea/ASSESSMENT.md) compares
 adjoint and ensemble calibration, checks later groundwater levels against
 reconstructed inputs and estimates pumping effects on streams and bores.
+The [starting value experiment](benchmark_results/hawea/BLANK.md) resets
+the aquifer properties, screens 100 random parameter sets and recalibrates
+the three lowest-scoring starts on the original Hāwea zones.
 
 ### Run an ensemble benchmark
 
