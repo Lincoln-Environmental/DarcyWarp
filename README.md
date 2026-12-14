@@ -138,6 +138,11 @@ See [2D solver selection](source/capabilities.rst),
 [current 3D NPF GPU execution](source/npf_gpu_native.rst) for API and
 validation details. Transformed terrain is archived research, outside the maintained solver tree. See the [development archive](docs/DEVELOPMENT_ARCHIVE.md).
 
+## Heat transport
+
+Use `DARCY_WARP_PACKAGE.heat.DarcyHeat` for passive heat transport on accepted 2D and orthogonal 3D flow fields.
+The [heat guide](docs/heat.md) covers thermal inputs, steady and transient solves, energy budgets, and comparisons with the seasonal analytical solution and MODFLOW 6 GWE. Run `python -m examples.native_heat` for a working example.
+
 ## Native solute transport and particle tracking
 
 The `dev` package now includes conservative advection–dispersion transport,
