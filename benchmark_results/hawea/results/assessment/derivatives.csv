@@ -1,0 +1,2 @@
+n_steps,columns,n_draws,seconds,max_linear_error,max_J_difference,max_tail_difference
+1807,170,128,627.08573523,3.5285261119e-10,1.8189894035e-12,1.5916157281e-12

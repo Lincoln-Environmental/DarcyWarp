@@ -70,6 +70,8 @@ def scores(draws, obs, sigma):
                 idx = np.isfinite(actual)
                 if j:
                     idx &= np.arange(actual.shape[1]) == j - 1
+                if not idx.any():
+                    continue
                 rows.append(
                     {
                         "scenario": label,

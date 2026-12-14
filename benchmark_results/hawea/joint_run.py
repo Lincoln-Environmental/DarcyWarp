@@ -21,15 +21,58 @@ class Stepper:
         self.dom = d
         self.solver = Solves(d)
         self.stats = []
+        self.retries = []
 
     def advance(self, old, step, guess=None, tol=8.0e-11):
+        try:
+            return self._newton(old, step, guess, tol)
+        except ArithmeticError as error:
+            if not isinstance(error.args[0], tuple) or error.args[0][0] not in (
+                "step descent",
+                "step failure",
+            ):
+                raise
+        # Large changes in saturation sometimes defeat the Newton line search.
+        # Use shorter implicit durations only to construct starting guesses. The
+        # accepted step must solve the unmodified balance from the same old heads.
+        m = self.dom
+        original = m.seq[step]
+        p, s, factor = original
+        count = len(self.stats)
+        self.retries.append(step)
+        print("retry", step, p, flush=True)
+        try:
+            for levels in (
+                (0.25, 0.5),
+                (0.015625, 0.0625, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875),
+            ):
+                trial = old
+                try:
+                    for duration in levels:
+                        m.seq[step] = (
+                            p,
+                            s,
+                            (factor or m.model.dx * m.model.dy / 7.0) / duration,
+                        )
+                        trial, _ = self._newton(old, step, trial, tol)
+                        del self.stats[count:]
+                    m.seq[step] = original
+                    return self._newton(old, step, trial, tol)
+                except ArithmeticError:
+                    del self.stats[count:]
+            m.seq[step] = original
+            return self._newton(old, step, old, tol, limited=True)
+        finally:
+            m.seq[step] = original
+
+    def _newton(self, old, step, guess, tol, limited=False):
         m = self.dom
         h = old.copy() if guess is None else guess.copy()
         factor = None
         refresh = 0
         last = np.inf
         base = 0
-        for n in range(55):
+        for n in range(120 if limited else 55):
             d = m.evaluate(h, old, step)
             err = np.max(abs(d.rhs / d.diag))
             if err < tol and n:
@@ -51,6 +94,8 @@ class Stepper:
                 base = n
                 refresh += 1
             change = factor.solve(d.rhs)
+            if limited:
+                change *= min(1.0, 2.0 / max(1.0e-15, np.max(abs(change))))
             if n >= 10 or np.max(abs(change)) > 80:
                 start = np.linalg.norm(d.rhs / d.diag)
                 for power in range(14):
@@ -129,6 +174,7 @@ def forward(dom, tag=None, limit=None, tol=8e-11):
         "pred": out,
         "end": old,
         "trace": np.asarray(stepper.stats),
+        "retries": np.asarray(stepper.retries, dtype=int),
         "heads": np.asarray(gauge),
         "flux": np.asarray(flux),
         "elapsed": time.perf_counter() - start,
