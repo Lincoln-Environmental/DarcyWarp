@@ -64,6 +64,8 @@ The returned budget gives rates in W. The residual is storage minus advective in
 
 ## Reproduce the checks
 
+See the [analytical and MODFLOW 6 verification report](heat_validation.md) for refinement studies, transient storage differences and the limits of upstream advection.
+
 From the repository root with its dependencies installed, run
 
 ```sh
