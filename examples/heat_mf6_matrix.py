@@ -256,7 +256,7 @@ def field(shape, spacing, velocity, tin):
     return h, fixed, entries, (qx, qy, qz), source
 
 
-def front(executable, case):
+def front(executable, case, advection="upwind"):
     shape, spacing, episodes, phi, cs, ks, kw, initial = profile_case(case)
     nz, ny, nx = shape
     dx, dy, dz = spacing
@@ -281,7 +281,10 @@ def front(executable, case):
         native(fields[0][0]),
         {i: f[2] for i, f in enumerate(fields)},
     )
-    reference, water, _ = mf6_run(*case_args, dispersivity=alpha)
+    schemes = {"upwind": "UPSTREAM", "tvd": "TVD", "mf6_tvd": "TVD"}
+    reference, water, _ = mf6_run(
+        *case_args, dispersivity=alpha, scheme=schemes[advection]
+    )
     reference = reference[:, ::-1, ::-1]
     d = 0.0 if alpha is None else alpha * abs(episodes[0][2][0]) / phi
     props = HeatProperties(
@@ -291,7 +294,7 @@ def front(executable, case):
         saturated_conductivity=(1.0 - phi) * ks + phi * kw,
         dispersion_m2_s=d,
     )
-    solver = HeatSolver(grid, props, initial)
+    solver = HeatSolver(grid, props, initial, advection=advection)
     capacity = (phi * CW + (1.0 - phi) * cs) * dx * dy * dz
     temperatures = []
     budgets = []
@@ -310,7 +313,7 @@ def front(executable, case):
         h, fixed, _, q, source = f
         pos, neg = np.maximum(source, 0.0), np.maximum(-source, 0.0)
         coupled = prepare_native(
-            coupled, h, fixed, spacing, props, initial, episode, case
+            coupled, h, fixed, spacing, props, initial, episode, case, advection
         )
         for _ in range(nt):
             index = len(temperatures)
@@ -339,6 +342,9 @@ def front(executable, case):
             native_error.append(abs(np.sum(capacity * (current - initial)) - native_in))
             gross_input += CW * tin * np.sum(pos) * dt
     output = {
+        # Only the directional stencil in multidimensional flow differs from
+        # the selected GWE stencil. Still report the full difference there.
+        "matched_stencil": advection != "tvd" or case != "oblique",
         "direct": metrics(temperatures, reference),
         "head_max_m": float(max(head_errors)),
         "max_error_W": max(budgets),
@@ -358,8 +364,12 @@ def front(executable, case):
         )
         output["mf6_vs_exact"] = metrics(reference[-1].ravel(), exact)
         output["mf6_peak_rise_K"] = float(reference[-1].max() - 10.0)
-        # Diagnostic only. TVD is a different discretisation, not a parity target.
-        tvd, _, _ = mf6_run(*case_args, scheme="TVD")
+        output["coupled_peak_rise_K"] = float(current.max() - 10.0)
+        output["coupled_vs_exact"] = metrics(current.ravel(), exact)
+        if advection != "upwind":
+            tvd = reference
+        else:
+            tvd, _, _ = mf6_run(*case_args, scheme="TVD")
         output["mf6_tvd_peak_rise_K"] = float(tvd[-1].max() - 10.0)
         output["mf6_tvd_vs_exact"] = metrics(tvd[-1].ravel(), exact)
     return output
@@ -396,7 +406,9 @@ def hydro_model(shape, spacing, fixed, head, rate=0.0):
     return model
 
 
-def prepare_native(coupled, h, fixed, spacing, props, initial, episode, case):
+def prepare_native(
+    coupled, h, fixed, spacing, props, initial, episode, case, advection
+):
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
 
     with hydro_model(h.shape, spacing, fixed, h) as model:
@@ -405,7 +417,12 @@ def prepare_native(coupled, h, fixed, spacing, props, initial, episode, case):
         receipt = model.accepted_water_receipt(head=head, info=info)
     if coupled is None:
         bridge = DarcyHeat(
-            receipt, props, initial, time_unit_seconds=DAY, row_order="decreasing_y"
+            receipt,
+            props,
+            initial,
+            time_unit_seconds=DAY,
+            row_order="decreasing_y",
+            advection=advection,
         )
     else:
         bridge = coupled[0]
@@ -418,7 +435,7 @@ def native_step(coupled, dt, tin):
     return bridge.heat.temperature
 
 
-def native_storage(dt, steps, sy, ss, h0, q, target_heads, exact, reference):
+def native_storage(dt, steps, sy, ss, h0, q, target_heads, exact, reference, advection):
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
 
     shape = (1, 1, 1)
@@ -443,7 +460,11 @@ def native_storage(dt, steps, sy, ss, h0, q, target_heads, exact, reference):
             )
             if i == 0:
                 bridge = DarcyHeat(
-                    receipt, HeatProperties(N), 10.0, time_unit_seconds=DAY
+                    receipt,
+                    HeatProperties(N),
+                    10.0,
+                    advection=advection,
+                    time_unit_seconds=DAY,
                 )
             bridge.advance(receipt, injection_temperature=30.0)
             temperatures.append(bridge.heat.temperature.item())
@@ -451,7 +472,7 @@ def native_storage(dt, steps, sy, ss, h0, q, target_heads, exact, reference):
     if checks["npf_head_max_m"] > 1.0e-5:
         raise AssertionError(checks)
     if sy:
-        field_2d = storage_2d(dt, steps, sy, q)
+        field_2d = storage_2d(dt, steps, sy, q, advection)
         checks["unconfined_2d_vs_exact"] = metrics(
             field_2d, np.broadcast_to(exact[:, None, None, None], field_2d.shape)
         )
@@ -463,7 +484,7 @@ def native_storage(dt, steps, sy, ss, h0, q, target_heads, exact, reference):
     return np.array(temperatures), checks
 
 
-def storage_2d(dt, steps, sy, q):
+def storage_2d(dt, steps, sy, q, advection):
     """A 4x5 unconfined aquifer with uniform areal recharge and no drains."""
     from DARCY_WARP_PACKAGE import WarpDarcySolver
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
@@ -504,13 +525,14 @@ def storage_2d(dt, steps, sy, q):
                     10.0,
                     time_unit_seconds=DAY,
                     thickness_m=10.0,
+                    advection=advection,
                 )
             bridge.advance(receipt, injection_temperature=30.0)
             temperatures.append(bridge.heat.temperature)
     return np.stack(temperatures)
 
 
-def storage_case(executable, sy, steps):
+def storage_case(executable, sy, steps, advection="upwind"):
     """Warm injection, no extraction or conductive exchange. sy=0 selects confined."""
     duration = 20.0 * DAY
     dt = duration / steps
@@ -542,6 +564,7 @@ def storage_case(executable, sy, steps):
         h0,
         {0: [((0, 0, 0), rate, 30.0)]},
         storage=(sy, ss),
+        scheme="UPSTREAM" if advection == "upwind" else "TVD",
     )
     reference = reference.ravel()
     # GWE EST takes final water from saturation; start water from final minus storage.
@@ -552,7 +575,7 @@ def storage_case(executable, sy, steps):
         t += (30.0 - t) * CW * rate * dt / (matrix_capacity + CW * N * sat * 10.0)
         predicted.append(t)
     result, checks = native_storage(
-        dt, steps, sy, ss, h0, rate, heads, exact, reference
+        dt, steps, sy, ss, h0, rate, heads, exact, reference, advection
     )
     # Continuous-time EST limit for the ideal (unsmoothed) head trajectory.
     ratio = CW * added[-1] / (matrix_capacity + CW * w0)
@@ -584,8 +607,10 @@ def storage_case(executable, sy, steps):
 def check_front(case):
     if (
         case["head_max_m"] > 1.0e-8
-        or case["direct"]["max_K"] > 1.0e-6
-        or case["coupled"]["max_K"] > 1.0e-6
+        or (
+            case["matched_stencil"]
+            and max(case["direct"]["max_K"], case["coupled"]["max_K"]) > 1.0e-6
+        )
         or case["coupled_vs_direct"]["max_K"] > 1.0e-8
         or case["max_error_W"] > 1.0e-7
     ):
@@ -609,19 +634,24 @@ def check_storage(case):
         raise AssertionError(case)
 
 
-def compare(executable="mf6"):
+def compare(executable="mf6", advection="upwind"):
     version = subprocess.check_output([executable, "-v"], text=True).strip()
     fronts = {}
     for case in ("oblique", "gaussian", "vertical", "dispersion"):
-        fronts[case] = front(executable, case)
+        fronts[case] = front(executable, case, advection)
         check_front(fronts[case])
     storage = []
     for sy in (N, 0.15, 0.0):
         for count in (20, 80):
-            row = storage_case(executable, sy, count)
+            row = storage_case(executable, sy, count, advection)
             check_storage(row)
             storage.append(row)
-    return {"version": version, "fronts": fronts, "storage": storage}
+    return {
+        "version": version,
+        "advection": advection,
+        "fronts": fronts,
+        "storage": storage,
+    }
 
 
 if __name__ == "__main__":

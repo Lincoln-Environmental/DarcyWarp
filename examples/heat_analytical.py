@@ -100,7 +100,7 @@ def wetting(steps):
     return {"steps": steps, **errors(calculated, exact), "independent_energy_J": peak}
 
 
-def plume(count, steps=None):
+def plume(count, steps=None, *, advection="upwind"):
     """Unbounded Gaussian, 10 K amplitude, 1 m standard deviation, high cell Peclet number."""
     grid = StructuredGrid3D(count, 1, 1, x_faces=np.linspace(-16.0, 24.0, count + 1))
     x = grid.x_centres
@@ -111,11 +111,14 @@ def plume(count, steps=None):
         steps = count // 2
     dt = duration / steps
     initial = 10.0 * np.exp(-0.5 * x**2)
-    solver = HeatSolver(grid, HeatProperties(N), initial)
+    solver = HeatSolver(grid, HeatProperties(N), initial, advection=advection)
+    krylov = nonlinear = 0
     peak_budget = 0.0
     for _ in range(steps):
         report = solver.advance(dt, qx=q, inflow_temperatures={"xmin": 0.0})
         peak_budget = max(peak_budget, abs(report.error_w))
+        krylov += report.iterations
+        nonlinear += report.nonlinear_iterations
     value = solver.temperature.ravel()
     centre = np.average(x, weights=value)
     var = np.average((x - centre) ** 2, weights=value)
@@ -127,7 +130,13 @@ def plume(count, steps=None):
         * np.exp(-0.5 * (x - expected_centre) ** 2 / expected_var)
     )
     # Donor cell and backward Euler each add a term to the second moment.
-    predicted = expected_var + duration * (speed * dx + speed**2 * dt)
+    upwind = {}
+    if advection == "upwind":
+        predicted = expected_var + duration * (speed * dx + speed**2 * dt)
+        upwind = {
+            "predicted_variance_m2": predicted,
+            "discrete_variance_error_m2": abs(var - predicted),
+        }
     return {
         "cells": count,
         "dx_m": dx,
@@ -138,8 +147,9 @@ def plume(count, steps=None):
         "centroid_error_m": abs(centre - expected_centre),
         "variance_m2": var,
         "exact_variance_m2": expected_var,
-        "predicted_variance_m2": predicted,
-        "discrete_variance_error_m2": abs(var - predicted),
+        **upwind,
+        "mean_linear_iterations": krylov / steps,
+        "mean_nonlinear_iterations": nonlinear / steps,
         "peak_K": float(value.max()),
         "exact_continuous_peak_K": 10.0 / np.sqrt(expected_var),
         "relative_energy_change": abs(value.sum() / initial.sum() - 1.0),

@@ -11,6 +11,7 @@ import numpy as np
 import warp as wp
 
 from ._heat_geometry import Conduction
+from ._heat_tvd import ImplicitTVD
 from ._transport_core.transport.warp_krylov import WarpFGMRESWorkspace
 
 
@@ -37,7 +38,9 @@ class HeatBudget:
 
     Advective rates are measured relative to 0 °C. Outflow is a signed
     temperature times a positive withdrawal. For a transient step multiply
-    any rate by duration_s to get joules.
+    any rate by duration_s to get joules. Iterations count all Krylov
+    iterations in the step. nonlinear_iterations counts accepted Newton
+    updates. residual_w is the final equation residual in the L2 norm.
     """
 
     duration_s: float | None
@@ -49,6 +52,7 @@ class HeatBudget:
     error_w: float
     iterations: int
     residual_w: float
+    nonlinear_iterations: int = 0
 
     @property
     def error_j(self):
@@ -272,6 +276,10 @@ class HeatSolver:
     Cell arrays are (z, y, x), increasing upwards. The conductive law uses
     physical saturation. The water-equivalent inventory enters storage only.
     Separate inflow temperatures are required wherever water enters.
+    advection="tvd" uses an implicit van Leer face reconstruction. The
+    "mf6_tvd" option selects the strongest incoming neighbour. The
+    default "upwind" preserves the original linear scheme. All use the
+    same energy storage, conductivity, sources and boundary fluxes.
     """
 
     def __init__(
@@ -282,11 +290,15 @@ class HeatSolver:
         *,
         device="cpu",
         start_time_s=0.0,
+        advection="upwind",
+        maximum_nonlinear_iterations=30,
         restart=24,
         maximum_iterations=500,
         water_atol=1.0e-12,
         water_rtol=1.0e-10,
     ):
+        if advection not in ("upwind", "tvd", "mf6_tvd"):
+            raise ValueError("advection must be 'upwind', 'tvd' or 'mf6_tvd'")
         self.grid = grid
         self.device = wp.get_device(device)
         self.time_s = float(start_time_s)
@@ -358,6 +370,23 @@ class HeatSolver:
             device=self.device,
             restart=min(int(restart), grid.size),
         )
+
+        self._tvd = None
+        if advection != "upwind":
+            self._tvd = ImplicitTVD(
+                eq,
+                self.conduction.axis,
+                self.conduction.widths,
+                self._solver,
+                maximum_nonlinear_iterations,
+                mf6=advection == "mf6_tvd",
+            )
+
+    @property
+    def advection(self):
+        if self._tvd is None:
+            return "upwind"
+        return "mf6_tvd" if self._tvd.geometry.mf6 else "tvd"
 
     def _upload(self, field, dtype=wp.float64):
         return wp.array(
@@ -600,20 +629,24 @@ class HeatSolver:
             raise ValueError(
                 "Invalid coefficients or missing inflow / injection temperature"
             )
-        solve = self._solver.solve(
-            rhs=self._rhs,
-            initial=self._zero,
-            apply_operator=self._apply,
-            apply_preconditioner=self._precondition,
-            relative_tolerance=1.0e-11,
-            absolute_tolerance=1.0e-11,
-            maximum_iterations=self.maximum_iterations,
-        )
-        if not solve.converged:
-            raise RuntimeError(
-                f"Heat solve failed at {solve.iterations} iterations, residual {solve.residual} W"
+        if self._tvd is not None:
+            delta, iterations, residual, updates = self._tvd.solve(self)
+        else:
+            solve = self._solver.solve(
+                rhs=self._rhs,
+                initial=self._zero,
+                apply_operator=self._apply,
+                apply_preconditioner=self._precondition,
+                relative_tolerance=1.0e-11,
+                absolute_tolerance=1.0e-11,
+                maximum_iterations=self.maximum_iterations,
             )
-        delta = self._solver.solution
+            if not solve.converged:
+                raise RuntimeError(
+                    f"Heat solve failed at {solve.iterations} iterations, residual {solve.residual} W"
+                )
+            delta = self._solver.solution
+            iterations, residual, updates = solve.iterations, solve.residual, 0
         self._solver.vectors.linear_combination(
             self._temperature, 1.0, delta, 1.0, self._candidate
         )
@@ -636,8 +669,9 @@ class HeatSolver:
             float(boundary_w),
             float(applied),
             float(error),
-            solve.iterations,
-            solve.residual,
+            iterations,
+            residual,
+            updates,
         )
         # Each caller owns the input inventory until this commit. Cloning avoids
         # retaining a mutable hydraulic workspace in a later checkpoint.

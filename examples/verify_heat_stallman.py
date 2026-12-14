@@ -5,7 +5,7 @@ from DARCY_WARP_PACKAGE.heat import HeatProperties, HeatSolver
 from DARCY_WARP_PACKAGE.transport import StructuredGrid3D
 
 
-def seasonal_column(layers, steps, device="cpu"):
+def seasonal_column(layers, steps, device="cpu", *, advection="upwind"):
     """Compare the full temperature history with the periodic half-space solution."""
     period = 365.25 * 86400.0
     depth = 12.0
@@ -22,7 +22,7 @@ def seasonal_column(layers, steps, device="cpu"):
         return 12.0 + 6.0 * np.real(np.exp(exponent * depth_m + 1.0j * omega * time_s))
 
     initial = exact(-grid.z_centres, 0.0).reshape(grid.shape)
-    solver = HeatSolver(grid, props, initial, device=device)
+    solver = HeatSolver(grid, props, initial, device=device, advection=advection)
     peak, squared, imbalance = 0.0, 0.0, 0.0
     for step in range(1, steps + 1):
         t = period * step / steps

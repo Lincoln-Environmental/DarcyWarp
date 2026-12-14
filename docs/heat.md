@@ -40,7 +40,11 @@ $$
 
 The defaults are 0.35 dry and 2.2 saturated. The optional isotropic dispersion coefficient $D$ defaults to zero. Supply it in m²/s. The solver does not derive it from velocity. Porosity, solid capacity, both conductivities and dispersion may vary spatially. The default values illustrate the API and need site-specific review.
 
-The implicit finite-volume balance uses first-order upwind advection, harmonic normal resistances and one common flux per face. FP64 FGMRES solves for a temperature increment with diagonal preconditioning. Each step checks cell water balance, true linear residual and a separate global energy budget before committing. Failed steps leave the committed temperature unchanged. Temperature has no feedback on flow. Phase changes, vapour transport, latent heat and radiative exchange are excluded.
+The implicit finite-volume balance uses harmonic normal resistances and one shared flux per face. FP64 FGMRES solves for a temperature increment. Each step checks cell water balance, the equation residual and a separate global energy budget before committing. Failed steps leave the committed temperature unchanged. Temperature has no feedback on flow. Phase changes, vapour transport, latent heat and radiative exchange are excluded.
+
+## Choosing heat advection
+
+Pass `advection="tvd"` to `HeatSolver` or `DarcyHeat` for directional van Leer reconstruction. Choose `advection="mf6_tvd"` for the strongest-inflow rule used by MODFLOW 6 GWE. Both use an implicit nonlinear solve with backward Euler time integration. The default `advection="upwind"` retains the original first-order linear scheme. See the [TVD examples, accuracy and CPU timings](heat_tvd.md).
 
 ## Direct heat solver
 
@@ -69,7 +73,8 @@ See the [analytical and MODFLOW 6 verification report](heat_validation.md) for r
 From the repository root with its dependencies installed, run
 
 ```sh
-python -m pytest -q tests/test_heat.py
+python -m pytest -q tests/test_heat*.py
+python -m examples.verify_heat_tvd
 python -m examples.native_heat
 python -m examples.verify_heat_stallman
 python -m examples.verify_heat_gwe
