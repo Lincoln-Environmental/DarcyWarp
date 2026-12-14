@@ -76,7 +76,7 @@ def direct(method, i, fit=None):
         with np.load(folder / f"{i:03d}_choice.npz") as q:
             which = "corrected" if q["accept"] else "linear"
     else:
-        which = "ies16_2"
+        which = f"{method}16_2"
     with np.load(folder / f"{i:03d}_{which}.npz") as q:
         start, z = q["end"], q["z"]
     with np.load(WORK / "draws.npz") as d:
@@ -109,7 +109,7 @@ if __name__ == "__main__":
         weekly_centre()
     elif task == "fd":
         direction()
-    elif task in ("hybrid", "ies"):
+    elif task in ("hybrid", "ies", "global"):
         fit = Fit()
         for i in map(int, items):
             direct(task, i, fit)

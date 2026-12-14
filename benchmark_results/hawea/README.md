@@ -6,6 +6,16 @@ This is a conversion of Otago Regional Council’s published [3d_v1d MODFLOW-NWT
 
 Both baseline inputs retain the published conductivity field. Run the simulation from `model/mfsim.nam` with MODFLOW 6.6.2 or use `python run_dw.py` for the CPU benchmark. The supplied DarcyWarp runner uses a converged MF6 steady solution to initialise Newton iteration.
 
+## Later groundwater levels and abstraction impacts
+
+[Full assessment](ASSESSMENT.md) · [Methods and reproduction](ASSESSMENT_METHODS.md) · [Study report](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Final_report.pdf) · [Peer review](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Peer%20Review_Hawea%20GW%20Models_Final.pdf)
+
+The assessment uses the original five-year calibration and 289 later readings from five bores. For the first 52 weeks, the source files support reconstruction of all input groups. The 187 measurements in those weeks form the primary check. The later weeks require varying amounts of historical substitution.
+
+**The adjoint hybrid gave the best calibration fit at equal numbers of nonlinear calibration runs. The global ensemble smoother predicted later heads most accurately.** Across the first 52 weeks, RMSE was 0.395 m for the global smoother, 0.475 m for the 24-member hybrid and 0.504 m for the localised smoother. [Timing and fit](ASSESSMENT.md#calibration-and-prediction) distinguish the shared adjoint setup from the trajectories used to update each ensemble.
+
+The [128-member assessment](ASSESSMENT.md) includes parameter and forcing uncertainty, correlated errors, moraine sensitivity, pumping changes and recovery. Its reconstructed-input results supersede the repeated-year scenario below for comparison with later measurements.
+
 ## Joint five-year calibration
 
 [Joint DarcyWarp model](results/joint/fitted.dw) · [Joint MF6 model](results/joint/fitted-mf6.zip) · [Calibration method and checks](JOINT.md) · [Hybrid uncertainty and pumping impacts](HYBRID.md)
@@ -23,7 +33,7 @@ The gain in the overall fit comes from heads. The six river measurements fit sli
 
 ![Five-site head errors and riverbed conductance changes](results/joint/joint_fit.png)
 
-### What the hybrid ensemble adds
+### Earlier 16-member test with repeated inputs
 
 The nonlinear correction improved the fit in all 16 pairs. With the last forcing year repeated, the nominal 80% observation intervals captured only **159 of 289 later weekly heads (55%)**. Varying the historical forcing year gave 236 of 289 (82%). The same count occurs with fitted parameters held fixed. The four-year scenario was added after inspecting the initial forecast and uses historical stresses in place of actual later inputs.
 

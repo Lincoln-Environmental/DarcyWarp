@@ -303,8 +303,9 @@ MODFLOW 6 and DarcyWarp models and a continuous five-year adjoint calibration
 using the published PEST head and river targets. The
 [joint fit](benchmark_results/hawea/JOINT.md) uses preferred homogeneity and
 adjusts conductivity, riverbed conductance, recharge, storage and inflow.
-The [hybrid uncertainty analysis](benchmark_results/hawea/HYBRID.md) compares
-later heads, river exchange and pumping impacts.
+The [128-member assessment](benchmark_results/hawea/ASSESSMENT.md) compares
+adjoint and ensemble calibration, checks later groundwater levels against
+reconstructed inputs and estimates pumping effects on streams and bores.
 
 ### Run an ensemble benchmark
 

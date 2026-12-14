@@ -1,5 +1,7 @@
 # Hāwea hybrid uncertainty and pumping impacts
 
+The [follow-up assessment](ASSESSMENT.md) extends this 16-member experiment to 128 members, reconstructs later inputs and compares two nonlinear ensemble smoothers. Use that assessment for later head and pumping comparisons.
+
 [Joint calibration](JOINT.md) · [Member scores](results/joint/members.csv) · [Later heads](results/joint/later_scores.csv) · [Pumping impacts](results/joint/impacts.csv) · [EOF variance](results/joint/spectrum.csv)
 
 **All 16 nonlinear corrections improved the five-year calibration. The main limitation for later heads is the assumed forcing.** With the last year repeated, only 55.0% of the 289 later heads fall in the nominal 80% observation intervals. Changing the forcing year makes a much larger difference than the nonlinear correction. The pumping results below describe a paired scenario under specified stresses.
