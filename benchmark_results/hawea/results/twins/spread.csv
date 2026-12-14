@@ -1,0 +1,3 @@
+draw,parameters,effective_dimension,prior_rms_radius,linear_unbounded_rms_radius,empirical_rms_radius,median_initial_distance,median_chosen_distance,first_at_radius,first_worse_than_centre
+14,134,37.6384123389,11.5758369028,9.81639382162,0.308515002813,2.99918182533,1.19965768069,24,24
+34,134,39.6151011481,11.5758369028,9.71518907958,1.90195987366,2.99811051465,4.16427127403,24,0

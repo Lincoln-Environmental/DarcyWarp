@@ -12,6 +12,12 @@ Both baseline inputs retain the published conductivity field. Run the simulation
 
 The new comparison starts HK at 10 m/day, Sy at 0.10, Ss at 0.0001 per metre and recharge at 100% of the unscaled source. It restores the original 58 pilot locations and geological masks. Three of 100 random starts go through the same five-year adjoint fit. The [results](BLANK.md) distinguish the fit to the five calibration years from performance on 187 later readings.
 
+## How much does the starting field change the pumping response?
+
+[Paired uncertainty study](TWINS.md) · [Methods and reproduction](TWINS_METHODS.md) · [Pumping effects](results/twins/impacts.csv) · [Later levels](results/twins/scores.csv)
+
+The same 24 random perturbations are applied to each of draws 14 and 34. Each member runs a five-year calibration and four later scenarios. The study separates the effect of the starting field from local parameter spread and changes in reconstructed inputs. It checks coverage against the 187 later readings and compares drawdown and stream depletion for a 20% increase in requested pumping.
+
 ## Later groundwater levels and abstraction impacts
 
 [Full assessment](ASSESSMENT.md) · [Methods and reproduction](ASSESSMENT_METHODS.md) · [Study report](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Final_report.pdf) · [Peer review](https://github.com/Komanawa-Solutions-Ltd/Z22031HAW_hawea-model/blob/1e76483203312c3666c8fc54b441df96a1f33a8d/Peer%20Review_Hawea%20GW%20Models_Final.pdf)

@@ -4,7 +4,7 @@
 
 **The third-ranked start, draw 34, produced the best five-year calibration.** Its weighted data objective fell 12.7% below the uniform-start fit. Draw 14 gave the smallest error in the following year, just 7 mm below draw 34. Both predicted later levels more accurately than the uniform fit. The order at the start gave little guidance on the final ranking.
 
-I would carry draws **34 and 14** into the next uncertainty analysis. First check the elevations, screen assignments and repeated target values at G40/0008 and G40/0013. Those two bores account for the entire improvement in the calibration objective relative to the uniform start. The comparison below also shows why adopting a model solely on that objective would be risky.
+The [paired uncertainty analysis](TWINS.md) follows draws **34 and 14** and checks assigned cells, model elevations and repeated target values at G40/0008 and G40/0013. Those two bores account for the entire improvement in the calibration objective relative to the uniform start. The comparison below also shows why adopting a model solely on that objective would be risky.
 
 ![Weekly loss and original-time-step calibration and prediction errors](results/blank/multistart.png)
 

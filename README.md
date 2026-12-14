@@ -309,6 +309,9 @@ reconstructed inputs and estimates pumping effects on streams and bores.
 The [starting value experiment](benchmark_results/hawea/BLANK.md) resets
 the aquifer properties, screens 100 random parameter sets and recalibrates
 the three lowest-scoring starts on the original Hāwea zones.
+The [paired uncertainty study](benchmark_results/hawea/TWINS.md) follows
+two of those calibrations through 24 matched perturbations each, including
+a 20% pumping increase and checks at the original time resolution.
 
 ### Run an ensemble benchmark
 
