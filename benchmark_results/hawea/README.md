@@ -6,7 +6,30 @@ This is a conversion of Otago Regional Council’s published [3d_v1d MODFLOW-NWT
 
 Both baseline inputs retain the published conductivity field. Run the simulation from `model/mfsim.nam` with MODFLOW 6.6.2 or use `python run_dw.py` for the CPU benchmark. The supplied DarcyWarp runner uses a converged MF6 steady solution to initialise Newton iteration.
 
-## Five-year calibration
+## Joint five-year calibration
+
+[Joint DarcyWarp model](results/joint/fitted.dw) · [Joint MF6 model](results/joint/fitted-mf6.zip) · [Calibration method and checks](JOINT.md) · [Hybrid uncertainty and pumping impacts](HYBRID.md)
+
+The joint fit uses all five years of ORC observations. It adjusts conductivity, six riverbed conductances, recharge, specific yield, specific storage and net positive well inflow. Preferred homogeneity favours similar K across 61,956 horizontal neighbours while allowing sharp contrasts at inferred interfaces.
+
+| Measure | K only | Joint |
+| --- | ---: | ---: |
+| Weighted data objective φ | 19.079 | **18.639** |
+| Regular monitoring RMSE (m) | 0.300 | **0.292** |
+| RMS neighbour difference in natural log K | 0.2074 | **0.2027** |
+| River contribution to φ | 0.655 | 0.665 |
+
+The gain in the overall fit comes from heads. The six river measurements fit slightly worse. Recharge stays at its published lower bound of 0.50 and net positive well inflow at its upper bound of 1.20. An independent MF6 run reproduces the DW heads to 0.223 mm RMS over 259 saved states. Run the joint export with `python run_dw.py --joint`.
+
+![Five-site head errors and riverbed conductance changes](results/joint/joint_fit.png)
+
+### What the hybrid ensemble adds
+
+The nonlinear correction improved the fit in all 16 pairs. With the last forcing year repeated, the nominal 80% observation intervals captured only **159 of 289 later weekly heads (55%)**. Varying the historical forcing year gave 236 of 289 (82%). The same count occurs with fitted parameters held fixed. The four-year scenario was added after inspecting the initial forecast and uses historical stresses in place of actual later inputs.
+
+A 20% increase in requested abstraction over 86 weeks reduced mean net discharge to streams by **896 m³/day** in the repeated-year scenario. The largest median drawdown among the five monitoring sites was 43 mm at G40/0367. The [paired results and limitations](HYBRID.md#pumping-and-stream-depletion) include budget changes, finer-step checks and uncertainty intervals.
+
+## Five-year conductivity-only calibration
 
 **All 258 weeks enter one fit.** The [observation ledger](results/continuous/observations.csv) matches the names, values, groups and weights in ORC’s PEST file. Of 1,872 records, 1,568 head targets and six river exchanges carry positive weights. The other 35 heads and 263 seasonal summaries retain their original zero weights. There are no withheld dates or sites.
 

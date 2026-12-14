@@ -131,12 +131,13 @@ def simulation(model, initial, hk):
         yield solver, advance
 
 
-def full(fitted=False):
-    model = setup("results/continuous/fitted.dw") if fitted else setup()
+def full(fitted=False, *, joint=False):
+    variant = "joint" if joint else "continuous" if fitted else None
+    model = setup(f"results/{variant}/fitted.dw") if variant else setup()
     m = model.model
     base = Path("dw_output")
-    if fitted:
-        base = base / "continuous"
+    if variant:
+        base = base / variant
 
     base.mkdir(exist_ok=True, parents=True)
     start = time.time()
@@ -159,9 +160,16 @@ def full(fitted=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    choices = parser.add_mutually_exclusive_group()
+    choices.add_argument(
+        "--joint",
+        action="store_true",
+        help="run the joint fit and save under dw_output/joint",
+    )
+    choices.add_argument(
         "--fitted",
         action="store_true",
         help="run the five-year fitted setup and save under dw_output/continuous",
     )
-    full(parser.parse_args().fitted)
+    config = parser.parse_args()
+    full(config.fitted, joint=config.joint)

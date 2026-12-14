@@ -299,9 +299,12 @@ forecast checks, uncertainty scores and [reproduction instructions](benchmark_re
 ### Hāwea field example
 
 [ORC Hāwea](benchmark_results/hawea/README.md) includes the converted
-MODFLOW 6 and DarcyWarp models, continuous five-year adjoint calibration
-with the original PEST head and river targets, and conditional uncertainty. The
-transfer checks cover wet and dry cells, pumping reductions and river exchange.
+MODFLOW 6 and DarcyWarp models and a continuous five-year adjoint calibration
+using the published PEST head and river targets. The
+[joint fit](benchmark_results/hawea/JOINT.md) uses preferred homogeneity and
+adjusts conductivity, riverbed conductance, recharge, storage and inflow.
+The [hybrid uncertainty analysis](benchmark_results/hawea/HYBRID.md) compares
+later heads, river exchange and pumping impacts.
 
 ### Run an ensemble benchmark
 

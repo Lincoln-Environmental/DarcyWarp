@@ -105,7 +105,14 @@ class Domain:
                 f, _ = reader.read(kper=p, kstp=0)
             assert not f["bc_mask"].any()
             rhs = f["rhs"][self.active].copy()
+            recharge = rhs.copy()
+            injection = np.zeros_like(rhs)
+            abstraction = np.zeros_like(rhs)
             for cell, q in f["wel_entries"]:
+                if q > 0:
+                    injection[self.ids[cell]] += q
+                else:
+                    abstraction[self.ids[cell]] -= q
                 rhs[self.ids[cell]] += q
             well = np.array(
                 [
@@ -137,6 +144,9 @@ class Domain:
                 assert [v[0] for v in previous] == ([] if j in chains else [j - 1])
             self.stresses[p] = SimpleNamespace(
                 rhs=rhs,
+                recharge=recharge,
+                injection=injection,
+                abstraction=abstraction,
                 wells=well,
                 ids=well[:, 0].astype(int),
                 nodes=nodes,
