@@ -50,10 +50,10 @@ def weekly_means(d, z, end, scale, shifts):
     )
 
 
-def replay(draw):
+def replay(draw, cache=CACHE, folder=OUT):
     d = Design(domain(True))
-    with np.load(CACHE / f"fit_{draw}_000.npz") as fit:
-        z = fit["z"][int(fit["choice"])]
+    with np.load(cache / f"fit_{draw}_000.npz") as fit:
+        z = fit["picked"] if "picked" in fit else fit["z"][int(fit["choice"])]
         shifts = fit["shifts"]
     d.apply(z)
     a = trajectory(d.m, d.t, unpack=False, tol=TOL)
@@ -63,7 +63,7 @@ def replay(draw):
         for scale in (1.0, 1.2)
     ]
     np.savez_compressed(
-        OUT / f"fine_{draw}.npz",
+        folder / f"fine_{draw}.npz",
         z=z,
         pred=a["pred"],
         trace=a["trace"],

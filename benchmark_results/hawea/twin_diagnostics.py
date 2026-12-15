@@ -5,11 +5,12 @@ import pandas as pd
 
 from twin_collect import LABELS, SOURCE, array, save
 from twin_rml import RADII
+from twin_sensitivity import OUT
 
 SENSITIVE = ["h_g40_0008", "h_g40_0013", "h_g40_0039", "h_g40_0178"]
 
 
-def audit(d, m, y):
+def audit(d, m, y, folder=OUT):
     """Retain all targets in fitting. Show the contribution of dry-sensitive rows."""
     t = d.t
     wells = t.h.copy()
@@ -52,7 +53,7 @@ def audit(d, m, y):
                     "mean_phi": np.sum((e * t.w[ix]) ** 2, axis=1).mean(),
                 }
             )
-    save(rows, "survey_audit")
+    save(rows, "survey_audit", folder)
     ix = t.t.site.isin(SENSITIVE[:2]).to_numpy()
     assert ix.sum() == 16
     contrast = []
@@ -75,7 +76,7 @@ def audit(d, m, y):
                 "one_per_target_phi": (phi @ mult).mean(),
             }
         )
-    save(contrast, "survey_effect")
+    save(contrast, "survey_effect", folder)
 
 
 def spread(d, m, z, trials):

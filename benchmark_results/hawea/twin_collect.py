@@ -13,12 +13,12 @@ BASINS = ("14", "34", "both")
 RUNS = ("fixed", "fixed_pump", "inputs", "inputs_pump")
 
 
-def save(t, name):
-    pd.DataFrame(t).to_csv(OUT / (name + ".csv"), index=False, float_format="%.12g")
+def save(t, name, folder=OUT):
+    pd.DataFrame(t).to_csv(folder / (name + ".csv"), index=False, float_format="%.12g")
 
 
-def array(name):
-    with np.load(OUT / (name + ".npz")) as f:
+def array(name, folder=OUT):
+    with np.load(folder / (name + ".npz")) as f:
         return dict(f)
 
 
@@ -45,6 +45,33 @@ def raw_statistics(trace, closure, retries):
         "max_closure_m3_day": abs(closure).max(),
         "retries": int(retries),
     }
+
+
+def parameter_tables(d, m, x, folder=OUT):
+    parameters = np.stack([physical(d, row) for row in x])
+    values = pd.DataFrame(parameters, columns=d.names)
+    save(pd.concat([m[["draw", "member"]], values], axis=1), "parameters", folder)
+    p = []
+    for key, idx in split(m.draw.to_numpy()):
+        group = parameters[idx]
+        for j, name in enumerate(d.names):
+            v = group[:, j]
+            p.append(
+                {
+                    "group": key,
+                    "parameter": name,
+                    "p10": np.quantile(v, 0.1),
+                    "median": np.median(v),
+                    "p90": np.quantile(v, 0.9),
+                    "fraction_lower_bound": np.isclose(
+                        x[idx, j], d.lower[j], atol=1e-8, rtol=0
+                    ).mean(),
+                    "fraction_upper_bound": np.isclose(
+                        x[idx, j], d.upper[j], atol=1e-8, rtol=0
+                    ).mean(),
+                }
+            )
+    save(p, "parameter_ranges", folder)
 
 
 def collect(n=N):
@@ -169,30 +196,7 @@ def collect(n=N):
     np.savez_compressed(
         OUT / "ensemble.npz", draw=m.draw, member=m.member, scenarios=RUNS, z=x, **data
     )
-    parameters = np.stack([physical(d, row) for row in x])
-    values = pd.DataFrame(parameters, columns=d.names)
-    save(pd.concat([m[["draw", "member"]], values], axis=1), "parameters")
-    p = []
-    for key, idx in split(m.draw.to_numpy()):
-        group = parameters[idx]
-        for j, name in enumerate(d.names):
-            v = group[:, j]
-            p.append(
-                {
-                    "group": key,
-                    "parameter": name,
-                    "p10": np.quantile(v, 0.1),
-                    "median": np.median(v),
-                    "p90": np.quantile(v, 0.9),
-                    "fraction_lower_bound": np.isclose(
-                        x[idx, j], d.lower[j], atol=1e-8, rtol=0
-                    ).mean(),
-                    "fraction_upper_bound": np.isclose(
-                        x[idx, j], d.upper[j], atol=1e-8, rtol=0
-                    ).mean(),
-                }
-            )
-    save(p, "parameter_ranges")
+    parameter_tables(d, m, x)
     fits = []
     for key, idx in split(m.draw.to_numpy()):
         y = estimates[m["index"].to_numpy()[idx]]

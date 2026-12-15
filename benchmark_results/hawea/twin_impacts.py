@@ -61,7 +61,7 @@ def variation(data, values, source):
     return rows
 
 
-def convergence(data, values):
+def convergence(data, values, folder=OUT):
     n = len(data["draw"]) // 2
     truth = observed().iloc[:WEEKS].to_numpy()
     ok = np.isfinite(truth)
@@ -87,10 +87,10 @@ def convergence(data, values):
             for name, stat in statistics(values[key][use]).items():
                 row[key + "_" + name] = stat
         table.append(row)
-    save(table, "convergence")
+    save(table, "convergence", folder)
 
 
-def impacts(data):
+def impacts(data, folder=OUT):
     dates = observed().index[:WEEKS]
     records, overall, weeks, contrast = [], [], [], []
     for source, j in SOURCES.items():
@@ -136,10 +136,10 @@ def impacts(data):
                 )
         contrast.extend(variation(data, values, source))
         if source == "inputs":
-            convergence(data, values)
+            convergence(data, values, folder)
             draws = np.stack([response[k + "_mm"] for k in SITES], axis=2)
             sv = [
-                modes(a, names, dates, tag, folder=OUT)
+                modes(a, names, dates, tag, folder=folder)
                 for a, names, tag in [
                     (data["levels"][:, j], SITES, "heads"),
                     (draws, SITES, "drawdown"),
@@ -150,25 +150,25 @@ def impacts(data):
                     ),
                 ]
             ]
-            save(pd.concat(sv, ignore_index=True), "spectrum")
-    save(pd.concat(records, ignore_index=True), "member_impacts")
-    save(pd.concat(weeks, ignore_index=True), "weekly_impacts")
-    save(overall, "impacts")
-    save(contrast, "impact_variation")
+            save(pd.concat(sv, ignore_index=True), "spectrum", folder)
+    save(pd.concat(records, ignore_index=True), "member_impacts", folder)
+    save(pd.concat(weeks, ignore_index=True), "weekly_impacts", folder)
+    save(overall, "impacts", folder)
+    save(contrast, "impact_variation", folder)
 
 
-def fidelity(data):
+def fidelity(data, folder=OUT):
     rows = []
     w = pd.read_csv("results/blank/observations.csv").weight.to_numpy()[
         : data["noise"].shape[1]
     ]
-    fits = pd.read_csv(OUT / "members.csv")
-    trials = array("trials")
+    fits = pd.read_csv(folder / "members.csv")
+    trials = array("trials", folder) if "pred" not in data else data
     for draw in LABELS:
-        ref = array(f"fine_{draw}")
+        ref = array(f"fine_{draw}", folder)
         i = np.flatnonzero((data["draw"] == draw) & (data["member"] == 0))[0]
         np.testing.assert_array_equal(data["z"][i], ref["z"])
-        k = fits.loc[i, "index"]
+        k = i if "pred" in data else fits.loc[i, "index"]
         for source, j in SOURCES.items():
             for typ in ["raw_", ""]:
                 h = data[typ + "levels"][i]
@@ -196,4 +196,4 @@ def fidelity(data):
                         "peak_weekly_depletion_error_lps": abs(loss).max(),
                     }
                 )
-    save(rows, "fidelity")
+    save(rows, "fidelity", folder)

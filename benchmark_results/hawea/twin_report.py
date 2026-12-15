@@ -9,10 +9,10 @@ from blank_run import domain
 from joint_predictions import scores
 from joint_run import SITES
 from twin_collect import array, collect, save, split
-from twin_sensitivity import LABELS, SOURCE, WEEKS
+from twin_sensitivity import LABELS, OUT, SOURCE, WEEKS
 
 
-def residuals():
+def residuals(folder=OUT):
     """Historical errors at both fine-step point estimates. Later levels play no part."""
     obs = pd.read_csv(SOURCE / "observations.csv")
     obs = obs[obs.group.isin(["h_hf", "h_hf_riv"])].copy()
@@ -30,7 +30,7 @@ def residuals():
             }
         )
         errors[draw] = (r - r.mean()).to_numpy()
-    save(pd.concat([pd.DataFrame(v) for v in delivered]), "historical_errors")
+    save(pd.concat([pd.DataFrame(v) for v in delivered]), "historical_errors", folder)
     return errors
 
 
@@ -93,7 +93,7 @@ def discrepancy(draw, levels, errors, truth):
     return frame, pd.DataFrame(rows)
 
 
-def quantify(data, errors):
+def quantify(data, errors, folder=OUT):
     truth = observed().iloc[:WEEKS]
     runs = []
     points = []
@@ -166,14 +166,14 @@ def quantify(data, errors):
                         "bias_m": np.nanmean(e),
                     }
                 )
-    save(drift, "time_step_effect")
-    save(pd.concat(points, ignore_index=True), "weekly_heads")
+    save(drift, "time_step_effect", folder)
+    save(pd.concat(points, ignore_index=True), "weekly_heads", folder)
     table = pd.concat(runs, ignore_index=True)
-    save(table, "scores")
+    save(table, "scores", folder)
     print(table[table.site == "all"].round(4).to_string(index=False))
 
 
-def controls(data):
+def controls(data, folder=OUT):
     """K contrasts and the share of log-K variance associated with the centre."""
     d = Design(domain(False))
     ix = np.argwhere(d.m.active)
@@ -186,17 +186,15 @@ def controls(data):
     table["between_fraction"] = 1 - 0.5 * (
         table.sd_ln_hk_14**2 + table.sd_ln_hk_34**2
     ) / np.maximum(1.0e-30, table.sd_ln_hk_both**2)
-    from twin_sensitivity import OUT
-
     table.to_csv(
-        OUT / "conductivity.csv.gz",
+        folder / "conductivity.csv.gz",
         index=False,
         float_format="%.10g",
         compression={"method": "gzip", "mtime": 0},
     )
 
 
-def paired(data):
+def paired(data, folder=OUT):
     """Each paired comparison uses the same perturbations across starting fits."""
     truth = observed().iloc[:WEEKS].to_numpy()
     result = []
@@ -275,9 +273,9 @@ def paired(data):
                         "rmse_delta_q90_m": np.quantile(delta, 0.9),
                     }
                 )
-    save(blocks, "time_resampling")
-    save(result, "pair_resampling")
-    save(rows, "variance")
+    save(blocks, "time_resampling", folder)
+    save(result, "pair_resampling", folder)
+    save(rows, "variance", folder)
 
 
 def report():
