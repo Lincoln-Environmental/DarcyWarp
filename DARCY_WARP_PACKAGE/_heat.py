@@ -11,6 +11,7 @@ import numpy as np
 import warp as wp
 
 from ._heat_geometry import Conduction
+from ._heat_krylov import HeatGMRES, _block_sum, _reduce
 from ._heat_tvd import ImplicitTVD
 from ._transport_core.transport.warp_krylov import WarpFGMRESWorkspace
 
@@ -114,8 +115,13 @@ def _assemble(
     rhs: wp.array(dtype=wp.float64),
     diagonal: wp.array(dtype=wp.float64),
     flags: wp.array(dtype=wp.int32),
+    binding: wp.array(dtype=_Equation),
 ):
     i = wp.tid()
+    # Captured matrix actions reference this one stable address. The input
+    # arrays themselves remain owned by eq until the step finishes.
+    if i == 0:
+        binding[0] = eq
     rhs[i] = wp.float64(0.0)
     diagonal[i] = wp.float64(1.0)
     if eq.active[i] == 0:
@@ -173,11 +179,14 @@ def _assemble(
     diagonal[i] = diag
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False)
 def _operator(
-    eq: _Equation, x: wp.array(dtype=wp.float64), result: wp.array(dtype=wp.float64)
+    binding: wp.array(dtype=_Equation),
+    x: wp.array(dtype=wp.float64),
+    result: wp.array(dtype=wp.float64),
 ):
     i = wp.tid()
+    eq = binding[0]
     if eq.active[i] == 0:
         result[i] = x[i]
         return
@@ -204,17 +213,19 @@ def _jacobi(
     result[i] = x[i] / diagonal[i]
 
 
-@wp.kernel
-def _budget(
+_Totals = wp.types.vector(length=6, dtype=wp.float64)
+
+
+@wp.func
+def _budget_cell(
+    i: int,
     eq: _Equation,
     old: wp.array(dtype=wp.float64),
     delta: wp.array(dtype=wp.float64),
     updated: wp.array(dtype=wp.float64),
-    totals: wp.array(dtype=wp.float64),
 ):
-    i = wp.tid()
     if eq.active[i] == 0:
-        return
+        return _Totals()
     # Use the solved increment to avoid subtracting large nearly equal energies.
     storage = (
         _storage(eq, i) * delta[i]
@@ -237,20 +248,34 @@ def _budget(
             boundary += eq.heat_flux[f] * eq.area[f] - sign * (
                 _conduction(eq, f, updated) + eq.offsets[f]
             )
-    wp.atomic_add(totals, 0, storage)
-    wp.atomic_add(totals, 1, incoming)
-    wp.atomic_add(totals, 2, outgoing)
-    wp.atomic_add(totals, 3, boundary)
-    wp.atomic_add(totals, 4, eq.power[i])
-    wp.atomic_add(
-        totals,
-        5,
+    magnitude = (
         wp.abs(storage)
         + wp.abs(incoming)
         + wp.abs(outgoing)
         + wp.abs(boundary)
-        + wp.abs(eq.power[i]),
+        + wp.abs(eq.power[i])
     )
+    return _Totals(storage, incoming, outgoing, boundary, eq.power[i], magnitude)
+
+
+@wp.kernel(enable_backward=False)
+def _budget(
+    eq: _Equation,
+    old: wp.array(dtype=wp.float64),
+    delta: wp.array(dtype=wp.float64),
+    updated: wp.array(dtype=wp.float64),
+    blocks: int,
+    lanes: int,
+    partial: wp.array(dtype=wp.float64),
+):
+    tid = wp.tid()
+    block = tid // lanes
+    totals = _Totals()
+    first = block * 1024
+    for i in range(first + tid % lanes, wp.min(first + 1024, old.shape[0]), lanes):
+        totals += _budget_cell(i, eq, old, delta, updated)
+    for j in range(6):
+        _block_sum(totals[j], partial, j * blocks + block, lanes)
 
 
 @wp.kernel
@@ -280,6 +305,8 @@ class HeatSolver:
     "mf6_tvd" option selects the strongest incoming neighbour. The
     default "upwind" preserves the original linear scheme. All use the
     same energy storage, conductivity, sources and boundary fluxes.
+    linear_solver="auto" selects resident GMRES with optional graph capture
+    on CUDA and reference FGMRES on CPU. Set use_graph=False for eager launches.
     """
 
     def __init__(
@@ -291,6 +318,8 @@ class HeatSolver:
         device="cpu",
         start_time_s=0.0,
         advection="upwind",
+        linear_solver="auto",
+        use_graph=True,
         maximum_nonlinear_iterations=30,
         restart=24,
         maximum_iterations=500,
@@ -301,6 +330,10 @@ class HeatSolver:
             raise ValueError("advection must be 'upwind', 'tvd' or 'mf6_tvd'")
         self.grid = grid
         self.device = wp.get_device(device)
+        if linear_solver == "auto":
+            linear_solver = "resident" if self.device.is_cuda else "reference"
+        if linear_solver not in ("resident", "reference"):
+            raise ValueError("linear_solver must be 'auto', 'resident' or 'reference'")
         self.time_s = float(start_time_s)
         self.maximum_iterations = int(maximum_iterations)
         self.water_atol, self.water_rtol = float(water_atol), float(water_rtol)
@@ -313,6 +346,7 @@ class HeatSolver:
         self.model = self.conduction.model
         eq = _Equation()
         self.eq = eq
+        self._binding = wp.empty(1, dtype=_Equation, device=self.device)
         for name, source in (
             ("active", "active"),
             ("faces", "cell_faces"),
@@ -351,8 +385,13 @@ class HeatSolver:
         self._rhs = wp.empty_like(self._zero)
         self._diagonal = wp.empty_like(self._zero)
         self._candidate = wp.empty_like(self._zero)
-        self._flags = wp.zeros(1, dtype=wp.int32, device=self.device)
+        # Combine geometry and assembly validation in one small readback.
+        self._flags = wp.zeros(2, dtype=wp.int32, device=self.device)
+        self._direct = None
         self._totals = wp.zeros(6, dtype=wp.float64, device=self.device)
+        self._blocks = (grid.size + 1023) // 1024
+        self._lanes = 256 if self.device.is_cuda else 1
+        self._partial = wp.empty(6 * self._blocks, dtype=wp.float64, device=self.device)
         self._side_indices = {}
         self._boundary = wp.empty(
             self.model.n_faces, dtype=wp.float64, device=self.device
@@ -363,13 +402,19 @@ class HeatSolver:
         eq.power = wp.empty_like(self._zero)
         self._water = None
         self.last_budget = None
-        self._solver = WarpFGMRESWorkspace(
-            size=grid.size,
-            dtype=np.float64,
-            active=eq.active,
-            device=self.device,
-            restart=min(int(restart), grid.size),
-        )
+        restart = min(int(restart), grid.size)
+        if linear_solver == "resident":
+            self._solver = HeatGMRES(
+                size=grid.size, device=self.device, restart=restart, use_graph=use_graph
+            )
+        else:
+            self._solver = WarpFGMRESWorkspace(
+                size=grid.size,
+                dtype=np.float64,
+                active=eq.active,
+                device=self.device,
+                restart=restart,
+            )
 
         self._tvd = None
         if advection != "upwind":
@@ -381,6 +426,37 @@ class HeatSolver:
                 maximum_nonlinear_iterations,
                 mf6=advection == "mf6_tvd",
             )
+
+    @property
+    def linear_solver(self):
+        return "resident" if isinstance(self._solver, HeatGMRES) else "reference"
+
+    @property
+    def graph_status(self):
+        return getattr(self._solver, "graph_status", "disabled")
+
+    def _solve_increment(
+        self, rhs, operator, precondition, relative, absolute, norm=None
+    ):
+        if self.linear_solver == "resident":
+            return self._solver.solve_zero(
+                rhs,
+                operator,
+                precondition,
+                relative,
+                absolute,
+                self.maximum_iterations,
+                norm,
+            )
+        return self._solver.solve(
+            rhs=rhs,
+            initial=self._zero,
+            apply_operator=operator,
+            apply_preconditioner=precondition,
+            relative_tolerance=relative,
+            absolute_tolerance=absolute,
+            maximum_iterations=self.maximum_iterations,
+        )
 
     @property
     def advection(self):
@@ -458,7 +534,7 @@ class HeatSolver:
         wp.launch(
             _operator,
             self.grid.size,
-            inputs=[self.eq, source, destination],
+            inputs=[self._binding, source, destination],
             device=self.device,
         )
 
@@ -469,6 +545,32 @@ class HeatSolver:
             inputs=[self._diagonal, source, destination],
             device=self.device,
         )
+
+    def _constant_rates(self, rates):
+        # Fill scalar forcings on the device. Allocate lazily so a native
+        # device water packet never needs duplicate rate fields.
+        if self._direct is None:
+            flow = wp.empty_like(self._boundary)
+            sources = (wp.empty_like(self._zero), wp.empty_like(self._zero))
+            fields = []
+            first = 0
+            for name in ("qx", "qy", "qz"):
+                last = first + getattr(self.model, name).size
+                opened = self.model._open_face[first:last].all()
+                fields.append((flow[first:last], opened, "Flow through a masked face"))
+                first = last
+            for data in sources:
+                fields.append((data, self.grid.active.all(), "Source in a masked cell"))
+            self._direct = fields, (flow, *sources)
+        fields, packet = self._direct
+        for (target, opened, message), value in zip(fields, rates):
+            rate = float(value)
+            if not np.isfinite(rate):
+                raise ValueError("Discharge and source rates must be finite")
+            if rate != 0.0 and not opened:
+                raise ValueError(message)
+            target.fill_(rate)
+        return packet
 
     def advance(
         self,
@@ -501,19 +603,32 @@ class HeatSolver:
         end = start if water_end is None else self._cell(water_end, "water_end")
         if duration_s is None and water_end is not None:
             raise ValueError("Steady flow cannot specify a water change")
-        parts = []
-        for name, values in (("qx", qx), ("qy", qy), ("qz", qz)):
-            parts.append(_field(values, getattr(self.model, name).shape, name).ravel())
-        flow = np.concatenate(parts)
-        if np.any(flow[~self.model._open_face] != 0):
-            raise ValueError("Flow through a masked face")
-        injected = _field(injection, self.grid.shape, "injection")
-        extracted = _field(extraction, self.grid.shape, "extraction")
-        if np.any(injected[~self.grid.active]) or np.any(extracted[~self.grid.active]):
-            raise ValueError("Source in a masked cell")
-        if duration_s is None:
-            self._check_steady(
-                flow, injected, thermal.get("temperature_boundaries") or {}
+        rates = (qx, qy, qz, injection, extraction)
+        if duration_s is not None and all(np.ndim(rate) == 0 for rate in rates):
+            packet = self._constant_rates(rates)
+        else:
+            parts = []
+            for name, values in (("qx", qx), ("qy", qy), ("qz", qz)):
+                parts.append(
+                    _field(values, getattr(self.model, name).shape, name).ravel()
+                )
+            flow = np.concatenate(parts)
+            if np.any(flow[~self.model._open_face] != 0):
+                raise ValueError("Flow through a masked face")
+            injected = _field(injection, self.grid.shape, "injection")
+            extracted = _field(extraction, self.grid.shape, "extraction")
+            if np.any(injected[~self.grid.active]) or np.any(
+                extracted[~self.grid.active]
+            ):
+                raise ValueError("Source in a masked cell")
+            if duration_s is None:
+                self._check_steady(
+                    flow, injected, thermal.get("temperature_boundaries") or {}
+                )
+            packet = (
+                self._upload(flow),
+                self._upload(injected.ravel()),
+                self._upload(extracted.ravel()),
             )
         theta = None if theta_end is None else self._cell(theta_end, "theta_end")
         return self._step(
@@ -521,9 +636,7 @@ class HeatSolver:
             start,
             end,
             theta,
-            self._upload(flow),
-            self._upload(injected.ravel()),
-            self._upload(extracted.ravel()),
+            *packet,
             **thermal,
         )
 
@@ -615,10 +728,13 @@ class HeatSolver:
                 self._rhs,
                 self._diagonal,
                 self._flags,
+                self._binding,
             ],
             device=self.device,
         )
-        flags = int(self._flags.numpy()[0])
+        flags, invalid_geometry = self._flags.numpy()
+        if invalid_geometry:
+            raise ValueError("Invalid thermal face geometry or conductivity")
         if flags & 1:
             raise ValueError("Water inventory discontinuity between heat steps")
         if flags & 2:
@@ -632,14 +748,8 @@ class HeatSolver:
         if self._tvd is not None:
             delta, iterations, residual, updates = self._tvd.solve(self)
         else:
-            solve = self._solver.solve(
-                rhs=self._rhs,
-                initial=self._zero,
-                apply_operator=self._apply,
-                apply_preconditioner=self._precondition,
-                relative_tolerance=1.0e-11,
-                absolute_tolerance=1.0e-11,
-                maximum_iterations=self.maximum_iterations,
+            solve = self._solve_increment(
+                self._rhs, self._apply, self._precondition, 1.0e-11, 1.0e-11
             )
             if not solve.converged:
                 raise RuntimeError(
@@ -650,12 +760,27 @@ class HeatSolver:
         self._solver.vectors.linear_combination(
             self._temperature, 1.0, delta, 1.0, self._candidate
         )
-        self._totals.zero_()
         wp.launch(
             _budget,
-            self.grid.size,
-            inputs=[eq, self._temperature, delta, self._candidate, self._totals],
+            self._blocks * self._lanes,
+            inputs=[
+                eq,
+                self._temperature,
+                delta,
+                self._candidate,
+                self._blocks,
+                self._lanes,
+                self._partial,
+            ],
             device=self.device,
+            block_dim=256,
+        )
+        wp.launch(
+            _reduce,
+            6 * self._lanes,
+            inputs=[self._partial, self._blocks, self._lanes, self._totals],
+            device=self.device,
+            block_dim=256,
         )
         storage, incoming, outgoing, boundary_w, applied, scale = self._totals.numpy()
         error = storage - (incoming - outgoing + boundary_w + applied)
@@ -675,7 +800,8 @@ class HeatSolver:
         )
         # Each caller owns the input inventory until this commit. Cloning avoids
         # retaining a mutable hydraulic workspace in a later checkpoint.
-        self._water = wp.clone(end)
+        if end is not self._water:
+            self._water = wp.clone(end)
         self._temperature, self._candidate = self._candidate, self._temperature
         if duration_s is not None:
             self.time_s += duration_s

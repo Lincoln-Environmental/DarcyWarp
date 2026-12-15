@@ -155,7 +155,6 @@ def _defect(
 @wp.kernel
 def _add_jacobian(
     g: _Grid,
-    flow: wp.array(dtype=wp.float64),
     terms: wp.array(dtype=wp.vec3d),
     x: wp.array(dtype=wp.float64),
     result: wp.array(dtype=wp.float64),
@@ -171,7 +170,9 @@ def _add_jacobian(
             donor = g.left[face]
             receiver = g.right[face]
             back = 2 * g.axis[face]
-            if flow[face] < wp.float64(0.0):
+            # Both limiter derivatives are nonnegative before multiplication
+            # by cw*q. Their sign carries the current direction across replays.
+            if weights[1] < wp.float64(0.0) or weights[2] < wp.float64(0.0):
                 donor = g.right[face]
                 receiver = g.left[face]
                 back += 1
@@ -218,6 +219,9 @@ class ImplicitTVD:
         self.delta = workspace.vectors.zeros()
         self.trial = workspace.vectors.zeros()
         self.residual = workspace.vectors.zeros()
+        # Candidate and trial temperatures rotate on commit. A captured
+        # preconditioner must never write through one of those old addresses.
+        self.action = workspace.vectors.zeros()
 
     def _evaluate(self, heat, delta):
         heat._apply(delta, self.residual)
@@ -253,19 +257,19 @@ class ImplicitTVD:
             wp.launch(
                 _add_jacobian,
                 x.size,
-                inputs=[self.geometry, heat.eq.flow, self.terms, x, result],
+                inputs=[self.geometry, self.terms, x, result],
                 device=self.device,
             )
 
         def precondition(x, result):
             # Two upwind Jacobi sweeps pass information across one face
-            # without a reduction. The candidate buffer is unused until commit.
+            # without a reduction.
             heat._precondition(x, result)
-            heat._apply(result, heat._candidate)
+            heat._apply(result, self.action)
             wp.launch(
                 _correct,
                 x.size,
-                inputs=[heat._diagonal, x, heat._candidate, result],
+                inputs=[heat._diagonal, x, self.action, result],
                 device=self.device,
             )
 
@@ -288,14 +292,13 @@ class ImplicitTVD:
                 )
             # Tighter inner solves near the root. Each accepted trial refreshes
             # both fluxes and derivatives at the new temperature.
-            step = solver.solve(
-                rhs=self.residual,
-                initial=heat._zero,
-                apply_operator=apply_jacobian,
-                apply_preconditioner=precondition,
-                relative_tolerance=min(0.03, 0.1 * np.sqrt(norm / initial)),
-                absolute_tolerance=0.25 * target,
-                maximum_iterations=heat.maximum_iterations,
+            step = heat._solve_increment(
+                self.residual,
+                apply_jacobian,
+                precondition,
+                min(0.03, 0.1 * np.sqrt(norm / initial)),
+                0.25 * target,
+                norm,
             )
             iterations += step.iterations
             if not step.converged:

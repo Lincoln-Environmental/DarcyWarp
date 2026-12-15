@@ -127,10 +127,7 @@ def oblique(count, advection):
     }
 
 
-def transient_cost():
-    """One warmed CPU run per scheme. Exclude setup, JIT and field export."""
-    from time import perf_counter
-
+def transient_problem():
     grid = StructuredGrid3D(
         48, 24, 12, x_faces=np.arange(49), y_faces=np.arange(25), z_faces=np.arange(13)
     )
@@ -145,6 +142,14 @@ def transient_cost():
         "qz": 3.0e-6,
         "inflow_temperatures": {"xmin": 10.0, "ymax": 10.0, "zmin": 10.0},
     }
+    return grid, initial, options
+
+
+def transient_cost():
+    """One warmed CPU run per scheme. Exclude setup, JIT and field export."""
+    from time import perf_counter
+
+    grid, initial, options = transient_problem()
     data = {}
     for mode in ("upwind", "tvd", "mf6_tvd"):
         model = HeatSolver(
@@ -196,7 +201,7 @@ def jacobian():
         wp.launch(
             _add_jacobian,
             g.size,
-            inputs=[tvd.geometry, solver.eq.flow, tvd.terms, x, y],
+            inputs=[tvd.geometry, tvd.terms, x, y],
             device=solver.device,
         )
         exact = y.numpy().copy()

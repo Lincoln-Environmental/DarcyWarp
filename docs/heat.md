@@ -40,7 +40,11 @@ $$
 
 The defaults are 0.35 dry and 2.2 saturated. The optional isotropic dispersion coefficient $D$ defaults to zero. Supply it in m²/s. The solver does not derive it from velocity. Porosity, solid capacity, both conductivities and dispersion may vary spatially. The default values illustrate the API and need site-specific review.
 
-The implicit finite-volume balance uses harmonic normal resistances and one shared flux per face. FP64 FGMRES solves for a temperature increment. Each step checks cell water balance, the equation residual and a separate global energy budget before committing. Failed steps leave the committed temperature unchanged. Temperature has no feedback on flow. Phase changes, vapour transport, latent heat and radiative exchange are excluded.
+The implicit finite-volume balance uses harmonic normal resistances and one shared flux per face. An FP64 Krylov solver computes a temperature increment. Each step checks cell water balance, the equation residual and a separate global energy budget before committing. Failed steps leave the committed temperature unchanged. Temperature has no feedback on flow. Phase changes, vapour transport, latent heat and radiative exchange are excluded.
+
+## Warp execution
+
+CUDA selects resident FP64 GMRES and requests conditional graph replay by default. CPU retains reference FGMRES. Set `linear_solver="resident"` to exercise the new path on CPU, `linear_solver="reference"` to select the original solver, or `use_graph=False` to disable capture. See the [benchmark and verification results](heat_gpu.md).
 
 ## Choosing heat advection
 
