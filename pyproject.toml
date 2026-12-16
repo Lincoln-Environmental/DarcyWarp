@@ -13,7 +13,8 @@ dependencies = ["numpy", "scipy", "pandas", "warp-lang==1.17.0", "nvtx"]
 
 [project.optional-dependencies]
 mf6 = ["flopy"]
-test = ["pytest", "flopy", "filelock>=3"]
+grid = ["shapely>=2"]
+test = ["shapely>=2", "pytest", "flopy", "filelock>=3"]
 
 [tool.setuptools.dynamic]
 version = {attr = "DARCY_WARP_PACKAGE.__version__"}

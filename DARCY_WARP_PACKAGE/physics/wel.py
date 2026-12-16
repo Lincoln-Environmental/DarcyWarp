@@ -321,7 +321,7 @@ def attach_accepted_source_state(*, model, head, info, dt, entries, budgets, sou
         raw = getattr(model, '_volumetric_source', None)
         recharge = getattr(model, '_recharge_rate', None)
         source_inputs = own_source_inputs(volumetric=raw, recharge=recharge,
-            volumetric_factor=1., recharge_factor=1., cell_area=model.dx * getattr(model, 'dy', model.dx),
+            volumetric_factor=1., recharge_factor=1., cell_area=model._plan_area,
             copy_arrays=raw is not None and np.shares_memory(raw, model._rhs))
     state = AcceptedWellState(head_bytes=head_bytes, shape=tuple(shape), rate_bytes=rates.tobytes(),
         budgets=owned_budgets, dt=None if dt is None else float(dt), cell_bytes=cells.tobytes(),
@@ -485,4 +485,4 @@ def own_source_inputs(*, volumetric, recharge, volumetric_factor, recharge_facto
             owned.setflags(write=False)
         fields.append((name, owned))
     return (*fields, ('volumetric_factor', float(volumetric_factor)),
-        ('recharge_factor', float(recharge_factor)), ('cell_area', float(cell_area)))
+        ('recharge_factor', float(recharge_factor)), ('cell_area', float(cell_area) if np.ndim(cell_area) == 0 else cell_area))

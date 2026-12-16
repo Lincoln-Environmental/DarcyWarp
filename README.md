@@ -23,6 +23,9 @@ default and consolidates numerical qualification into 100 maintained cases.
 See the [concise release summary](source/package_audit.rst) for the inherited
 bug fixes, evidence scope and remaining limitations.
 
+For pumping wells and streams, see [grid refinement](docs/grid_refinement.md)
+for variable DIS spacing, feature mapping and experimental local grids.
+
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The
 3D solver includes a legacy Cartesian formulation and an explicit MF6 6.6.2

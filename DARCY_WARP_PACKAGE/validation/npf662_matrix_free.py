@@ -4,6 +4,7 @@ Only an unweighted connectivity graph is materialized to verify grounding.
 Physical face incidence and diagonals use NumPy bin counts, not sparse A*h.
 """
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import face_metrics
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 
@@ -44,8 +45,7 @@ class NPF662MatrixFreeReference:
                 if riv_c is not None else None))
         ids = np.arange(case.active.size).reshape(self.shape)
         left = []; right = []; axes = []; coefficients = []
-        for axis, field, distance, width in ((2, case.kx, case.dx, case.dy),
-                (1, case.ky, case.dy, case.dx), (0, case.kz, 1., case.dx*case.dy)):
+        for axis, field in ((2, case.kx), (1, case.ky), (0, case.kz)):
             lower = [slice(None)]*3; upper = [slice(None)]*3
             lower[axis] = slice(None, -1); upper[axis] = slice(1, None)
             lower = tuple(lower); upper = tuple(upper)
@@ -54,9 +54,9 @@ class NPF662MatrixFreeReference:
             kr = np.asarray(field[upper][mask], dtype=np.longdouble)
             tl = np.asarray(case.thicknesses[lower][mask], dtype=np.longdouble)
             tr = np.asarray(case.thicknesses[upper][mask], dtype=np.longdouble)
-            resistance = (.5*distance/kl/tl+.5*distance/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
-            width_extended = np.longdouble(case.dx)*case.dy if axis == 0 else np.longdouble(width)
-            coefficient = np.asarray(width_extended/resistance, dtype=float)
+            dl, dr, width = face_metrics(case.dx, case.dy, axis, self.shape, lower, upper, mask)
+            resistance = (.5*dl/kl/tl+.5*dr/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
+            coefficient = np.asarray(width/resistance, dtype=float)
             if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
                 raise ValueError('Unrepresentable physical full-thickness conductance')
             owners, neighbours = ids[lower][mask], ids[upper][mask]

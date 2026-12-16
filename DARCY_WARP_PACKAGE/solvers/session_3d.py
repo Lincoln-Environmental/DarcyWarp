@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing as axis_spacing
 
 from DARCY_WARP_PACKAGE.config import NP_FLOAT
 from DARCY_WARP_PACKAGE.physics.faces_3d import validate_reciprocal_faces
@@ -33,8 +34,8 @@ class ThreeDOperatorSession:
         bc_values: np.ndarray,
         rhs: np.ndarray,
         initial_head: np.ndarray | None,
-        dx: float,
-        dy: float,
+        dx: float | np.ndarray,
+        dy: float | np.ndarray,
         dz: float,
         z_interfaces: np.ndarray | None = None,
         face_dtype=None,
@@ -67,14 +68,14 @@ class ThreeDOperatorSession:
         self.face_revision = 0
         self.ghb_revision = 0
         self.drn_riv_revision = 0
-        self.dx = float(dx)
-        self.dy = float(dy)
         self.z_interfaces = None if z_interfaces is None else np.asarray(z_interfaces,dtype=float).copy()
         self.layer_geometry = None
         self.dz = float(dz) if z_interfaces is None else None
         self.active = binary_mask(value=active, name="active")
         if self.active.ndim != 3:
             raise ValueError("3D session fields must have shape (nz, ny, nx).")
+        self.dx = float(dx) if z_interfaces is None else axis_spacing(dx, self.active.shape[2], "dx")
+        self.dy = float(dy) if z_interfaces is None else axis_spacing(dy, self.active.shape[1], "dy")
         self.face_dtype = NP_FLOAT if face_dtype is None else np.dtype(face_dtype).type
         self.pass_through = None if pass_through is None else np.array(pass_through, dtype=bool, copy=True)
         self.vertical_links = vertical_links
@@ -177,7 +178,7 @@ class ThreeDOperatorSession:
         self._validate_prescribed_heads(self.bc_values)
         if self.initial_head is not None and not np.all(np.isfinite(self.initial_head)):
             raise ValueError("initial_head must contain finite values.")
-        spacing=(self.dx,self.dy,self.dz) if self.z_interfaces is None else (self.dx,self.dy)
+        spacing=(self.dx,self.dy,self.dz) if self.z_interfaces is None else ()
         if any(not np.isfinite(float(value)) or float(value) <= 0.0 for value in spacing):
             raise ValueError("dx, dy, and dz must be positive finite values.")
         if self.z_interfaces is not None:

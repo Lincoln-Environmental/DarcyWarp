@@ -64,8 +64,8 @@ class AcceptedWaterReceipt:
     source_revision: str
     dimension: int
     shape: tuple
-    dx: float
-    dy: float
+    dx: float | np.ndarray
+    dy: float | np.ndarray
     z_interfaces: np.ndarray | None
     active: np.ndarray
     prescribed: np.ndarray
@@ -480,8 +480,8 @@ def prepare_water_receipt_3d(*, model, options, history_sources=None, index=None
     return {
         "dimension": 3,
         "shape": model.shape,
-        "dx": float(model.dx),
-        "dy": float(model.dy),
+        "dx": model.dx,
+        "dy": model.dy,
         "z_interfaces": z,
         "cell_bottom": np.array(z[1:], copy=True),
         "cell_top": np.array(z[:-1], copy=True),

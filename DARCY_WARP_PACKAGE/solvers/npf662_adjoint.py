@@ -74,21 +74,28 @@ def _compact_transpose(x: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.flo
 def _faces(right: wp.array2d(dtype=wp.int32), q: wp.array2d(dtype=wp.float64),
            c0: wp.array2d(dtype=wp.float64), dl: wp.array2d(dtype=wp.float64),
            dr: wp.array2d(dtype=wp.float64), thickness: wp.array(dtype=wp.float64),
-           k: wp.array2d(dtype=wp.float64), dx: wp.float64, dy: wp.float64,
+           k: wp.array2d(dtype=wp.float64),
+           widths: wp.array(dtype=wp.float64), heights: wp.array(dtype=wp.float64),
            barriers: wp.array2d(dtype=wp.int32), characteristic: wp.array(dtype=wp.float64),
            dk: wp.array2d(dtype=wp.float64), dh: wp.array(dtype=wp.float64), db: wp.array(dtype=wp.float64),
            dq: wp.array2d(dtype=wp.float64)):
     i = wp.tid()
+    col = i % widths.shape[0]
+    row = (i // widths.shape[0]) % heights.shape[0]
+    dx = widths[col]
+    dy = heights[row]
     for axis in range(3):
         j = right[i, axis]
         change = wp.float64(0.)
         if j >= 0:
             ri = thickness[i] / (dx*dy)
             rj = thickness[j] / (dx*dy)
-            if axis < 2:
-                ratio = wp.where(axis == 0, dx/dy, dy/dx)
-                ri = ratio / thickness[i]
-                rj = ratio / thickness[j]
+            if axis == 0:
+                ri = dx / (dy * thickness[i])
+                rj = widths[col + 1] / (dy * thickness[j])
+            elif axis == 1:
+                ri = dy / (dx * thickness[i])
+                rj = heights[row + 1] / (dx * thickness[j])
             direct = wp.float64(.5) * q[i, axis] * c0[i, axis] * (
                 ri * dk[i, axis] / (k[i, axis]*k[i, axis])
                 + rj * dk[j, axis] / (k[j, axis]*k[j, axis]))
@@ -113,6 +120,7 @@ def _balance(left: wp.array2d(dtype=wp.int32), free: wp.array(dtype=wp.int32),
              old: wp.array(dtype=wp.float64), bottom: wp.array(dtype=wp.float64),
              thick: wp.array(dtype=wp.float64), types: wp.array(dtype=wp.int32),
              ss: wp.array(dtype=wp.float64), sy: wp.array(dtype=wp.float64), factor: wp.float64,
+             widths: wp.array(dtype=wp.float64), heights: wp.array(dtype=wp.float64), variable: int,
              ghb: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
              dq: wp.array2d(dtype=wp.float64), source: wp.array(dtype=wp.float64),
              dss: wp.array(dtype=wp.float64), dsy: wp.array(dtype=wp.float64),
@@ -140,6 +148,10 @@ def _balance(left: wp.array2d(dtype=wp.int32), free: wp.array(dtype=wp.int32),
             if types[i] != 0:
                 storage += sy[i]*prev[1]
                 direct += change*dsy[i]
+            # On stretched grids the resident Ss/Sy already include area,
+            # while perturbations are in the original physical units.
+            if variable != 0:
+                direct *= widths[i % widths.shape[0]] * heights[(i // widths.shape[0]) % heights.shape[0]]
             v += factor*thick[i]*(storage*previous[i]-direct)
     out[i] = v
 
@@ -275,6 +287,8 @@ class NPFLinearization:
         self.w = w = self._current()
         self.n, self.shape, self.device = w.n, w.shape, w.device
         self.free, self.scale = w.free, w.scale
+        self.axes = [wp.array(np.broadcast_to(a, n).copy(), dtype=wp.float64, device=w.device)
+                     for a, n in ((solver.dx, solver.nx), (solver.dy, solver.ny))]
         self.device_arnoldi = w.device_arnoldi
         self.device_tiled = w.device_tiled
         self.rhs = wp.zeros_like(w.head)
@@ -364,9 +378,10 @@ class NPFLinearization:
         self.revision = w.residual_evaluations
         self.dl, self.dr, self.c = w.dl, w.dr, w.c
         self.face_inputs = [w.right, w.q, w.c0, w.dl, w.dr, w.thickness, self.k,
-                            self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
+                            *self.axes, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, w.head, w.storage_previous, w.bottom,
                                w.thickness, w.types, w.storage_ss, w.storage_sy, w.storage_factor,
+                               *self.axes, int(self.solver._rectilinear),
                                w.ghb_conductance if w.ghb_conductance is not None else self.empty,
                                w.ghb_head if w.ghb_head is not None else self.empty]
 
@@ -422,9 +437,10 @@ class NPFLinearization:
                   inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
                           self.dl, self.dr, w.thickness, 1, w.active_rows])
         self.face_inputs = [w.right, q, w.c0, self.dl, self.dr, w.thickness, self.k,
-                            self.solver.dx, self.solver.dy, self.barriers, self.characteristic]
+                            *self.axes, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, state.head, state.previous, w.bottom,
-                               w.thickness, w.types, state.ss, state.sy, state.factor, state.ghb, state.stage]
+                               w.thickness, w.types, state.ss, state.sy, state.factor,
+                               *self.axes, int(self.solver._rectilinear), state.ghb, state.stage]
 
     def objective_gradient(self, residual, weights, *, fields=None, device=False, cutoff=None):
         """Weighted head loss for simulated minus observed, with optional soft-L1.

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing as axis_spacing
 
 from DARCY_WARP_PACKAGE.physics.inputs_3d import binary_mask, floating_field
 from DARCY_WARP_PACKAGE.physics.ghb_3d import validate_ghb_fields
@@ -50,7 +51,9 @@ class Model3DInputs:
         volume per unit time, such as injection or pumping from a well.
     :param dx: Required column width in model length units.
     :param dy: Required row height in model length units.
-    :param dz: Required layer thickness in model length units.
+    :param dz: Layer thickness for uniform models.
+    :param z_interfaces: Explicit top-to-bottom elevations, shape (nz+1, ny, nx).
+        Layered models accept nx widths in dx and ny heights in dy.
     """
 
     kx: np.ndarray
@@ -61,8 +64,8 @@ class Model3DInputs:
     bc_values: np.ndarray
     rhs: np.ndarray | None = None
     initial_head: np.ndarray | None = None
-    dx: float | None = None
-    dy: float | None = None
+    dx: float | np.ndarray | None = None
+    dy: float | np.ndarray | None = None
     dz: float | None = None
     named_masks: Mapping[str, np.ndarray] = field(default_factory=dict)
     metadata: Mapping[str, Any] = field(default_factory=dict)
@@ -71,6 +74,7 @@ class Model3DInputs:
     ghb_mask: np.ndarray | None = None
     R_field: np.ndarray | float | None = None
     wel_entries: Any = None
+    z_interfaces: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         kx = np.asarray(self.kx)
@@ -113,9 +117,20 @@ class Model3DInputs:
                 _array("initial_head", self.initial_head, shape, np.dtype(np.float64)),
             )
 
+        if self.z_interfaces is not None:
+            z = _array("z_interfaces", self.z_interfaces, (shape[0]+1, *shape[1:]), np.dtype(np.float64))
+            object.__setattr__(self, "z_interfaces", z)
         for name, spacing in (("dx", self.dx), ("dy", self.dy), ("dz", self.dz)):
+            if name == "dz" and self.z_interfaces is not None and spacing is None:
+                continue
             if spacing is None:
                 raise ValueError(f"{name} is required.")
+            if name in ("dx", "dy") and np.ndim(spacing):
+                if self.z_interfaces is None:
+                    raise ValueError("Variable spacing requires z_interfaces")
+                count = shape[2] if name == "dx" else shape[1]
+                object.__setattr__(self, name, axis_spacing(spacing, count, name))
+                continue
             spacing_value = float(spacing)
             if not np.isfinite(spacing_value) or spacing_value <= 0.0:
                 raise ValueError(f"{name} must be finite and > 0; got {spacing!r}.")
@@ -176,19 +191,26 @@ class Model3DInputs:
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
+        if self.z_interfaces is not None:
+            if face_conductance is not None:
+                raise ValueError("Layered NPF builds conductances from physical K")
+            solver_kwargs.setdefault("formulation", "mf6_6_6_2_npf")
+            solver_kwargs.setdefault("implementation", "fast")
         instance = WarpDarcySolver3D(
             nx=self.nx,
             ny=self.ny,
             nz=self.nz,
             dx=self.dx,
             dy=self.dy,
-            dz=self.dz,
+            dz=self.dz if self.dz is not None else 1.,
             device=device,
             solver=solver,
             **solver_kwargs,
         )
         if face_conductance is None:
-            instance.build_from_K_fields(
+            build = instance.build_from_K_fields if self.z_interfaces is None else instance.build_from_layers
+            build(
+                **({} if self.z_interfaces is None else dict(z_interfaces=self.z_interfaces)),
                 kx_field=self.kx,
                 ky_field=self.ky,
                 kz_field=self.kz,

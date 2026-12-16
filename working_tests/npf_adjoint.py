@@ -10,7 +10,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
         streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
-        dry_reaches=False, depth_control=None, multiple=False, layout="dense"):
+        dry_reaches=False, depth_control=None, multiple=False, layout="dense", stretched=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -30,7 +30,8 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
              ghb_head=boundary*.1*rng.normal(size=shape),
              ghb_conductance=boundary*.03*rng.normal(size=shape),
              source=.01*rng.normal(size=shape)*active*~fixed)
-    s = WarpDarcySolver3D(nx=nx, ny=ny, nz=2, dx=2., dy=3., device=device,
+    s = WarpDarcySolver3D(nx=nx, ny=ny, nz=2, dx=np.linspace(1., 3., nx) if stretched else 2.,
+                          dy=np.linspace(4., 2., ny) if stretched else 3., device=device,
                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
     if depth_control:
         for direction in d.values():

@@ -1,5 +1,6 @@
 warp-lang==1.17.0
 nvtx
 flopy
+shapely>=2
 pytest
 filelock>=3

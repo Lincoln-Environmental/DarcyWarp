@@ -8,7 +8,7 @@ from DARCY_WARP_PACKAGE.transport import TransientTransportSolver
 from DARCY_WARP_PACKAGE.transport_adjoint import NPFTransportStep
 
 
-def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, streams=False, subcycles=False):
+def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, streams=False, subcycles=False, stretched=False):
     wp.init()
     rng = np.random.default_rng(775)
     shape = (2, 4, 8)
@@ -73,7 +73,8 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, str
     river = np.array([[0.05, 9.5, 6.0], [0.1, 8.1, 5.0]]) + eps * d["riv"]
     drain = np.array([[0.07, 7.0]]) + eps * d["drn"]
     solver = WarpDarcySolver3D(
-        nx=nx, ny=ny, nz=nz, dx=2.0, dy=3.0, device="cpu",
+        nx=nx, ny=ny, nz=nz, dx=np.linspace(1.5, 2.5, nx) if stretched else 2.0,
+        dy=np.linspace(2., 4., ny) if stretched else 3.0, device="cpu",
         formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle",
     )
     solver.enable_water_receipts()
@@ -123,8 +124,9 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, str
     ("ssprk2", "decreasing_y", True, False), ("ssprk2", "increasing_y", False, True),
     ("backward_euler", "decreasing_y", False, True),
 ])
-def test_npf_transport(method, order, streams, subcycles):
-    options = dict(hydraulic_only=method == "backward_euler", streams=streams, subcycles=subcycles)
+@pytest.mark.parametrize("stretched", [False, True])
+def test_npf_transport(method, order, streams, subcycles, stretched):
+    options = dict(stretched=stretched, hydraulic_only=method == "backward_euler", streams=streams, subcycles=subcycles)
     solver, op, d = case(method, order, **options)
     try:
         rng = np.random.default_rng(767)

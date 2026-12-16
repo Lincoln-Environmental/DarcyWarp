@@ -164,8 +164,8 @@ def test_2d_unconfined_storage_release_matches_native_specific_yield(water_table
         previous = head
 
 
-@pytest.fixture(scope="module")
-def layered_history(pinned_mf6, solver_device, tmp_path_factory):
+@pytest.fixture(scope="module", params=[False, True])
+def layered_history(pinned_mf6, solver_device, tmp_path_factory, request):
     """Rectangular cells with a missing top cell and independently scheduled pumping."""
     import flopy
 
@@ -179,7 +179,8 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory):
     recharge = [.05, -.01, .03]
     well = (1, 1, 2)
     schedule = [[(well, -4.), (well, 1.)], [(well, 2.)], [(well, -3.)]]
-    sim, gwf = native_model(directory, pinned_mf6, shape=shape, dx=2., dy=3.,
+    dx, dy = ([2., 1., 4.], [2., 5.]) if request.param else (2., 3.)
+    sim, gwf = native_model(directory, pinned_mf6, shape=shape, dx=dx, dy=dy,
         top=10., bottom=[5., 0.], k=5., kz=.7, start=8., durations=dt, active=active)
     flopy.mf6.ModflowGwfchd(gwf, stress_period_data=[((k, r, 0), 8.)
                                                    for k in range(2) for r in range(2)])
@@ -189,18 +190,21 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory):
         i: [(c, rate) for c in receivers] for i, rate in enumerate(recharge)})
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data=dict(enumerate(schedule)))
     reference, cbc = native_results(sim, directory, dt, ["WEL", "RCH", "STO-SS", "CHD"])
-    with WarpDarcySolver3D(nx=3, ny=2, nz=2, dx=2., dy=3., dz=5., device=solver_device,
+    with WarpDarcySolver3D(nx=3, ny=2, nz=2, dx=dx, dy=dy, dz=5., device=solver_device,
                           solver="kcycle", implementation="fast", formulation="mf6_6_6_2_npf") as solver:
-        solver.build_from_K_fields(kx_field=np.full(shape, 5.), ky_field=np.full(shape, 5.),
+        build = solver.build_from_layers if request.param else solver.build_from_K_fields
+        geometry = dict(z_interfaces=np.broadcast_to(np.array([10., 5., 0.])[:, None, None], (3, 2, 3))) if request.param else {}
+        build(**geometry, kx_field=np.full(shape, 5.), ky_field=np.full(shape, 5.),
             kz_field=np.full(shape, .7), active=active, bc_mask=fixed, bc_values=np.full(shape, 8.),
             initial_head=np.full(shape, 8.), rhs=np.zeros(shape, order="F"))
         heads, info = solver.solve_transient_npf(dt=dt, head_prev=np.full(shape, 8.),
-            ss=.01, sy=0., wel_rates=schedule, recharge_rates=recharge, top_elevation=10.,
+            ss=.01, sy=0., wel_rates=schedule, recharge_rates=recharge, **({} if request.param else dict(top_elevation=10.)),
             npf_preconditioner="kcycle")
         assert info["accepted_steps"] == len(dt)
         for period in info["periods"]:
             assert_npf(period)
         rates = [solver.accepted_wel_rates(head=h, info=p) for h, p in zip(heads, info["periods"], strict=True)]
+    cbc["volume"] = np.broadcast_to(5. * np.outer(dy, dx), shape)
     return heads, info, rates, reference, cbc, active != 0, fixed != 0, dt
 
 
@@ -222,7 +226,7 @@ def test_three_dimensional_storage_uses_actual_volume_and_duration(layered_histo
     previous = np.full(active.shape, 8.)
     for i, head in enumerate(heads):
         free = active & ~fixed
-        release = -.01 * (2. * 3. * 5.) * (head[free] - previous[free]) / dt[i]
+        release = -.01 * cbc["volume"][free] * (head[free] - previous[free]) / dt[i]
         np.testing.assert_allclose(release, cbc["STO-SS"][i][free], rtol=0., atol=1.e-8)
         previous = head
 

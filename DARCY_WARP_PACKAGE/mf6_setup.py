@@ -17,6 +17,7 @@ import sqlite3
 import zlib
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing
 
 
 _FORMAT_VERSION = 1
@@ -199,7 +200,9 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
                 for package in model.packages]
     channels = [dict(network=_network_spec(network=controls['network']), storage_weight=controls['storage_weight'])
                 for package, _, controls in schedules if package.package_type == 'sfr']
-    metadata = dict(id=uuid4().hex, name=model.name, shape=model.shape, dx=model.dx, dy=model.dy,
+    metadata = dict(id=uuid4().hex, name=model.name, shape=model.shape,
+                    dx=np.asarray(model.dx).tolist(), dy=np.asarray(model.dy).tolist(),
+                    xorigin=model.xorigin, yorigin=model.yorigin, angrot=model.angrot,
                     length_units=model.length_units, time_units=model.time_units,
                     newton_under_relaxation=model.newton_under_relaxation,
                     periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
@@ -285,8 +288,10 @@ class PreparedSetup:
         self.backtracking = _tuples(value=metadata['backtracking'])
         self.outer_dvclose = metadata.get('outer_dvclose')
         self.ignore_inactive_boundaries = metadata['ignore_inactive_boundaries']
-        self.model = ImportedModel(name=metadata['name'], shape=tuple(metadata['shape']), dx=metadata['dx'],
-            dy=metadata['dy'], length_units=metadata['length_units'], time_units=metadata['time_units'],
+        self.model = ImportedModel(name=metadata['name'], shape=tuple(metadata['shape']),
+            xorigin=metadata.get('xorigin', 0.), yorigin=metadata.get('yorigin', 0.), angrot=metadata.get('angrot', 0.),
+            dx=spacing(metadata['dx'], metadata['shape'][2], 'dx'),
+            dy=spacing(metadata['dy'], metadata['shape'][1], 'dy'), length_units=metadata['length_units'], time_units=metadata['time_units'],
             newton_under_relaxation=metadata['newton_under_relaxation'],
             periods=tuple((transient, np.asarray(lengths, dtype=float)) for transient, lengths in metadata['periods']),
             packages=tuple(SimpleNamespace(**package) for package in metadata['packages']), **arrays)

@@ -13,6 +13,7 @@ from typing import Any
 from time import perf_counter
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing, cell_area
 
 from DARCY_WARP_PACKAGE.config import NP_FLOAT
 from DARCY_WARP_PACKAGE.transport_support import NativeTransportMethods
@@ -52,8 +53,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
         nx: int,
         ny: int,
         nz: int,
-        dx: float,
-        dy: float | None = None,
+        dx: float | np.ndarray,
+        dy: float | np.ndarray | None = None,
         dz: float = 1.0,
         device: str = "cuda:0",
         solver: str = "kcycle",
@@ -64,15 +65,21 @@ class WarpDarcySolver3D(NativeTransportMethods):
         nx = positive_integer(value=nx, name="nx")
         ny = positive_integer(value=ny, name="ny")
         nz = positive_integer(value=nz, name="nz")
-        if not np.isfinite(float(dx)) or float(dx) <= 0.0:
-            raise ValueError("dx must be finite and > 0")
         self.nx = int(nx)
         self.ny = int(ny)
         self.nz = int(nz)
-        self.dx = float(dx)
-        self.dy = float(dy) if dy is not None else self.dx
+        self.dx = spacing(dx, nx, "dx")
+        if dy is None and np.ndim(self.dx):
+            raise ValueError("Specify dy when using variable dx")
+        self.dy = spacing(dy, ny, "dy") if dy is not None else self.dx
+        self._rectilinear = bool(np.ndim(self.dx) or np.ndim(self.dy))
+        if self._rectilinear and formulation != "mf6_6_6_2_npf":
+            raise ValueError("Variable spacing requires mf6_6_6_2_npf and build_from_layers")
+        # One immutable horizontal array can be shared by accepted source
+        # records instead of retaining a new raster at every timestep.
+        self._plan_area = cell_area(self.dx, self.dy, (ny, nx))
         self.dz = float(dz)
-        if not np.isfinite(self.dy) or self.dy <= 0.0 or not np.isfinite(self.dz) or self.dz <= 0.0:
+        if not np.isfinite(self.dz) or self.dz <= 0.0:
             raise ValueError("dy and dz must be finite and > 0")
         self.device = str(device)
         self.solver = str(solver).lower()
@@ -184,6 +191,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
             with their resolved reduction intervals, as in :meth:`build_from_layers`.
         :return: The built solver.
         """
+        if self._rectilinear:
+            raise ValueError("Variable spacing requires build_from_layers with explicit interfaces")
         active = binary_mask(value=active, name="active", shape=self.shape)
         fields = self._validated_K_fields(kx_field=kx_field, ky_field=ky_field, kz_field=kz_field)
         from DARCY_WARP_PACKAGE.physics.drn_riv_3d import validate_boundary_entries
@@ -1088,17 +1097,17 @@ class WarpDarcySolver3D(NativeTransportMethods):
             raise RuntimeError("Build the model before reading source budgets.")
         wel = self.wel_budget()
         rate = self._recharge_rate
-        area = self.dx * self.dy
+        area = self._plan_area
         if rate is None:
             recharge = dict(inflow=0., outflow=0., net=0.)
         else:
             from DARCY_WARP_PACKAGE.physics.recharge_3d import surface_recharge_cells
             flat_rates = np.broadcast_to(np.asarray(rate, dtype=np.float64),
-                self.shape[1:]).ravel() * area
+                self.shape[1:]) * area
             # Only the actual receiving cells carry recharge; prescribed-head
             # columns receive none and must not enter the physical budget.
             receivers = surface_recharge_cells(self._active, self._bc_mask)
-            recharge = signed_rate_budget(rates=flat_rates[receivers % flat_rates.size])
+            recharge = signed_rate_budget(rates=flat_rates.ravel()[receivers % flat_rates.size])
         source = self._volumetric_source
         if source is None:
             volumetric = dict(inflow=0., outflow=0., net=0.)

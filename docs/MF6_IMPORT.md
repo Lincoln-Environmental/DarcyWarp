@@ -90,7 +90,7 @@ head is written to the accepted output.
 
 ## Initial supported contract
 
-- Single GWF model, structured DIS with uniform DELR/DELC and positive
+- Single GWF model, structured DIS with positive scalar or variable [DELR and DELC](grid_refinement.md) and positive
   thickness in active cells. Layer interfaces may vary spatially. DIS
   `IDOMAIN=-1` cells connect the nearest owning layers through consecutive
   pass-through cells. `IDOMAIN=0` interrupts the connection. The two active

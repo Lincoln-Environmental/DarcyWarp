@@ -1,5 +1,7 @@
 # Structured 3D groundwater flow
 
+[Refine rows and columns around wells and streams](grid_refinement.md) using layered NPF.
+
 Use `WarpDarcySolver3D` or `create_solver(dim=3, ...)` from
 `DARCY_WARP_PACKAGE`. The factory takes `nx`, `ny`, `nz`, `dx` and `dz`.
 `dy` defaults to `dx`. Cell fields have shape `(nz, ny, nx)`, ordered from the

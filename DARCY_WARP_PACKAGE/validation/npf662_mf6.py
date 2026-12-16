@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from time import perf_counter
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 from DARCY_WARP_PACKAGE.validation.json_output import atomic_json
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference,save_npf662_case
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import stable_rms,stable_sum
@@ -133,7 +134,7 @@ def run_reference_mf6(*,case,directory,executable,prescribed_state=None,head_tol
     flopy.mf6.ModflowIms(sim,**ims_options)
     gwf=flopy.mf6.ModflowGwf(sim,modelname='npf662',save_flows=True,newtonoptions='UNDER_RELAXATION' if newton else None)
     flopy.mf6.ModflowGwfdis(gwf,length_units='METERS',nlay=nz,nrow=ny,ncol=nx,
-        delr=case.dx,delc=case.dy,top=case.tops[0,::-1,:],
+        delr=case.dx,delc=case.dy[::-1] if np.ndim(case.dy) else case.dy,top=case.tops[0,::-1,:],
         botm=case.bottoms[reverse],
         idomain=case.active[reverse].astype(int))
     flopy.mf6.ModflowGwfic(gwf,strt=(case.initial if prescribed_state is None else values)[reverse])
@@ -165,7 +166,7 @@ def run_reference_mf6(*,case,directory,executable,prescribed_state=None,head_tol
         if source_package=='wel':
             flopy.mf6.ModflowGwfwel(gwf,pname='SOURCE',stress_period_data=sources,auto_flow_reduce=None,save_flows=True)
         else:
-            recharge=case.source[0]/case.dx/case.dy
+            recharge=case.source[0]/cell_area(case.dx, case.dy, case.active.shape)
             flopy.mf6.ModflowGwfrcha(gwf,pname='RECHARGE',readasarrays=True,fixed_cell=True,
                 irch=np.zeros((ny,nx),dtype=int),recharge=recharge[::-1,:],save_flows=True)
     flopy.mf6.ModflowGwfoc(gwf,head_filerecord='npf662.hds',budget_filerecord='npf662.cbc',

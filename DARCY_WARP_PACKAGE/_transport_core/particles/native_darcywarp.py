@@ -133,20 +133,21 @@ def darcywarp_transport_grid(
     origin = np.asarray(horizontal_origin, dtype=np.float64)
     if origin.shape != (2,) or np.any(~np.isfinite(origin)):
         raise ValueError("horizontal_origin must contain two finite coordinates.")
-    dx, dy = float(receipt.dx), float(receipt.dy)
-    if not np.isfinite(dx) or not np.isfinite(dy) or min(dx, dy) <= 0:
-        raise ValueError(
-            "DarcyWarp horizontal cell widths must be finite and positive."
-        )
     ny, nx = shape[-2:]
+    dx = np.broadcast_to(np.asarray(receipt.dx, dtype=float), (nx,))
+    dy = np.broadcast_to(np.asarray(receipt.dy, dtype=float), (ny,))
+    if any(not np.all(np.isfinite(axis) & (axis > 0)) for axis in (dx, dy)):
+        raise ValueError("DarcyWarp horizontal cell widths must be finite and positive.")
+    if row_order == "decreasing_y":
+        dy = dy[::-1]
     nz = 1 if receipt.dimension == 2 else shape[0]
     bottom, top = _bounds(receipt, row_order)
     active = _mask(receipt.active, receipt, row_order, "active")
     passed = _mask(
         getattr(receipt, "pass_through", 0), receipt, row_order, "pass_through"
     )
-    x_faces = origin[0] + np.arange(nx + 1, dtype=np.float64) * dx
-    y_faces = origin[1] + np.arange(ny + 1, dtype=np.float64) * dy
+    x_faces = origin[0] + np.r_[0., np.cumsum(dx)]
+    y_faces = origin[1] + np.r_[0., np.cumsum(dy)]
     flat_bottom = np.broadcast_to(bottom[:, :1, :1], bottom.shape)
     flat_top = np.broadcast_to(top[:, :1, :1], top.shape)
     regular = (

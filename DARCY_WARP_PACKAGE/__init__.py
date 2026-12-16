@@ -11,6 +11,8 @@ __version__ = "0.4.0"
 # such as warp or MODFLOW 6 to be installed until a solver is actually created.
 
 __all__ = [
+    "GridBuilder",
+    "RectilinearGrid",
     "GroundwaterConvergenceError",
     "create_solver",
     "WarpDarcySolver",
@@ -27,6 +29,12 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "GridBuilder":
+        from .refinement import GridBuilder
+        return GridBuilder
+    if name == "RectilinearGrid":
+        from .grid import RectilinearGrid
+        return RectilinearGrid
     if name in {"TransportSolver", "TransientTransportSolver", "ParticleTracker", "RandomWalkTransportSolver", "ChannelParticleTracker"}:
         from importlib import import_module
 

@@ -3,6 +3,7 @@ from dataclasses import replace
 import subprocess
 from time import perf_counter
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 from DARCY_WARP_PACKAGE.validation.json_output import atomic_json
@@ -73,7 +74,7 @@ def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy
     gwf = flopy.mf6.ModflowGwf(sim, modelname='transient', save_flows=True,
         newtonoptions='UNDER_RELAXATION' if np.any(case.cell_types) else None)
     flopy.mf6.ModflowGwfdis(gwf, length_units='METERS', nlay=nz, nrow=ny, ncol=nx,
-        delr=case.dx, delc=case.dy, top=case.tops[0, ::-1], botm=case.bottoms[reverse], idomain=case.active[reverse])
+        delr=case.dx, delc=case.dy[::-1] if np.ndim(case.dy) else case.dy, top=case.tops[0, ::-1], botm=case.bottoms[reverse], idomain=case.active[reverse])
     flopy.mf6.ModflowGwfic(gwf, strt=case.initial[reverse])
     flopy.mf6.ModflowGwfnpf(gwf, icelltype=case.cell_types[reverse], k=case.kx[reverse],
         k22=case.ky[reverse], k33=case.kz[reverse], save_flows=True, save_saturation=True,
@@ -94,7 +95,7 @@ def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy
         if indices.size:
             flopy.mf6.ModflowGwfwel(gwf, pname='SOURCE', stress_period_data=schedule, save_flows=True)
     else:
-        schedule = {period: (case.source[0]*factor/case.dx/case.dy)[::-1]
+        schedule = {period: (case.source[0]*factor/cell_area(case.dx, case.dy, case.active.shape))[::-1]
             for period, factor in enumerate(factors)}
         flopy.mf6.ModflowGwfrcha(gwf, pname='RECHARGE', readasarrays=True, fixed_cell=True,
             irch=np.zeros((ny, nx), dtype=int), recharge=schedule, save_flows=True)

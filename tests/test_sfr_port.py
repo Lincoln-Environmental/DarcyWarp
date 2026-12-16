@@ -343,7 +343,8 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, in
 
 @pytest.mark.parametrize('device', ['cpu', 'cuda:0'])
 @pytest.mark.parametrize('storage,tabular', [(False, False), (True, False), (False, True), (True, True)])
-def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular):
+@pytest.mark.parametrize("stretched", [False, True])
+def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular, stretched):
     """Verify coupled heads, routed flow and source ownership across stress periods.
 
     :param pinned_mf6: MODFLOW 6.6.2 executable.
@@ -368,7 +369,8 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
     flopy.mf6.ModflowIms(sim, outer_dvclose=1.e-11, inner_dvclose=1.e-12,
         rcloserecord=[1.e-11, 'STRICT'], outer_maximum=100, inner_maximum=100)
     gwf = flopy.mf6.ModflowGwf(sim, modelname='aquifer', save_flows=True)
-    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=2, ncol=4, delr=100., delc=100., top=15., botm=0.)
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=2, ncol=4, delr=[125., 85., 75., 110.] if stretched else 100.,
+                            delc=[90., 105.] if stretched else 100., top=15., botm=0.)
     flopy.mf6.ModflowGwfic(gwf, strt=10.)
     flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=0.6)
     flopy.mf6.ModflowGwfsto(gwf, iconvert=0, ss=0.0001, steady_state={0: True}, transient={1: True})

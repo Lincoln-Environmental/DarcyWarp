@@ -22,7 +22,7 @@ def make_simulation(workspace, *, xt3d=False, nonuniform=False, convertible=Fals
 
     :param workspace: MF6 workspace path.
     :param xt3d: Enable an unsupported option.
-    :param nonuniform: Construct an unsupported variable-spacing grid.
+    :param nonuniform: Construct an asymmetrically spaced grid.
     :param convertible: Enable matched convertible NPF and STO in the grid.
     """
     sim = flopy.mf6.MFSimulation(sim_name="import", sim_ws=str(workspace))
@@ -34,8 +34,8 @@ def make_simulation(workspace, *, xt3d=False, nonuniform=False, convertible=Fals
                         inner_dvclose=1e-12, rcloserecord=[1e-10, "STRICT"],
                         linear_acceleration="BICGSTAB")
     flopy.mf6.ModflowGwfdis(gwf, nlay=2, nrow=3, ncol=5, top=10.0,
-        botm=[5.0, 0.0], delr=[10, 10, 11, 10, 10] if nonuniform else 10.0,
-        delc=20.0, length_units="METERS")
+        botm=[5.0, 0.0], delr=[15, 7, 4, 5, 9] if nonuniform else 10.0,
+        delc=[21, 8, 12] if nonuniform else 20.0, xorigin=30., yorigin=45., length_units="METERS")
     flopy.mf6.ModflowGwfic(gwf, strt=9.0)
     flopy.mf6.ModflowGwfnpf(gwf, icelltype=int(convertible), k=2.0, k33=0.5,
                           xt3doptions=True if xt3d else None)
@@ -192,10 +192,11 @@ def test_evt_linear_and_segmented_extinction():
     assert terms.discharge[0, 0, 7] == 9.
 
 
-def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned_mf6):
+@pytest.mark.parametrize("nonuniform", [False, True])
+def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned_mf6, nonuniform):
     """Match mixed EVT inputs with wells, recharge, drains, rivers and GHB."""
     archive = tmp_path / 'mf6'
-    sim = make_simulation(workspace=archive, convertible=True)
+    sim = make_simulation(workspace=archive, convertible=True, nonuniform=nonuniform)
     sim.exe_name = str(pinned_mf6)
     gwf = sim.get_model()
     flopy.mf6.ModflowGwfevt(gwf, pname='EVT_LIST', nseg=3, surf_rate_specified=True,
@@ -273,7 +274,8 @@ def test_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, pi
 
 
 @pytest.mark.parametrize('convertible', [False, True])
-def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible):
+@pytest.mark.parametrize("stretched", [False, True])
+def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible, stretched):
     """Match native barrier resistance, multipliers, closure, inheritance and removal.
 
     :param tmp_path: Isolated original-input and DarcyWarp workspaces.
@@ -292,7 +294,8 @@ def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinn
     gwf = flopy.mf6.ModflowGwf(simulation=simulation, modelname='barrier', save_flows=True,
                                newtonoptions='NEWTON' if convertible else None)
     flopy.mf6.ModflowGwfdis(model=gwf, length_units='meters', nlay=1, nrow=2, ncol=5,
-                            delr=10., delc=20., top=15., botm=0.)
+                            delr=[9., 7., 6., 10., 12.] if stretched else 10.,
+                            delc=[14., 21.] if stretched else 20., top=15., botm=0.)
     flopy.mf6.ModflowGwfic(model=gwf, strt=9.)
     flopy.mf6.ModflowGwfnpf(model=gwf, icelltype=int(convertible), k=1.)
     flopy.mf6.ModflowGwfsto(model=gwf, iconvert=int(convertible), ss=1.e-4, sy=.15,
@@ -320,7 +323,8 @@ def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinn
             assert step['final_metrics']['chd_outflow'] == pytest.approx(-rates[rates < 0.].sum(), abs=1.e-6)
 
 
-def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_device, pinned_mf6):
+@pytest.mark.parametrize("stretched", [False, True])
+def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_device, pinned_mf6, stretched):
     """Compare skipped-cell flux, transient storage and recharge ownership with MF6.
 
     :param tmp_path: Independent native and DarcyWarp files.
@@ -335,7 +339,8 @@ def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_
                          rcloserecord=[1.e-11, 'STRICT'], outer_maximum=200, inner_maximum=200)
     gwf = flopy.mf6.ModflowGwf(simulation=simulation, modelname='passage', save_flows=True)
     domain = np.array([[1, 1, 1], [-1, -1, -1], [-1, 0, -1], [1, 1, 1]])[:, None, :]
-    flopy.mf6.ModflowGwfdis(model=gwf, nlay=4, nrow=1, ncol=3, length_units='meters', delr=2., delc=3.,
+    flopy.mf6.ModflowGwfdis(model=gwf, nlay=4, nrow=1, ncol=3, length_units='meters',
+                            delr=[3., 1., 4.] if stretched else 2., delc=3.,
                             top=14., botm=[10., 10., 10., 0.], idomain=domain)
     flopy.mf6.ModflowGwfic(model=gwf, strt=13.)
     flopy.mf6.ModflowGwfnpf(model=gwf, icelltype=0, k=1., k33=[2., 1., 1., .25])
@@ -366,7 +371,7 @@ def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_
             assert step['final_metrics']['chd_inflow'] == pytest.approx(rates[rates > 0.].sum(), abs=1.e-6)
             assert step['final_metrics']['chd_outflow'] == pytest.approx(-rates[rates < 0.].sum(), abs=1.e-6)
             recharge = native.get_data(kstpkper=index, text='RCHA')[0]['q']
-            np.testing.assert_allclose(recharge, [0.6, 1.8], atol=1.e-12, rtol=0.)
+            np.testing.assert_allclose(recharge, [0.9, 3.6] if stretched else [0.6, 1.8], atol=1.e-12, rtol=0.)
 
 
 @pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry', 'extra_wet'])
@@ -464,7 +469,7 @@ def test_import_translation(tmp_path):
     assert second["rhs"].sum() == third["rhs"].sum() == pytest.approx(4.8)
 
 
-@pytest.mark.parametrize("options", [{"xt3d": True}, {"nonuniform": True}])
+@pytest.mark.parametrize("options", [{"xt3d": True}, {"xt3d": True, "nonuniform": True}])
 def test_unsupported_options(tmp_path, options):
     """Reject unsupported physics and geometry before solving."""
     sim = make_simulation(tmp_path, **options)
@@ -532,7 +537,8 @@ def test_import_run(tmp_path, solver_device):
         heads.close()
 
 
-def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, monkeypatch):
+@pytest.mark.parametrize("nonuniform", [False, True])
+def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, monkeypatch, nonuniform):
     """Preserve native forcing, outputs and reference comparison in a portable setup.
 
     :param tmp_path: Independent source, setup and run locations.
@@ -543,7 +549,7 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
     from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
 
     workspace = tmp_path / 'mf6'
-    simulation = make_simulation(workspace=workspace)
+    simulation = make_simulation(workspace=workspace, nonuniform=nonuniform)
     model = simulation.get_model()
     well = model.get_package('wel')
     well.stress_period_data.set_data({0: [((1, 1, 3), 'pumping')], 2: []})
@@ -560,6 +566,9 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
     receipt = prepare_mf6_setup(model_directory=workspace, setup_file=setup_file)
     assert receipt['timesteps'] == 4
     assert receipt['bytes'] == setup_file.stat().st_size
+    from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
+    grid = PreparedSetup(path=setup_file).model.grid
+    assert grid.extent == ((30., 45., 70., 86.) if nonuniform else (30., 45., 80., 105.))
     with pytest.raises(FileExistsError):
         prepare_mf6_setup(model_directory=workspace, setup_file=setup_file)
     workspace.rename(tmp_path / 'archived_mf6')
@@ -819,10 +828,11 @@ def test_importer_solves_balanced_floating_component(tmp_path, solver_device):
     assert np.mean(pair) == pytest.approx(10., abs=1e-8)
 
 
-def test_native_parity(tmp_path, solver_device, pinned_mf6):
+@pytest.mark.parametrize("options", [{}, {"nonuniform": True}, {"nonuniform": True, "convertible": True}])
+def test_native_parity(tmp_path, solver_device, pinned_mf6, options):
     """Compare an independently executed MF6 workspace at each time step."""
     workspace = tmp_path / "mf6"
-    sim = make_simulation(workspace)
+    sim = make_simulation(workspace, **options)
     sim.exe_name = str(pinned_mf6)
     success, output = sim.run_simulation(silent=True, report=True)
     assert success, output
@@ -831,6 +841,23 @@ def test_native_parity(tmp_path, solver_device, pinned_mf6):
     assert len(report["head_comparison"]) == 4
     for comparison in report["head_comparison"]:
         assert comparison["max_abs"] < 1e-6, comparison
+
+    from working_tests.qualify_mf6_corpus import native_rates, solved_rates
+    model = import_simulation(sim)
+    schedules = _schedules(model)
+    previous = model.initial
+    with (flopy.utils.CellBudgetFile(workspace / "aquifer.cbc", precision="double") as native,
+          flopy.utils.HeadFile(report["head_file"], precision="double") as heads):
+        for step in report["steps"]:
+            key = (step["kstp"] - 1, step["kper"] - 1)
+            head = heads.get_data(kstpkper=key)
+            measured = native_rates(budget=native, key=key)
+            solved = solved_rates(step=step, model=model, previous=previous, head=head,
+                                  forcing=_stress_period(model, schedules, key[1]))
+            for name in ("STO-SS", "STO-SY", "RCH", "WEL", "CHD"):
+                np.testing.assert_allclose(solved.get(name, np.zeros(2)), measured.get(name, np.zeros(2)),
+                                           atol=1.e-6, rtol=0., err_msg=f"{name} at {key}")
+            previous = head
 
 
 def test_array_recharge_idomain_and_irch(tmp_path):

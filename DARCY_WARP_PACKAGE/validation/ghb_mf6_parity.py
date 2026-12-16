@@ -10,6 +10,7 @@ import hashlib
 import json
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 import warp as wp
 
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -160,7 +161,7 @@ def evaluate_device(*, model, case, family, head, previous, source_factor, dt, s
         c0 = np.stack([fine["faces"][axis].numpy().ravel() for axis in (0, 2, 4)], axis=1)[left, axes]
         conductance = np.zeros_like(head) if case.ghb_conductance is None else np.broadcast_to(case.ghb_conductance, head.shape)
         boundary = np.zeros_like(head) if case.ghb_head is None else np.broadcast_to(case.ghb_head, head.shape)
-        storage = np.zeros_like(head) if previous is None else ss * case.thicknesses * case.dx * case.dy / dt * (head - previous)
+        storage = np.zeros_like(head) if previous is None else ss * case.thicknesses * cell_area(case.dx, case.dy, case.active.shape) / dt * (head - previous)
         result = dict(flux=c0 * (head.ravel()[left] - head.ravel()[right]), c0=c0,
             ghb=conductance * (boundary - head), storage=np.where((case.active != 0) & (case.fixed == 0), storage, 0.),
             residual=fine["residual"].numpy())
@@ -185,7 +186,7 @@ def compare_endpoint(*, case, head, previous, source_factor, dt, ss, sy, edges,
         magnitude = np.abs(head) + np.abs(previous)
         convertible = case.cell_types != 0
         datum_magnitude = magnitude + 2. * (np.abs(case.bottoms) + case.thicknesses)
-        storage_scale = case.dx * case.dy / dt * (
+        storage_scale = cell_area(case.dx, case.dy, case.active.shape) / dt * (
             ss * case.thicknesses * np.where(convertible, datum_magnitude, magnitude) +
             np.where(convertible, sy * datum_magnitude, 0.))
         storage_scale = np.where(free, storage_scale, 0.)

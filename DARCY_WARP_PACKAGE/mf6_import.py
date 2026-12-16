@@ -17,6 +17,7 @@ import warnings
 from time import perf_counter
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing, areas_at
 
 
 class UnsupportedMF6Model(ValueError):
@@ -153,16 +154,17 @@ def _array(package, name, shape, default=None, dtype=float):
 
 
 def _spacing(package, name, count):
-    """Read a uniform positive structured-grid spacing.
+    """Read a positive structured-grid spacing.
 
     :param package: FloPy DIS package.
     :param name: DELR or DELC.
     :param count: Number of cells on the axis.
     """
     values = _array(package, name, (count,))
-    if not np.isfinite(values).all() or values[0] <= 0 or not np.all(values == values[0]):
-        raise UnsupportedMF6Model(f"DIS: {name.upper()} must be uniform and positive")
-    return float(values[0])
+    try:
+        return spacing(values, count, name.upper())
+    except ValueError as exc:
+        raise UnsupportedMF6Model(f"DIS: {exc}") from exc
 
 
 def _prepare_interfaces(interfaces, active, *, pass_through=None):
@@ -278,8 +280,8 @@ class ImportedModel:
 
     name: str
     shape: tuple
-    dx: float
-    dy: float
+    dx: float | np.ndarray
+    dy: float | np.ndarray
     interfaces: np.ndarray
     active: np.ndarray
     initial: np.ndarray
@@ -296,6 +298,18 @@ class ImportedModel:
     newton_under_relaxation: bool = False
     time_series: dict | None = None
     pass_through: np.ndarray | None = None
+    xorigin: float = 0.
+    yorigin: float = 0.
+    angrot: float = 0.
+
+    @property
+    def grid(self):
+        """Axis-aligned spatial grid for feature mapping in the model CRS."""
+        from DARCY_WARP_PACKAGE.grid import RectilinearGrid
+        if self.angrot != 0:
+            raise ValueError("Rotate features to grid coordinates before mapping a rotated DIS")
+        return RectilinearGrid(delr=np.broadcast_to(self.dx, self.shape[2]),
+            delc=np.broadcast_to(self.dy, self.shape[1]), x_origin=self.xorigin, y_origin=self.yorigin)
 
 
 def import_simulation(simulation):
@@ -435,6 +449,8 @@ def import_simulation(simulation):
                          str(_data(dis, "length_units", "UNSPECIFIED")),
                          str(_data(tdis, "time_units", "UNSPECIFIED")),
                          newton_under_relaxation=newton_under_relaxation,
+                         xorigin=float(_data(dis, 'xorigin', 0.)), yorigin=float(_data(dis, 'yorigin', 0.)),
+                         angrot=float(_data(dis, 'angrot', 0.)),
                          time_series=time_series or None,
                          pass_through=pass_through)
 
@@ -815,7 +831,7 @@ def _add_recharge(rhs, model, cell, rate, fixed):
     if not model.active[cell]:
         raise UnsupportedMF6Model(f"RCH: list entry on an excluded IDOMAIN cell {cell}")
     if not fixed[cell]:
-        rhs[cell] += rate * model.dx * model.dy
+        rhs[cell] += rate * areas_at(model.dx, model.dy, *cell[1:])
 
 
 def _add_array_recharge(rhs, model, rate, layers, fixed):
@@ -842,7 +858,7 @@ def _add_array_recharge(rhs, model, rate, layers, fixed):
     if not np.isfinite(rate[receiving]).all():
         raise UnsupportedMF6Model("RCHA: nonfinite recharge on receiving cells")
     k, j, i = irch[receiving], j[receiving], i[receiving]
-    rhs[k, j, i] += rate[receiving] * model.dx * model.dy
+    rhs[k, j, i] += rate[receiving] * areas_at(model.dx, model.dy, j, i)
 
 
 def _record_ignored_boundary(diagnostics, kind, reason, cell):
@@ -874,7 +890,7 @@ def _evt_array_entries(*, model, fields, fixed):
     row, column = np.indices(model.shape[1:])
     receiving = model.active[layer, row, column] & ~fixed[layer, row, column]
     selected = receiving & (rate != 0.) & (multiplier != 0.)
-    volume = rate[selected] * multiplier[selected] * model.dx * model.dy
+    volume = rate[selected] * multiplier[selected] * areas_at(model.dx, model.dy, row[selected], column[selected])
     cells = zip(layer[selected], row[selected], column[selected], strict=True)
     return [(cell, flow, elevation, extinction, (), (), 1.)
             for cell, flow, elevation, extinction in zip(
@@ -1117,7 +1133,7 @@ class _ListRateSchedule:
         if self.multiplier is not None:
             rate = rate * self.multiplier.read(series_values=series_values)
         if kind == 'rch':
-            np.add.at(rhs, self.indices, rate * model.dx * model.dy)
+            np.add.at(rhs, self.indices, rate * areas_at(model.dx, model.dy, *self.indices[1:]))
         elif kind == 'drn':
             if np.any(rate < 0.):
                 raise UnsupportedMF6Model('DRN: negative conductance')
@@ -1275,7 +1291,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                     wel.append((cell, rate))
                 continue
             if kind == 'evt':
-                rate = _number(record['rate'], 'EVT rate', series_values=series_values) * model.dx * model.dy * multiplier
+                rate = _number(record['rate'], 'EVT rate', series_values=series_values) * areas_at(model.dx, model.dy, *cell[1:]) * multiplier
                 pxdp, petm = _evt_segment_fractions(record=record, segments=segments, series_values=series_values)
                 surface_fraction = (_number(record['petm0'], 'EVT PETM0', series_values=series_values)
                                     if surface_rate else 1.)
@@ -1629,8 +1645,10 @@ def _steady_continuation_scale(*, model):
     thickness = (model.interfaces[:-1] - model.interfaces[1:])[selected]
     # Vertical stiffness is handled by the line smoother. The horizontal
     # scale uses thickness and both face width-to-distance ratios.
-    cx = model.kx[selected] * thickness * (model.dy / model.dx)
-    cy = model.ky[selected] * thickness * (model.dx / model.dy)
+    ratio = np.asarray(model.dy).reshape(-1, 1) / model.dx
+    ratio = np.broadcast_to(ratio, model.shape)[selected]
+    cx = model.kx[selected] * thickness * ratio
+    cy = model.ky[selected] * thickness / ratio
     typical_conductance = float(np.median(0.5 * cx + 0.5 * cy))
     return 0.08 * typical_conductance, float(np.median(thickness))
 
@@ -2011,7 +2029,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     has_transient = any(transient for transient, lengths in model.periods)
     progress("Imported model", name=model.name, shape=model.shape,
              cells=int(np.prod(model.shape)), active=int(model.active.sum()),
-             convertible=int(model.cell_type.sum()), spacing=(model.dx, model.dy),
+             convertible=int(model.cell_type.sum()), spacing=(np.asarray(model.dx).tolist(), np.asarray(model.dy).tolist()),
              periods=len(model.periods), steps=total_steps,
              units=f"{model.length_units}/{model.time_units}",
              packages=",".join(sorted({p.package_type.upper() for p in model.packages})))

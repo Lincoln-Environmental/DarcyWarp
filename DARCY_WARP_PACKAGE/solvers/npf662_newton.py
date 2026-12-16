@@ -4,6 +4,7 @@ from functools import partial
 from time import perf_counter
 from warnings import warn
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 import warp as wp
 from warp.optim.linear import LinearOperator
 from DARCY_WARP_PACKAGE.solvers.terrain_gmres_3d import TerrainGMRES3D
@@ -459,16 +460,22 @@ class NPF662Workspace:
                           outputs=[self.storage_previous])
             else:
                 self.storage_previous.assign(reference.previous.ravel())
+            variable_area = np.ndim(case.dx) or np.ndim(case.dy)
             if not static_reused or self._storage_revision != reference.storage_revision:
+                # Fold area into the resident storage fields once per revision.
+                # No geometry fetch or per-Newton-step area raster on device.
+                area = cell_area(case.dx, case.dy, self.shape)
                 for name in ('ss', 'sy'):
                     scalar = getattr(reference, name+'_scalar', None)
                     buffer = getattr(self, 'storage_'+name)
-                    if scalar is None:
+                    if variable_area and scalar != 0.:
+                        buffer.assign((getattr(reference, name) * area).ravel())
+                    elif scalar is None:
                         buffer.assign(getattr(reference, name).ravel())
                     else:
                         buffer.fill_(scalar)
                 self._storage_revision = reference.storage_revision if native else None
-            self.storage_factor=case.dx*case.dy/reference.dt
+            self.storage_factor = (1. if variable_area else case.dx*case.dy)/reference.dt
             if native:
                 wp.launch(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                     inputs=[self.storage_previous,self.storage_previous,self.bottom,self.thickness,

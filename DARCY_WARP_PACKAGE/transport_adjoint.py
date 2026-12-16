@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area, areas_at
 import warp as wp
 
 from ._transport_core.transport.adjoint import NativeProducts, TransportStep, _advective_interval
@@ -17,12 +18,12 @@ __all__ = ["TransportStep", "NPFTransportStep"]
 @wp.kernel
 def _signed_entries(
     cells: wp.array(dtype=wp.int32), indices: wp.array(dtype=wp.int32),
-    rates: wp.array(dtype=wp.float64), factor: wp.float64,
+    rates: wp.array(dtype=wp.float64), factors: wp.array(dtype=wp.float64),
     direction: wp.array(dtype=wp.float64), parts: wp.array2d(dtype=wp.float64),
 ):
     j = wp.tid()
     cell = cells[j]
-    change = direction[indices[j]] * factor
+    change = direction[indices[j]] * factors[wp.min(j, factors.shape[0]-1)]
     # Preserve the signs of individual entries even for a zero net source.
     if rates[j] >= wp.float64(0.0):
         wp.atomic_add(parts, cell, 0, change)
@@ -213,7 +214,8 @@ class NPFTransportStep(NativeProducts):
         columns = r.shape[1] * r.shape[2]
         self._entries("recharge", cells,
                       (recharge.injection_rate - recharge.extraction_rate).ravel()[cells],
-                      r.dx * r.dy, size=columns, indices=cells % columns)
+                      areas_at(r.dx, r.dy, (cells % columns) // r.shape[2], cells % r.shape[2]),
+                      size=columns, indices=cells % columns)
         if "wel" in r.package_entries:
             wells = r.package_entries["wel"]
             self._entries("wel", wells.cells, wells.rates, 1.0)
@@ -228,7 +230,7 @@ class NPFTransportStep(NativeProducts):
         self.transfer = [order, tracer.backend.cell_faces, int(flip), scale]
         self.fixed = [
             order, w.left, w.fixed, self._array(chd.injection_rate - chd.extraction_rate),
-            self._array(np.where(r.active, r.saturated_thickness_start * r.dx * r.dy, 0.0)),
+            self._array(np.where(r.active, r.saturated_thickness_start * cell_area(r.dx, r.dy, r.shape), 0.0)),
             tracer.backend.water, tracer.backend.accepted, self._array(r.injection_rate),
             self._array(r.extraction_rate), self._array(packet.injection_concentration),
             self._array(np.broadcast_to(evap, r.shape)), scale, wp.float64(duration),
@@ -255,7 +257,7 @@ class NPFTransportStep(NativeProducts):
     def _entries(self, name, cells, rates, factor, *, boundary=False, size=None, indices=None):
         fixed = [self._array(cells, wp.int32),
                  self._array(np.arange(len(cells)) if indices is None else indices, wp.int32),
-                 self._array(rates), wp.float64(factor)]
+                 self._array(rates), self._array(factor)]
         vector = self._vector(len(cells) if size is None else size)
         if boundary:
             self.boundary[name] = (fixed, vector)

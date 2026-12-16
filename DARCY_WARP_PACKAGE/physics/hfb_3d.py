@@ -50,6 +50,8 @@ def modify_saturated_faces(*, faces, entries, thickness, dx, dy):
         y_face = left[1] != right[1]
         direction = 2 if y_face else 0
         width = dx if y_face else dy
+        if np.ndim(width):
+            width = width[left[2] if y_face else left[1]]
         if direction not in copied:
             result[direction] = faces[direction].copy()
             result[direction + 1] = faces[direction + 1].copy()
@@ -93,7 +95,7 @@ def audit_barrier_faces(*, entries, thickness, axis, left, right, width, coeffic
         base = np.longdouble(coefficients[index])
         if characteristic > 0.:
             height = np.mean([thickness[cell], thickness[neighbour]], dtype=np.longdouble)
-            wall = np.longdouble(characteristic) * width * height
+            wall = np.longdouble(characteristic) * (width[index] if np.ndim(width) else width) * height
             coefficients[index] = float(base * wall / (base + wall))
         else:
             coefficients[index] = float(abs(characteristic) * base)

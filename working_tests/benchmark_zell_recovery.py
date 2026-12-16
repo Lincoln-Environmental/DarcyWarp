@@ -13,6 +13,7 @@ from time import perf_counter
 from unittest.mock import patch
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 from scipy import sparse
 from scipy.sparse import csgraph
 from scipy.sparse.linalg import LinearOperator, spilu
@@ -678,7 +679,10 @@ def replay_gpu(*, snapshot, output, device, variants, fractions, budget, sample_
                 if mf6_continuation:
                     initial = np.where(case.fixed, case.values, case.initial)
                     initial_metrics, initial_fields = reference.evaluate(head=initial)
-                    volumes = case.dx * case.dy * case.thicknesses.ravel()[cells]
+                    area = cell_area(case.dx, case.dy, case.active.shape)
+                    if np.ndim(area):
+                        area = area.ravel()[cells % area.size]
+                    volumes = area * case.thicknesses.ravel()[cells]
                     reciprocal = float(np.max(np.abs(initial_fields["residual"].ravel()[cells]) / volumes))
                     initial_rms = max(initial_metrics["physical_rms"], np.finfo(float).tiny)
                     ratio = np.linalg.norm(rhs) / (np.sqrt(cells.size) * initial_rms)

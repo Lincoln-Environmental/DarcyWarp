@@ -1,5 +1,6 @@
 """Conventional DIS geometry and production faces; no terrain metrics/oracle."""
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import spacing, cell_area, face_metrics
 from DARCY_WARP_PACKAGE.physics.inputs_3d import binary_mask
 
 
@@ -19,15 +20,15 @@ def layered_geometry(*, z_interfaces, shape, dx, dy, active=None):
     z = np.asarray(z_interfaces, dtype=np.float64)
     if z.shape != (shape[0]+1, shape[1], shape[2]) or not np.isfinite(z).all():
         raise ValueError('Finite z_interfaces must have shape (nz+1,ny,nx)')
-    if any(np.ndim(value)!=0 or not np.isfinite(value) or value <= 0. for value in (dx, dy)):
-        raise ValueError('Positive finite scalar dx and dy required')
+    dx = spacing(dx, shape[2], "dx")
+    dy = spacing(dy, shape[1], "dy")
     with np.errstate(over='ignore', invalid='ignore'):
         thickness = z[:-1]-z[1:]
         if active is not None:
             excluded = np.asarray(active) == 0
             thickness[excluded & ~(np.isfinite(thickness) & (thickness > 0.))] = 1.
         centres = .5*z[:-1]+.5*z[1:]
-        volumes = np.asarray(np.longdouble(dx)*np.longdouble(dy)*thickness, dtype=float)
+        volumes = np.asarray(cell_area(dx, dy, shape, np.longdouble) * thickness, dtype=float)
     if not np.isfinite(thickness).all() or np.any(thickness <= 0.):
         raise ValueError('All layered cells require positive finite thickness; pinch-outs are unsupported')
     if not np.isfinite(centres).all() or not np.isfinite(volumes).all() or np.any(volumes <= 0.):
@@ -89,8 +90,7 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
                                 active=active if pass_through is not None else None)
     thickness = geometry['thickness'].astype(np.longdouble)
     faces = [np.zeros(shape, dtype=float) for unused in range(6)]
-    for axis, field, distance, width, p in ((2,kx,dx,np.longdouble(dy),0),
-        (1,ky,dy,np.longdouble(dx),2), (0,kz,1.,np.longdouble(dx)*dy,4)):
+    for axis, field, p in ((2, kx, 0), (1, ky, 2), (0, kz, 4)):
         conductivity = np.asarray(field, dtype=np.longdouble)
         if conductivity.shape != shape or not np.isfinite(conductivity).all() or np.any(conductivity[np.asarray(active)!=0] <= 0.):
             raise ValueError('Positive finite active Cartesian conductivity required')
@@ -99,8 +99,9 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
         connected = (np.asarray(active)[l]!=0)&(np.asarray(active)[u]!=0)
         kl,kr = conductivity[l][connected],conductivity[u][connected]
         tl,tr = thickness[l][connected],thickness[u][connected]
+        dl, dr, width = face_metrics(dx, dy, axis, shape, l, u, connected)
         if axis:
-            resistance = np.longdouble(.5)*distance/(width*kl*tl)+np.longdouble(.5)*distance/(width*kr*tr)
+            resistance = .5*dl/(width*kl*tl) + .5*dr/(width*kr*tr)
         else:
             resistance = np.longdouble(.5)*tl/(np.longdouble(width)*kl)+np.longdouble(.5)*tr/(np.longdouble(width)*kr)
         with np.errstate(over='ignore', under='ignore'):
@@ -114,7 +115,10 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
         kv = np.asarray(kz, dtype=np.longdouble).ravel()
         height = thickness.ravel()
         resistance = .5 * (height[upper] / kv[upper] + height[lower] / kv[lower])
-        coefficient = np.asarray(np.longdouble(dx) * dy / resistance, dtype=float)
+        area = cell_area(dx, dy, shape, np.longdouble)
+        if np.ndim(area):
+            area = area.ravel()[upper % area.size]
+        coefficient = np.asarray(area / resistance, dtype=float)
         if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
             raise ValueError('Unrepresentable pass-through conductance')
         faces[4].ravel()[upper] = coefficient

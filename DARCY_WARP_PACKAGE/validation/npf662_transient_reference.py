@@ -1,5 +1,6 @@
 """Independent NumPy NPF/STO residuals for the MF6 6.6.2 default storage law."""
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference, quadratic_saturation_derivative
@@ -49,7 +50,7 @@ class NPF662TransientReference(NPF662Reference):
         else:
             # Confined saturation is one with zero derivative. No need to
             # form two saturation fields and an unused accumulation rate.
-            tangent = (self.ss * case.thicknesses) * (case.dx * case.dy / self.dt)
+            tangent = (self.ss * case.thicknesses) * (cell_area(case.dx, case.dy, self.shape) / self.dt)
             self.preconditioner_storage = np.where(self.free, tangent, 0.)
 
     def storage(self, *, head):
@@ -70,7 +71,7 @@ class NPF662TransientReference(NPF662Reference):
         gravity = yield_coefficient*c.thicknesses*change
         tangent = self.ss*c.thicknesses*(sat+derivative*(head-c.bottoms-c.thicknesses*sat))
         tangent += yield_coefficient*c.thicknesses*derivative
-        factor = c.dx*c.dy/self.dt
+        factor = cell_area(c.dx, c.dy, c.active.shape)/self.dt
         return np.where(self.free, (elastic+gravity)*factor, 0.), np.where(self.free, tangent*factor, 0.)
 
     def check_components(self):

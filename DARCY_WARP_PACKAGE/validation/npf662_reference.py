@@ -10,6 +10,7 @@ import hashlib
 from time import perf_counter
 import warnings
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area, face_metrics
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu, spsolve
@@ -193,7 +194,7 @@ class NPF662Case:
             gross = np.asarray(self.source_gross)
             if gross.shape != shape or not np.all(np.isfinite(gross)) or np.any(gross < np.abs(self.source)):
                 raise ValueError('Gross source must be finite and include every signed source')
-        spacing=(self.dx,self.dy) if self.geometry=='structured_dis_layered' else (self.dx,self.dy,self.dz)
+        spacing=() if self.geometry=='structured_dis_layered' else (self.dx,self.dy,self.dz)
         if any(np.ndim(x)!=0 or not np.isfinite(x) or x<=0 for x in spacing):raise ValueError('Positive finite spacing required')
         if self.geometry!='structured_dis_layered' and (np.ndim(self.top)!=0 or not np.isfinite(self.top)):
             raise ValueError('Finite flat scalar top required; variable elevations are unsupported')
@@ -295,8 +296,8 @@ class NPF662LayeredCase:
     values: np.ndarray
     source: np.ndarray
     initial: np.ndarray
-    dx: float
-    dy: float
+    dx: float | np.ndarray
+    dy: float | np.ndarray
     z_interfaces: np.ndarray
     cell_type: np.ndarray | int = 0
     ghb_conductance: np.ndarray | None = None
@@ -430,7 +431,8 @@ def load_npf662_case(*,path):
         # NPZ scalars are zero-dimensional arrays; FloPy DIS expects actual
         # scalar spacing, not an array that it tries to index as delr/delc.
         for name in ('dx','dy','dz','top'):
-            if hasattr(case,name):setattr(case,name,float(getattr(case,name)))
+            if hasattr(case, name) and not np.ndim(getattr(case, name)):
+                setattr(case, name, float(getattr(case, name)))
         if implicit:case._legacy_implicit_cell_type=True
     case.validate()
     return case
@@ -448,7 +450,9 @@ def reference_pass_through_faces(*, case):
     upper, lower = vertical_pass_through_links(active=case.active, pass_through=case.pass_through)
     height = case.thicknesses.astype(np.longdouble).ravel()
     kv = case.kz.astype(np.longdouble).ravel()
-    width = np.longdouble(case.dx) * case.dy
+    width = cell_area(case.dx, case.dy, case.active.shape, np.longdouble)
+    if np.ndim(width):
+        width = width.ravel()[upper % width.size]
     coefficient = np.asarray(2. * width * kv[upper] * kv[lower]
         / (height[upper] * kv[lower] + height[lower] * kv[upper]), dtype=float)
     if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
@@ -481,21 +485,21 @@ class NPF662Reference:
         ids = np.arange(case.active.size, dtype=index_type).reshape(self.shape)
         left=[];right=[];conductances=[];axes=[]
         for axis,k,d,width in ((2,case.kx,case.dx,case.dy),
-            (1,case.ky,case.dy,case.dx),(0,case.kz,1.,case.dx*case.dy)):
+            (1,case.ky,case.dy,case.dx),(0,case.kz,1.,None)):
             l,u=[slice(None)]*3,[slice(None)]*3
             l[axis],u[axis]=slice(None,-1),slice(1,None)
             l,u=tuple(l),tuple(u)
             mask=case.active[l].astype(bool)&case.active[u].astype(bool)
             a,b=ids[l][mask],ids[u][mask]
             if case.geometry=='structured_dis_layered':
-                if axis==0:width=np.longdouble(case.dx)*case.dy
+                dl, dr, width = face_metrics(case.dx, case.dy, axis, self.shape, l, u, mask)
                 kl,kr=np.asarray(k[l][mask],dtype=np.longdouble),np.asarray(k[u][mask],dtype=np.longdouble)
                 tl,tr=np.asarray(case.thicknesses[l][mask],dtype=np.longdouble),np.asarray(case.thicknesses[u][mask],dtype=np.longdouble)
-                resistance=(.5*d/kl/tl+.5*d/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
+                resistance=(.5*dl/kl/tl+.5*dr/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
                 with np.errstate(over='ignore',under='ignore'):C=np.asarray(np.longdouble(width)/resistance,dtype=float)
             else:
                 distance=case.dz if axis==0 else d
-                area=width if axis==0 else width*case.dz
+                area=case.dx*case.dy if axis==0 else width*case.dz
                 C=area/(.5*distance/k[l][mask]+.5*distance/k[u][mask])
             if np.any(~np.isfinite(C)) or np.any(C<=0):raise ValueError('Unrepresentable physical conductance')
             if case.hfb_entries is not None:

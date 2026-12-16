@@ -1739,14 +1739,17 @@ def scale_period_source(base: wp.array(dtype=wp.float64), source: wp.array(dtype
 
 @wp.kernel
 def add_surface_recharge(receivers: wp.array(dtype=wp.int32), rates: wp.array(dtype=wp.float64),
-    column_count: int, area: wp.float64, uniform: int, scalar_rate: wp.float64,
+    column_count: int, area: wp.float64, areas: wp.array(dtype=wp.float64), uniform: int, scalar_rate: wp.float64,
     source: wp.array(dtype=wp.float64)):
     """Add areal recharge to the single eligible source cell in each column."""
     cell = receivers[wp.tid()]
     rate = scalar_rate
     if uniform == 0:
         rate = rates[cell % column_count]
-    source[cell] += rate * area
+    cell_area = area
+    if area == wp.float64(0.):
+        cell_area = areas[wp.tid()]
+    source[cell] += rate * cell_area
 
 
 @wp.kernel
@@ -1801,7 +1804,7 @@ def gross_source_correction(source: wp.array(dtype=wp.float64), gross: wp.array(
 
 @wp.kernel
 def add_surface_recharge_gross(receivers: wp.array(dtype=wp.int32),
-    rates: wp.array(dtype=wp.float64), column_count: int, area: wp.float64,
+    rates: wp.array(dtype=wp.float64), column_count: int, area: wp.float64, areas: wp.array(dtype=wp.float64),
     uniform: int, scalar_rate: wp.float64, source_gross: wp.array(dtype=wp.float64)):
     """Add absolute surface recharge with the existing receiving-cell convention.
 
@@ -1819,4 +1822,7 @@ def add_surface_recharge_gross(receivers: wp.array(dtype=wp.int32),
     rate = scalar_rate
     if uniform == 0:
         rate = rates[cell % column_count]
-    source_gross[cell] += wp.abs(rate) * area
+    cell_area = area
+    if area == wp.float64(0.):
+        cell_area = areas[index]
+    source_gross[cell] += wp.abs(rate) * cell_area

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 
 from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
@@ -90,7 +91,10 @@ def solved_rates(*, step, model, previous, head, forcing):
             head=before, bottom=bottom, thickness=thickness, cell_type=cell_type
         )
         delta = sat - old
-        factor = -model.dx * model.dy / step["dt"]
+        area = cell_area(model.dx, model.dy, free.shape)
+        if np.ndim(area):
+            area = np.broadcast_to(area, free.shape)[free]
+        factor = -area / step["dt"]
         elastic = (
             model.ss[free]
             * thickness

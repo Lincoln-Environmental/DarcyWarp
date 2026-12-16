@@ -2,6 +2,7 @@
 """Map areal groundwater recharge to the finite-volume cell source."""
 
 import numpy as np
+from DARCY_WARP_PACKAGE.grid import cell_area
 
 from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
 
@@ -63,7 +64,9 @@ def combine_cell_sources(*, rhs, R_field, active, bc_mask, dx, dy, dtype=np.floa
     cells = surface_recharge_cells(active, bc_mask)
     columns = cells % (active.shape[1] * active.shape[2])
     selected_rates = np.broadcast_to(rates, active.shape[1:]).flat[columns]
-    area = dx * dy
+    area = cell_area(dx, dy, active.shape)
+    if np.ndim(area):
+        area = area.ravel()[columns]
     with np.errstate(over="ignore", invalid="ignore"):
         source.flat[cells] += selected_rates * area
     if not np.all(np.isfinite(source.flat[cells])):

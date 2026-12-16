@@ -8,7 +8,7 @@ which concrete solver class to instantiate.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 
 def create_solver(
@@ -17,8 +17,8 @@ def create_solver(
     solver: str = "kcycle",
     nx: int,
     ny: int,
-    dx: float,
-    dy: float | None = None,
+    dx: float | Sequence[float],
+    dy: float | Sequence[float] | None = None,
     device: str = "cuda:0",
     **kwargs: Any,
 ):
@@ -42,11 +42,11 @@ def create_solver(
     nx, ny
         Number of columns and rows.
     dx
-        Cell size in the x direction.
+        Cell size in the x direction. Layered NPF also accepts nx column widths.
     dy
         Cell size in the y direction. The current 2D solver uses square
         cells, so omit this argument or pass the same value as ``dx``. In 3D
-        this defaults to ``dx`` and may differ from it.
+        this defaults to scalar ``dx``. Layered NPF accepts ny row widths.
     device
         Warp device string, e.g. ``'cuda:0'``.
     **kwargs

@@ -94,10 +94,12 @@ class HistorySources:
         self.rates = rates
         self.factors = factors
         self.wells = wells
-        self.area = model.dx * model.dy
+        self.area = model._plan_area
         self.column_count = model.nx * model.ny
         self.receivers = None
         self.budget_receivers = surface_recharge_cells(active=model._active, bc_mask=model._bc_mask)
+        self.receiver_area = (self.area.ravel()[self.budget_receivers % self.column_count]
+                              if np.ndim(self.area) else self.area)
         self.base = original_source
         # Physical components kept separate for gross budget reporting; a
         # scheduled component drops out of the scaled base entirely.
@@ -133,7 +135,7 @@ class HistorySources:
                                else np.abs(self.volumetric))
             if self.built_recharge is not None:
                 selected = np.broadcast_to(np.abs(self.built_recharge), self.base.shape[1:]).ravel()
-                self.gross_base.flat[self.budget_receivers] += selected[self.budget_receivers % self.column_count] * self.area
+                self.gross_base.flat[self.budget_receivers] += selected[self.budget_receivers % self.column_count] * self.receiver_area
             cells, unused_signed, gross = sparse_well_cell_rates(entries=self.built_well_entries,
                 shape=self.base.shape)
             self.gross_base.flat[cells] += gross
@@ -151,7 +153,7 @@ class HistorySources:
             rate = np.abs(self.rate_at(index))
             if rate.ndim == 2:
                 rate = rate.ravel()[self.receivers % self.column_count]
-            gross.flat[self.receivers] += rate * self.area
+            gross.flat[self.receivers] += rate * self.receiver_area
         if self.sparse_wells is not None:
             cells, unused_signed, rates = self.sparse_wells[index]
             gross.flat[cells] += rates
@@ -214,7 +216,7 @@ class HistorySources:
             rate = self.rate_at(index)
             if rate.ndim == 2:
                 rate = rate.ravel()[self.receivers % self.column_count]
-            source.flat[self.receivers] += rate * self.area
+            source.flat[self.receivers] += rate * self.receiver_area
         if self.sparse_wells is not None:
             cells, rates, unused_gross = self.sparse_wells[index]
             source.flat[cells] += rates
@@ -235,6 +237,10 @@ class HistorySources:
             self.device_well_rates = wp.empty(capacity, dtype=wp.float64, device=device)
             self.device_well_gross = wp.empty(capacity, dtype=wp.float64, device=device)
         if self.rates is not None and self.receivers.size:
+            # Aligned with the receiver list, so consecutive threads read
+            # consecutive areas even with holes or multiple receiving layers.
+            self.device_areas = (wp.array(self.receiver_area, dtype=wp.float64, device=device)
+                                 if np.ndim(self.area) else None)
             self.device_receivers = wp.array(self.receivers, dtype=wp.int32, device=device)
             self.device_rates = (wp.empty(1, dtype=wp.float64, device=device) if self.rates.ndim < 2 else
                 wp.array(self.rate_at(0).ravel(), dtype=wp.float64, device=device))
@@ -256,7 +262,9 @@ class HistorySources:
             scalar_rate = float(self.rate_at(index)) if uniform else 0.
             if self.rates.ndim == 3:
                 self.device_rates.assign(self.rate_at(index).ravel())
-            inputs = [self.device_receivers, self.device_rates, self.column_count, self.area,
+            inputs = [self.device_receivers, self.device_rates, self.column_count,
+                      self.area if self.device_areas is None else 0.,
+                      self.device_rates if self.device_areas is None else self.device_areas,
                       int(uniform), scalar_rate]
             wp.launch(kernel=kernels.add_surface_recharge, dim=self.receivers.size,
                 inputs=[*inputs, workspace.source], device=workspace.device)
@@ -545,7 +553,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
             # Freeze the accepted physical state and assemble the upcoming
             # forcing/storage before perturbing the numerical initial guess.
             prepare_next_step(workspace=workspace, sources=sources, index=index,
-                dt=reference.dt, area=base.dx*base.dy)
+                dt=reference.dt, area=1. if np.ndim(sources.area) else sources.area)
             if activation_watch:
                 previous_host = workspace.storage_previous.numpy().reshape(base.active.shape)
                 head_readbacks += 1
