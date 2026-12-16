@@ -2,6 +2,8 @@
 
 DarcyWarp routes MF6 SFR reaches inside the 3D `mf6_6_6_2_npf` groundwater
 solver and the native 2D thickness-integrated semismooth Newton solver.
+The [local refinement solver](grid_refinement.md#blocks-and-quadtree)
+uses the same reach routing with (layer, leaf) groundwater addresses.
 Every nonlinear residual evaluation uses the current groundwater
 heads and reroutes the network, including line-search trials. Warp CPU and
 CUDA execute the physical calculations in FP64. The MF6 executable is used
@@ -11,7 +13,7 @@ for comparison runs only.
 
 | Input | Current support |
 | --- | --- |
-| Grid | Layered structured 3D DIS or a structured 2D grid. Several reaches can exchange with the same free cell. Exchange is suppressed on prescribed-head and inactive cells. External reaches carry water through the network. |
+| Grid | Layered structured DIS, locally refined rectangular DISV cells or a structured 2D grid. Several reaches can exchange with the same free cell. Exchange is suppressed on prescribed-head and inactive cells. External reaches carry water through the network. |
 | Hydraulics | One-point wide rectangular reaches and MF6 TAB6 cross sections with per-segment Manning multipliers. Conductance uses wetted perimeter, and groundwater head is clipped at the streambed bottom. |
 | Routing | Steady native midpoint iteration, kinematic-wave channel storage, splits and confluences, destination-based USTRF, four diversion priorities and external outlets. |
 | Stress data | Inflow, rainfall, wetted-area evaporation, signed runoff, `STATUS`, `STAGE`, diversions, `UPSTREAM_FRACTION`, `MANNING`, `BEDK`, period-selected TAB6 cross sections, initial stages, Manning unit conversions and eligible scalar TS6 values. Settings inherit by reach and keyword. |

@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Experimental local DISV-style refinement and confined exchange operator.
+"""Local DISV refinement and single-layer convenience interface.
 
 Grid construction is on the host. The free-cell matrix and Jacobi
 preconditioner are resident on the selected Warp device across solves.
 """
 
+import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
+
+from .grid import _FeatureMapping, _remap_rectangles
 
 
 def _interfaces(leaves):
@@ -26,11 +29,11 @@ def _interfaces(leaves):
             b.sort()
             i = j = 0
             while i < len(a) and j < len(b):
-                lo, hi, l = a[i]
-                start, stop, r = b[j]
+                lo, hi, left = a[i]
+                start, stop, right = b[j]
                 u, v = max(lo, start), min(hi, stop)
                 if v > u:
-                    yield l, r, axis, coord, u, v
+                    yield left, right, axis, coord, u, v
                 i += int(hi <= stop)
                 j += int(stop <= hi)
 
@@ -90,11 +93,11 @@ def build_local_grid(builder, *, method, block_size, max_cells):
             leaves = _split(leaves, selected, max_cells)
         while True:
             selected = set()
-            for l, r, *_ in _interfaces(leaves):
-                if leaves[l][2] > 2 * leaves[r][2]:
-                    selected.add(l)
-                if leaves[r][2] > 2 * leaves[l][2]:
-                    selected.add(r)
+            for left, right, *_ in _interfaces(leaves):
+                if leaves[left][2] > 2 * leaves[right][2]:
+                    selected.add(left)
+                if leaves[right][2] > 2 * leaves[left][2]:
+                    selected.add(right)
             if not selected:
                 break
             if method == "blocks":
@@ -104,7 +107,7 @@ def build_local_grid(builder, *, method, block_size, max_cells):
     return LocalGrid(leaves, origin, unit, scale, method)
 
 
-class LocalGrid:
+class LocalGrid(_FeatureMapping):
     """Leaf cells in contiguous parent order. Face normals point east or north."""
 
     def __init__(self, leaves, origin, unit, scale, method):
@@ -114,6 +117,7 @@ class LocalGrid:
         self._unit = unit
         self._origin = origin
         data = np.asarray(leaves)
+        self._extent = (*origin, *(origin + unit * (data[:, :2] + data[:, 2:]).max(axis=0)))
         self.level = np.log2(scale / data[:, 2]).astype(int)
         self.widths = data[:, 2:] * unit
         self.centres = origin + (data[:, :2] + 0.5 * data[:, 2:]) * unit
@@ -122,6 +126,51 @@ class LocalGrid:
         self.left, self.right, self.axis, _, u, v = self._edges.T
         self.span = (v - u) * unit[1 - self.axis]
         self._tree = None
+
+    @property
+    def cell_areas(self):
+        return self.areas
+
+    @property
+    def extent(self):
+        return self._extent
+
+    def summary(self, *, layers=1, bytes_per_cell=None):
+        """Report model size and optional measured memory estimate."""
+        if not isinstance(layers, (int, np.integer)) or layers <= 0:
+            raise ValueError("Expected a positive layer count")
+        counts = {
+            "cells": layers * self.n,
+            "levels": int(self.level.max()) + 1,
+            "horizontal_faces": layers * len(self.left),
+            "max_aspect_ratio": float(np.max(self.widths.max(axis=1) / self.widths.min(axis=1))),
+        }
+        if bytes_per_cell is not None:
+            if not np.isfinite(bytes_per_cell) or bytes_per_cell <= 0:
+                raise ValueError("Expected positive bytes per cell")
+            counts["estimated_bytes"] = int(np.ceil(counts["cells"] * bytes_per_cell))
+        return counts
+
+    def cell_to_world(self, cell):
+        """Return the centre coordinates of a leaf or an array of leaves."""
+        ids = np.asarray(cell)
+        if ids.dtype.kind not in "iu" or np.any((ids < 0) | (ids >= self.n)):
+            raise ValueError("Invalid leaf ID")
+        return self.centres[ids, 0], self.centres[ids, 1]
+
+    def intersect_polygon(self, polygon):
+        """Return leaf IDs and positive overlap areas."""
+        import shapely as sh
+
+        tree = self._spatial_index()
+        ids = np.sort(tree.query(polygon))
+        areas = sh.area(sh.intersection(tree.geometries[ids], polygon))
+        keep = areas > 0
+        return ids[keep], areas[keep]
+
+    def remap(self, values, *, source, extensive=False):
+        """Area-average a field or redistribute cell totals by overlap."""
+        return _remap_rectangles(values, source, self, extensive)
 
     def _spatial_index(self):
         if self._tree is None:
@@ -161,7 +210,7 @@ class LocalGrid:
             raise ValueError("Invalid polyline")
         result = []
         offset = 0.0
-        for a, b in zip(coords[:-1], coords[1:]):
+        for a, b in itertools.pairwise(coords):
             segment = LineString([a[:2], b[:2]])
             cuts = set()
             for i in tree.query(segment, predicate="intersects"):
@@ -169,7 +218,7 @@ class LocalGrid:
                 if part.length > 0:
                     cuts.update(segment.project(p) for p in part.boundary.geoms)
             cuts = sorted(cuts)
-            for start, end in zip(cuts[:-1], cuts[1:]):
+            for start, end in itertools.pairwise(cuts):
                 if end - start <= segment.length * 1e-14:
                     continue
                 point = segment.interpolate(0.5 * (start + end))
@@ -187,11 +236,11 @@ class LocalGrid:
 
     def disv(self):
         """Return FloPy DISV keyword data with all hanging vertices included."""
-        points = [set(((x, y), (x + w, y), (x + w, y + w), (x, y + w))) for x, y, w in self._leaves]
-        for l, r, axis, c, u, v in self._edges:
+        points = [{(x, y), (x + w, y), (x + w, y + w), (x, y + w)} for x, y, w in self._leaves]
+        for left, right, axis, c, u, v in self._edges:
             shared = {(c, u), (c, v)} if axis == 0 else {(u, c), (v, c)}
-            points[l].update(shared)
-            points[r].update(shared)
+            points[left].update(shared)
+            points[right].update(shared)
         vertices = {}
         cells = []
         for i, ring in enumerate(points):
@@ -199,44 +248,12 @@ class LocalGrid:
             ordered = sorted(ring, key=lambda p: -np.arctan2(p[1] - y - w / 2, p[0] - x - w / 2))
             indices = [vertices.setdefault(p, len(vertices)) for p in ordered]
             cells.append((i, *self.centres[i], len(indices), *indices))
-        return dict(
-            ncpl=self.n,
-            nvert=len(vertices),
-            cell2d=cells,
-            vertices=[(i, *(self._origin + self._unit * p)) for p, i in vertices.items()],
-        )
-
-
-def _flux_operator(grid, transmissivity):
-    """Oriented subface flows from a symmetric coarse-face mean.
-
-    For a split face take the conductance-weighted mean of the two
-    fine heads before computing the normal gradient. This cancels a
-    tangential linear slope in a homogeneous medium. Each resulting
-    exchange appears with opposite signs in its two owner balances.
-    """
-    from scipy import sparse
-
-    l, r, axis = grid.left, grid.right, grid.axis
-    widths = grid.widths
-    c = 2 * grid.span / (widths[l, axis] / transmissivity[l] + widths[r, axis] / transmissivity[r])
-    ids = np.arange(len(l))
-    incidence = sparse.csr_matrix(
-        (np.r_[np.ones(len(l)), -np.ones(len(l))], (np.tile(ids, 2), np.r_[l, r])), shape=(len(l), grid.n)
-    )
-    # Each conforming face has its own group. Split faces share a group
-    # indexed by coarse owner, axis and side. P maps differences to means.
-    group = ids.copy()
-    first = {}
-    for k in np.flatnonzero(grid.level[l] != grid.level[r]):
-        left_coarse = grid.level[l[k]] < grid.level[r[k]]
-        key = (l[k] if left_coarse else r[k], axis[k], left_coarse)
-        group[k] = first.setdefault(key, k)
-    gather = sparse.csr_matrix((c, (group, ids)), shape=(len(l), len(l)))
-    total = np.bincount(group, weights=c, minlength=len(l))
-    inverse = np.divide(1.0, total, out=np.zeros_like(total), where=total > 0)
-    flux = gather.T @ sparse.diags(inverse) @ gather @ incidence
-    return incidence.T @ flux, flux
+        return {
+            "ncpl": self.n,
+            "nvert": len(vertices),
+            "cell2d": cells,
+            "vertices": [(i, *(self._origin + self._unit * p)) for p, i in vertices.items()],
+        }
 
 
 @dataclass
@@ -255,73 +272,41 @@ class LocalConfinedSolver:
     """
 
     def __init__(self, grid, *, transmissivity, fixed, conductance=0.0, device="cpu"):
-        import warp as wp
-        from warp import sparse as ws
-        from warp.optim import linear
-        from scipy import sparse
+        from .local_flow import LocalFlowSolver
 
         self.grid = grid
         self.device = device
-        self.free = ~np.broadcast_to(np.asarray(fixed, dtype=bool), (grid.n,))
+        self.model = LocalFlowSolver(
+            grid, z_interfaces=[1.0, 0.0], kx=transmissivity, fixed=fixed, device=device
+        )
+        self.free = self.model.free
         self.conductance = np.broadcast_to(np.asarray(conductance, dtype=float), (grid.n,)).copy()
-        t = np.broadcast_to(np.asarray(transmissivity, dtype=float), (grid.n,))
-        if not np.all(np.isfinite(t) & (t > 0)) or not np.all(
-            np.isfinite(self.conductance) & (self.conductance >= 0)
-        ):
-            raise ValueError("Invalid transmissivity or boundary conductance")
+        if not np.all(np.isfinite(self.conductance) & (self.conductance >= 0)):
+            raise ValueError("Invalid boundary conductance")
         if np.any(self.conductance[~self.free]):
             raise ValueError("Do not place linear stresses on prescribed cells")
-        if not self.free.any() or (self.free.all() and not self.conductance.any()):
-            raise ValueError("Require free cells and a prescribed or linear boundary")
-        a, self.flux = _flux_operator(grid, t)
-        self.matrix = (a + sparse.diags(self.conductance)).tocsr()
-        reduced = self.matrix[self.free][:, self.free].tocoo()
-
-        def array(values, dtype):
-            return wp.array(values, dtype=dtype, device=device)
-
-        self.operator = ws.bsr_from_triplets(
-            *reduced.shape,
-            array(reduced.row, wp.int32),
-            array(reduced.col, wp.int32),
-            array(reduced.data, wp.float64),
-        )
-        self.preconditioner = linear.preconditioner(self.operator)
-        self.rhs = wp.empty(reduced.shape[0], dtype=wp.float64, device=device)
-        self.solution = wp.empty_like(self.rhs)
+        if self.free.all() and not self.conductance.any():
+            raise ValueError("Require a prescribed or linear boundary")
 
     def solve(self, *, prescribed, source=0.0, stage=0.0, rtol=1e-12, atol=1e-11, maxiter=5000):
-        """Solve on Warp, then read back once for the physical exchange audit."""
-        from warp.optim import linear
-
-        n = self.grid.n
-        if not (np.isfinite(atol) and np.isfinite(rtol) and atol > 0 and rtol >= 0 and maxiter > 0):
+        """Use the layered XT3D solver, keeping the original flat-vector API."""
+        if not (np.isfinite(atol) and np.isfinite(rtol) and atol > 0 and rtol >= 0):
             raise ValueError("Invalid local solver controls")
-        head = np.where(self.free, 0.0, np.broadcast_to(prescribed, (n,))).astype(float)
-        forcing = np.broadcast_to(source, (n,)) + self.conductance * np.broadcast_to(stage, (n,))
-        if not np.isfinite(head).all() or not np.isfinite(forcing).all():
-            raise ValueError("Nonfinite prescribed heads or forcing")
-        if np.any(forcing[~self.free] != 0):
-            raise ValueError("Do not place stresses on prescribed cells")
-        b = (forcing - self.matrix @ head)[self.free]
-        self.rhs.assign(b)
-        self.solution.zero_()
-        count, error, threshold = linear.cg(
-            self.operator,
-            self.rhs,
-            self.solution,
-            M=self.preconditioner,
-            tol=rtol,
-            atol=atol,
+        stage = np.broadcast_to(stage, (self.grid.n,))
+        head = np.where(self.free, 0.0, prescribed)
+        faces = self.model.faces
+        # Original relative stopping tolerance is scaled by the reduced RHS.
+        forcing = np.broadcast_to(source, (self.grid.n,)) + self.conductance * stage
+        flux = faces.weights @ (faces.incidence @ head)
+        scale = np.linalg.norm((forcing - faces.incidence.T @ flux)[self.free])
+        ghb = [((0, i), self.conductance[i], stage[i]) for i in np.flatnonzero(self.conductance)]
+        result = self.model.solve(
+            prescribed=prescribed,
+            initial_head=0.0,
+            source=source,
+            ghb_entries=ghb,
+            atol=max(atol, rtol * scale),
             maxiter=maxiter,
-            use_cuda_graph=True,
         )
-        head[self.free] = self.solution.numpy()
-        q = self.flux @ head
-        residual = forcing - self.conductance * head
-        np.add.at(residual, self.grid.left, -q)
-        np.add.at(residual, self.grid.right, q)
-        norm = np.linalg.norm(residual[self.free])
-        if not np.isfinite(norm) or error > threshold or norm > max(atol, rtol * np.linalg.norm(b)) * 2:
-            raise RuntimeError(f"Local solve failed after {count} iterations, physical residual {norm}")
-        return LocalResult(head, q, residual, count)
+        residual = result.residual - result.budget["CHD"]
+        return LocalResult(result.head[0], result.face_flow, residual[0], result.iterations)

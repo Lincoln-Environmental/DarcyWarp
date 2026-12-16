@@ -12,6 +12,7 @@ __version__ = "0.4.0"
 
 __all__ = [
     "GridBuilder",
+    "LocalFlowSolver",
     "RectilinearGrid",
     "GroundwaterConvergenceError",
     "create_solver",
@@ -29,6 +30,9 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "LocalFlowSolver":
+        from .local_flow import LocalFlowSolver
+        return LocalFlowSolver
     if name == "GridBuilder":
         from .refinement import GridBuilder
         return GridBuilder

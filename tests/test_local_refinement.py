@@ -21,7 +21,9 @@ def test_balanced_faces_and_clipped_routing(grid):
     assert grid.areas.sum() == pytest.approx(120.0)
     assert grid.n < 120 * 16
     assert np.max(np.abs(grid.level[grid.left] - grid.level[grid.right])) == 1
-    perimeter = np.bincount(np.r_[grid.left, grid.right], weights=np.tile(grid.span, 2), minlength=grid.n)
+    perimeter = np.bincount(
+        np.r_[grid.left, grid.right], weights=np.tile(grid.span, 2), minlength=grid.n
+    )
     assert (2 * grid.widths.sum(1) - perimeter).sum() == pytest.approx(44.0)
     assert grid.level[grid.world_to_cell(5.1, 4.3)] == 2
     for _, x, y in grid.disv()["vertices"]:
@@ -86,3 +88,104 @@ def test_stream_and_well_layouts(solver_device):
         assert row["stream_loss_m3_day"] == pytest.approx(uniform["stream_loss_m3_day"], rel=0.005)
         assert row["drawdown_m"] == pytest.approx(uniform["drawdown_m"], rel=0.005)
     assert results["quadtree"]["cells"] < results["blocks"]["cells"] < results["rectilinear"]["cells"]
+
+
+def test_local_overlay_and_recharge_transfer(grid):
+    from shapely.geometry import box
+
+    from DARCY_WARP_PACKAGE import RectilinearGrid
+
+    cells, overlap = grid.intersect_polygon(box(2.3, -0.8, 5.5, 6.2))
+    assert overlap.sum() == pytest.approx(3.2 * 6.2)
+    assert np.all(overlap <= grid.areas[cells] + 1.0e-12)
+    assert grid.summary(layers=3)["cells"] == grid.n * 3
+    assert grid.world_to_cell(*grid.cell_to_world(21)) == 21
+    old = RectilinearGrid.uniform(nx=12, ny=10, dx=1.0)
+    rates = np.arange(2 * 10 * 12, dtype=float).reshape(2, 10, 12) * 1.0e-5
+    leaves = grid.remap(rates, source=old)
+    np.testing.assert_allclose(old.remap(leaves, source=grid), rates)
+    np.testing.assert_allclose(leaves * grid.areas, grid.remap(rates, source=old, extensive=True))
+    # Unaligned base grids and local-to-local transfers preserve volume.
+    other = (
+        GridBuilder(extent=grid.extent, base_size=1.2)
+        .refine_points([(5.8, 3.9)], radius=0.2, cell_size=0.3)
+        .build(method="quadtree")
+    )
+    mapped = other.remap(leaves, source=grid)
+    np.testing.assert_allclose((mapped * other.areas).sum(axis=1), rates.sum(axis=(1, 2)))
+    np.testing.assert_allclose(
+        other.remap(leaves * grid.areas, source=grid, extensive=True), mapped * other.areas
+    )
+    with pytest.raises(ValueError, match="extent"):
+        grid.remap(1.0, source=RectilinearGrid.uniform(nx=1, ny=1, dx=1.0))
+
+
+def test_recharge_storage_and_component_checks(grid, solver_device):
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+
+    domain = np.ones((2, grid.n), dtype=int)
+    domain[0, grid.centres[:, 0] < 2.0] = 0
+    solver = LocalFlowSolver(
+        grid, z_interfaces=[10.0, 5.0, 0.0], kx=2.0, idomain=domain, device=solver_device
+    )
+    with pytest.raises(ValueError, match="Ungrounded"):
+        solver.solve()
+    with pytest.raises(ValueError, match="free cell"):
+        solver.solve(wel_entries=[((0, int(np.flatnonzero(domain[0] == 0)[0])), -1.0)])
+    with pytest.raises(ValueError, match="head_prev"):
+        solver.solve(dt=1.0)
+    result = solver.solve(head_prev=7.0, dt=0.25, ss=0.001, recharge=0.002)
+    upper = domain[0] == 1
+    np.testing.assert_allclose(result.budget["RCH"][0], 0.002 * grid.areas * upper)
+    np.testing.assert_allclose(result.budget["RCH"][1], 0.002 * grid.areas * ~upper)
+    assert result.budget["STO-SS"].sum() == pytest.approx(-0.002 * grid.areas.sum(), abs=1.0e-8)
+    assert not np.any(result.head[domain == 0])
+
+
+def test_storage_only_leaf_and_failed_step(solver_device):
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+
+    grid = GridBuilder(extent=(0.0, 0.0, 2.0, 4.0), base_size=4.0).build(method="blocks")
+    solver = LocalFlowSolver(grid, z_interfaces=[10.0, 0.0], kx=1.0, cell_type=1, device=solver_device)
+    # No intercell connections. Specific yield is the only storage term.
+    previous = np.array([[5.0]])
+    step = solver.solve(head_prev=previous, dt=2.0, sy=0.1, recharge=0.01)
+    assert step.head.item() == pytest.approx(5.0 + 0.2 * (1.0 - 1.0e-6), abs=1.0e-10)
+    assert step.budget["STO-SY"].item() == pytest.approx(-0.08, abs=1.0e-10)
+    with pytest.raises((ValueError, RuntimeError)):
+        solver.solve(head_prev=previous, dt=2.0, sy=0.1, recharge=-2.0)
+    np.testing.assert_array_equal(previous, [[5.0]])
+
+
+def test_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device):
+    """Invert a centred finite-difference derivative, then reverse the head gradient."""
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+
+    x, y = grid.centres.T
+    fixed = (x < 1.0) | (x > 11.0)
+    solver = LocalFlowSolver(
+        grid,
+        z_interfaces=[10.0, 0.0],
+        kx=1.0 + x / 10.0,
+        ky=2.0,
+        fixed=fixed,
+        cell_type=1,
+        device=solver_device,
+    )
+    free = ~fixed
+    faces = solver.faces
+    direction = np.where(free, np.cos(x) * np.sin(y), 0.0)
+    diagonal = grid.areas * 0.5
+
+    def rates(h):
+        # All heads are in the linear portion of NPF's smoothed saturation.
+        saturated = (h / 10.0 - 0.5e-6) / (1.0 - 1.0e-6)
+        q, _ = faces.evaluate(h, saturated)
+        return faces.incidence.T @ q + diagonal * h
+
+    eps = 1.0e-5
+    for sign in (1.0, -1.0):
+        head = 5.0 + sign * (0.08 * x - 0.03 * y)
+        derivative = (rates(head + eps * direction) - rates(head - eps * direction)) / (2 * eps)
+        recovered, _ = solver.linear.solve(derivative[free], diagonal[free], head, 1.0e-10, 1000)
+        np.testing.assert_allclose(recovered, direction[free], atol=1.0e-8, rtol=0.0)

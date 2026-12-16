@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Horizontal DIS geometry. No Warp, GIS or solver dependencies."""
 
+import itertools
+
 import numpy as np
 
 
@@ -71,7 +73,103 @@ def _row_overlap(old, new):
     return csr_matrix((np.diff(cuts), indices), shape=(len(new) - 1, len(old) - 1))
 
 
-class RectilinearGrid:
+def _remap_rectangles(values, source, target, extensive):
+    """Conservative overlap with a local mesh on at least one side."""
+    import shapely as sh
+    from scipy.sparse import csr_matrix
+
+    if not np.allclose(source.extent, target.extent, atol=1.0e-8, rtol=0.0):
+        raise ValueError("Remapping requires the same extent")
+    old, new = source.cell_areas, target.cell_areas
+    a = np.asarray(values, dtype=float)
+    if a.shape[-old.ndim :] != old.shape or not np.isfinite(a).all():
+        raise ValueError("Expected finite source-grid fields")
+    # Reuse the local spatial index in either direction. Intersect
+    # axis-aligned boxes numerically, including partial edge cells.
+    if isinstance(source, RectilinearGrid):
+        tree, other = target._spatial_index(), source
+    else:
+        tree, other = source._spatial_index(), target
+    if isinstance(other, RectilinearGrid):
+        x, y = other.x_edges, other.y_edges
+        boxes = sh.box(x[:-1], y[1:, None], x[1:], y[:-1, None]).ravel()
+    else:
+        boxes = other._spatial_index().geometries
+    a_index, b_index = tree.query(boxes)
+    u, v = sh.bounds(boxes)[a_index], sh.bounds(tree.geometries)[b_index]
+    lengths = np.minimum(u[:, 2:], v[:, 2:]) - np.maximum(u[:, :2], v[:, :2])
+    keep = np.all(lengths > 0.0, axis=1)
+    rows, cols = (b_index, a_index) if other is source else (a_index, b_index)
+    overlap = csr_matrix(
+        (lengths[keep].prod(axis=1), (rows[keep], cols[keep])), shape=(new.size, old.size)
+    )
+    if extensive:
+        a = a / old
+    result = (overlap @ a.reshape(-1, old.size).T).T.reshape((*a.shape[: -old.ndim], *new.shape))
+    return result if extensive else result / new
+
+
+class _FeatureMapping:
+    """Map point and linear stresses to structured cells or local leaves."""
+
+    def well_entries(self, wells):
+        """Map (x,y,layer,volumetric_rate) records, retaining duplicate wells."""
+        entries = []
+        for x, y, layer, q in wells:
+            cell = tuple(map(int, np.atleast_1d(self.world_to_cell(x, y))))
+            if not isinstance(layer, (int, np.integer)) or layer < 0 or not np.isfinite(q):
+                raise ValueError("Expected a nonnegative layer and a finite rate")
+            entries.append(((int(layer), *cell), float(q)))
+        return entries
+
+    def line_entries(self, line, *, layer, conductance_per_length, levels):
+        """Integrate boundary conductance and sample levels at each midpoint.
+
+        levels(chainage) returns (elevation,) for DRN, (stage, bottom) for
+        RIV or (external_head,) for a linear GHB. Sum coincident linear
+        boundary conductances and their head-weighted rates when rasterising.
+        """
+        if not np.isfinite(conductance_per_length) or conductance_per_length < 0:
+            raise ValueError("Expected finite nonnegative conductance per length")
+        return [
+            ((layer, *cell), (b - a) * conductance_per_length, *levels(0.5 * (a + b)))
+            for *cell, a, b in self.intersect_line(line)
+        ]
+
+    def stream_network(
+        self, line, *, layer, upstream_bed, slope, width, bed_k, bed_thickness, manning_n
+    ):
+        """Rebuild a contiguous, unbranched SFR channel in downstream order."""
+        from .physics.sfr import Reach, SFRNetwork
+
+        reaches = []
+        previous = None
+        for *cell, a, b in self.intersect_line(line):
+            if previous is not None and not np.isclose(a, previous, rtol=1e-14, atol=1e-12):
+                raise ValueError(
+                    "Stream leaves and re-enters the grid. Supply external routing explicitly."
+                )
+            reaches.append(
+                Reach(
+                    length=b - a,
+                    width=width,
+                    bed_top=upstream_bed - slope * 0.5 * (a + b),
+                    bed_thickness=bed_thickness,
+                    bed_k=bed_k,
+                    slope=slope,
+                    manning_n=manning_n,
+                    cell=(layer, *cell),
+                )
+            )
+            previous = b
+        if not reaches:
+            raise ValueError("Stream does not cross the grid")
+        return SFRNetwork(
+            reaches=reaches, connections=[(i, i + 1, 1.0) for i in range(len(reaches) - 1)]
+        )
+
+
+class RectilinearGrid(_FeatureMapping):
     """Axis-aligned MODFLOW grid in projected units, row zero at the north.
 
     x_origin and y_origin are the lower-left coordinates. DELR runs west
@@ -114,7 +212,7 @@ class RectilinearGrid:
     @property
     def solver_kwargs(self):
         """Horizontal arguments for WarpDarcySolver3D."""
-        return dict(nx=self.nx, ny=self.ny, dx=self.delr, dy=self.delc)
+        return {"nx": self.nx, "ny": self.ny, "dx": self.delr, "dy": self.delc}
 
     def world_to_cell(self, x, y):
         x, y = np.broadcast_arrays(x, y)
@@ -145,7 +243,7 @@ class RectilinearGrid:
         pieces = []
         offset = 0.0
         x0, y0, x1, y1 = self.extent
-        for a, b in zip(xy[:-1], xy[1:]):
+        for a, b in itertools.pairwise(xy):
             delta = b - a
             length = np.hypot(*delta)
             if not length:
@@ -166,8 +264,8 @@ class RectilinearGrid:
                 & (np.diff(t) > 1e-14)
             )
             rows, cols = self.world_to_cell(*mid[inside].T)
-            for row, col, l, u in zip(rows, cols, t[:-1][inside], t[1:][inside], strict=True):
-                start, end = offset + l * length, offset + u * length
+            for row, col, lo, hi in zip(rows, cols, t[:-1][inside], t[1:][inside], strict=True):
+                start, end = offset + lo * length, offset + hi * length
                 if (
                     pieces
                     and pieces[-1][:2] == (row, col)
@@ -199,6 +297,8 @@ class RectilinearGrid:
         Average intensive values such as recharge depth. Distribute extensive
         cell totals by overlap fraction. Re-locate point/line stresses instead.
         """
+        if not isinstance(source, RectilinearGrid):
+            return _remap_rectangles(values, source, self, extensive)
         a = np.asarray(values, dtype=float)
         if a.shape[-2:] != (source.ny, source.nx) or not np.all(np.isfinite(a)):
             raise ValueError("Expected finite source-grid fields")
@@ -215,68 +315,16 @@ class RectilinearGrid:
         if not isinstance(layers, (int, np.integer)) or layers <= 0:
             raise ValueError("Expected a positive layer count")
         n = layers * self.nx * self.ny
-        result = dict(
-            nx=self.nx,
-            ny=self.ny,
-            cells=n,
-            max_aspect_ratio=float(
+        result = {
+            "nx": self.nx,
+            "ny": self.ny,
+            "cells": n,
+            "max_aspect_ratio": float(
                 max(self.delr.max() / self.delc.min(), self.delc.max() / self.delr.min())
             ),
-        )
+        }
         if bytes_per_cell is not None:
             if not np.isfinite(bytes_per_cell) or bytes_per_cell <= 0:
                 raise ValueError("Expected positive bytes per cell")
             result["estimated_bytes"] = int(np.ceil(n * bytes_per_cell))
         return result
-
-    def well_entries(self, wells):
-        """Map (x,y,layer,volumetric_rate) records, retaining duplicate wells."""
-        entries = []
-        for x, y, layer, q in wells:
-            j, i = self.world_to_cell(x, y)
-            if not isinstance(layer, (int, np.integer)) or layer < 0 or not np.isfinite(q):
-                raise ValueError("Expected a nonnegative layer and a finite rate")
-            entries.append(((int(layer), int(j), int(i)), float(q)))
-        return entries
-
-    def line_entries(self, line, *, layer, conductance_per_length, levels):
-        """Integrate boundary conductance and sample levels at each midpoint.
-
-        levels(chainage) returns (elevation,) for DRN, (stage, bottom) for
-        RIV or (external_head,) for a linear GHB. Sum coincident linear
-        boundary conductances and their head-weighted rates when rasterising.
-        """
-        if not np.isfinite(conductance_per_length) or conductance_per_length < 0:
-            raise ValueError("Expected finite nonnegative conductance per length")
-        return [
-            ((layer, row, col), (b - a) * conductance_per_length, *levels(0.5 * (a + b)))
-            for row, col, a, b in self.intersect_line(line)
-        ]
-
-    def stream_network(self, line, *, layer, upstream_bed, slope, width, bed_k, bed_thickness, manning_n):
-        """Rebuild a contiguous, unbranched SFR channel in downstream order."""
-        from .physics.sfr import Reach, SFRNetwork
-
-        reaches = []
-        previous = None
-        for row, col, a, b in self.intersect_line(line):
-            if previous is not None and not np.isclose(a, previous, rtol=1e-14, atol=1e-12):
-                raise ValueError(
-                    "Stream leaves and re-enters the grid. Supply external routing explicitly."
-                )
-            reaches.append(
-                Reach(
-                    length=b - a,
-                    width=width,
-                    bed_top=upstream_bed - slope * 0.5 * (a + b),
-                    bed_thickness=bed_thickness,
-                    bed_k=bed_k,
-                    slope=slope,
-                    manning_n=manning_n,
-                    cell=(layer, row, col),
-                )
-            )
-            previous = b
-        if not reaches:
-            raise ValueError("Stream does not cross the grid")
-        return SFRNetwork(reaches=reaches, connections=[(i, i + 1, 1.0) for i in range(len(reaches) - 1)])

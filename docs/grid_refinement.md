@@ -3,8 +3,9 @@
 For a layered groundwater model, start with **rectilinear DIS**. A well can
 sit in a small cell while the rest of the domain uses progressively larger
 cells. Every narrow row and column crosses the whole domain. A long diagonal
-stream can therefore make most of a DIS grid fine. Check the cell count
-before constructing layer arrays.
+stream can therefore make most of a DIS grid fine. Use [blocks or a
+quadtree](#blocks-and-quadtree) for local refinement along a reach. Check
+the cell count before constructing layer arrays.
 
 ![A fine uniform mesh, a stretched rectangular mesh, blocks and a quadtree around the same well and stream](grid_refinement.png)
 
@@ -117,30 +118,105 @@ and physical storage derivatives. The packed and dense solvers share the
 same physical faces. Very high aspect ratios can increase Krylov iterations.
 Compare accepted budgets and iteration counts before committing to a large run.
 
-## Local refinement prototypes
+## Blocks and quadtree
 
-`builder.build_local(method="quadtree")` splits intersected cells into four.
-`method="blocks", block_size=2` refines complete tiles of 2 by 2 base cells.
-Both enforce at most one level of difference across a face. These two layouts
-share a **single-layer, steady confined** solver in
-`DARCY_WARP_PACKAGE.local_refinement.LocalConfinedSolver`. Inputs are
-transmissivity, a prescribed-head mask, volumetric sources and optionally
-linear boundary conductance and stage. Keep stresses off prescribed cells.
-The host builds the exchange graph. Warp retains the sparse matrix, Jacobi
-preconditioner and vectors across right-hand sides and runs conjugate gradients
-with CUDA graph support. The returned face flux is positive east or north.
-Residuals at prescribed cells are balancing reactions with the opposite
-sign to required external injection.
+Use `builder.build(method="blocks", block_size=2)` to refine whole tiles of
+2 by 2 base cells, or `builder.build(method="quadtree")` to split individual
+cells. Both maintain at most one level of difference across each shared
+edge. A split halves each horizontal dimension. All layers share the same
+plan geometry. `builder.build_local(...)` remains available.
 
-At a split face the two fine heads form one conductance-weighted mean.
-Using the mean normal drop cancels the tangential component of a linear
-field in homogeneous material. Each exchange enters the two owner equations
-with opposite signs. This approximation can smooth flux variations across a
-coarse face. Test convergence near sharp contrasts or a well close to a
-transition. The prototypes share a sparse solve and do not implement
-nested GWF models, general XT3D physics, nonlinear packages or SFR routing.
-Use `**local_grid.disv()` for a FloPy DISV comparison. The production
-importer continues to accept DIS only.
+`LocalFlowSolver` accepts arrays in **(layer, leaf)** order. Scalars apply
+everywhere. For constants per layer, use a column such as `[[1], [0]]`.
+The first index starts at zero at the top. `z_interfaces` accepts a list of
+descending levels or a field of shape `(nlay+1, grid.n)`. Enter conductivity
+in length per time. Conductivity may differ along each grid axis.
+
+This example uses a convertible upper layer and a confined lower layer.
+The second step changes the pumping rate. Each solve starts with the last
+accepted head. Changing `method` to `"blocks"` runs the same model on tiles.
+
+```python
+import numpy as np
+from DARCY_WARP_PACKAGE import GridBuilder, LocalFlowSolver
+
+well = (62.1, 41.5)
+stream = [(22., 28.), (51., 54.), (99., 68.)]
+builder = GridBuilder(extent=(0., 0., 120., 100.), base_size=10.)
+builder.refine_points([well], cell_size=2.5, radius=6.)
+builder.refine_lines([stream], cell_size=5., buffer=3.)
+grid = builder.build(method="quadtree", block_size=2)
+x = grid.centres[:, 0]
+fixed = (x < 10.) | (x > 110.)
+model = LocalFlowSolver(grid, z_interfaces=[12., 5., 0.],
+                        kx=[[4.], [6.]], kz=.6, cell_type=[[1], [0]],
+                        fixed=fixed, device="cpu")
+river = grid.line_entries(stream, layer=0, conductance_per_length=.2,
+                          levels=lambda s: (9.4 - .001*s, 8.))
+h = np.full(model.shape, 9.)
+for dt, rate in [(.4, -95.), (.8, -10.)]:
+    step = model.solve(prescribed=9., head_prev=h, dt=dt, ss=.0001, sy=.15,
+                       recharge=.001, riv_entries=river,
+                       wel_entries=grid.well_entries([(*well, 1, rate)]))
+    h = step.head
+    print(h[1, grid.world_to_cell(*well)], step.budget["RIV"].sum(),
+          np.max(np.abs(step.residual)))
+```
+
+- Omit `head_prev`, `dt`, `ss` and `sy` for a steady solve. Use
+  `initial_head` to supply a starting estimate. For partially saturated
+  systems, start with heads that leave a hydraulic connection to a
+  boundary or storage in each component. The solver rejects ungrounded
+  components and raises on non-convergence.
+- `idomain=0` excludes a cell. Negative values pass a vertical connection
+  through the interval. Excluded cells have zero output head. Use
+  `model.active` when selecting results. `recharge` is an areal rate
+  applied to the first active cell in each column, skipping recharge
+  where that cell has prescribed head. `source` and `wel_entries` are
+  volumetric rates. Put these and GHB, DRN and RIV entries on free cells.
+- Use `grid.stream_network` as above to build SFR reaches. Pass a tuple of
+  `SFRPackage` objects in `sfr_packages`. The solver reroutes the stream
+  at trial heads. For channel storage, pass `sfr_states=step.sfr_states`
+  on the next step in the same package order. Use `step.sfr_results` for
+  reach stages and exchange. A positive reach exchange is a gain to the
+  stream. The groundwater SFR budget carries the opposite sign. Use one
+  representation per stream segment to avoid counting the exchange twice.
+- `step.budget` contains signed per-cell rates into groundwater, including
+  CHD reactions and release from storage. `step.face_flow` is positive
+  from `model.faces.left` to `model.faces.right`, using flattened indices.
+  The axes 0, 1 and 2 point east, north and down. `atol` bounds the
+  Euclidean norm of free-cell water imbalances in volume per time.
+- `grid.remap` supports transfers between DIS, blocks and quadtree grids
+  covering the same extent. Local arrays end in the leaf index.
+  Use `grid.intersect_polygon` for leaf IDs and overlap areas. Rebuild
+  wells and reaches from their original coordinates after any grid change.
+
+### Local equations and device execution
+
+The face reconstruction follows the axis-aligned case of the USGS
+[XT3D formulation](https://doi.org/10.3133/tm6A56). At a split face,
+other connected cells supply the transverse gradient. Equating the two
+half-face flows gives one conservative exchange per subface. The Newton
+formulation uses the average full thickness across a horizontal face and
+scales flow by upstream saturation. Vertical connections retain full
+conductance. In DISV with XT3D, a skipped interval lengthens the path
+between cell centres. The DIS two-point calculation uses the two owning
+half thicknesses. This matters for nonzero pass-through thickness.
+
+The host builds the topology and checks physical rates at trial heads.
+Warp FP64 kernels update the sparse Jacobian and Jacobi preconditioner.
+The confined path reuses all off-diagonal coefficients. The convertible
+path recomputes face derivatives from one uploaded head vector. BiCGSTAB
+reuses device-resident work arrays and supports CUDA graph execution.
+`LocalConfinedSolver` now calls the same flow solver with unit thickness
+and preserves its flat input and output arrays and original reaction sign.
+
+The local solver covers extruded rectangular cells and diagonal conductivity.
+Rotated tensors, general polygon meshes, separate nested GWF models and
+automatic DISV import are outside this implementation. Use
+`**grid.disv()` for FloPy geometry, `NEWTON` for groundwater and `XT3D`
+for the matching NPF calculation. The structured solver retains its own
+K-cycle, package support, transport and adjoint interfaces.
 
 ## Reproduce the checks
 
@@ -157,21 +233,106 @@ Warp CPU results for this synthetic case follow.
 |---|---:|---:|---:|---:|
 | Uniform fine | 12,288 | 2.256 | 207.60 | 19 |
 | Rectilinear | 9,204 | 2.254 | 207.60 | 30 |
-| Blocks | 3,000 | 2.257 | 207.69 | 310 |
-| Quadtree | 1,875 | 2.261 | 207.67 | 250 |
+| Blocks | 3,000 | 2.257 | 207.67 | 230 |
+| Quadtree | 1,875 | 2.259 | 207.68 | 180 |
 
 Iteration costs differ between the structured K-cycle and sparse Jacobi
 solvers. These counts do not predict CUDA runtime. The fine grid is a
 discretisation comparison. Well cell head also depends on cell dimensions.
 
-Run `python -m pytest -q tests/test_grid_refinement.py tests/test_local_refinement.py
-tests/test_native_parity.py tests/test_mf6_import.py tests/test_sfr_port.py`
-with MODFLOW 6.6.2 on PATH. Set `DARCYWARP_TEST_CPU_ONLY=1` for Warp CPU.
-The Theis test uses 20 backward Euler steps over 0.5 days, comparing
-drawdown at the cell centre nearest 50 m to the analytical value at that
-centre. Reducing the target from 50 to 10 m decreased relative error
-from 2.63% to 0.57%. The local tests compare a linear field with native
-DISV/XT3D and check all exchange fluxes and free-cell residuals.
+### Pumping beside an ideal stream
+
+Run `python -m examples.refined_stream_depletion` to pump 200 m³/day from
+a homogeneous confined aquifer for half a day. The well is 406.25 m from
+a straight constant-stage stream. Transmissivity is 100 m²/day and
+storativity is 0.001. A GHB conductance of `2 T dy / dx` on every west
+boundary face locates the stream at the same physical coordinate on each
+grid. Selecting a single column of cell centres can miss part of the
+boundary where a block changes size.
+
+The analytical drawdown at an observation cell is the Theis solution for
+the well minus the solution for its reflected image across the stream.
+For time `t`, pumping magnitude `Q`, distances `r` and `r_image` from
+the two wells, and well-to-stream distance `d`, the equations are
+
+```text
+u(r) = r² S / (4 T t)
+drawdown = Q / (4 π T) × [E1(u(r)) − E1(u(r_image))]
+stream depletion = Q × erfc(d √(S / (4 T t)))
+```
+
+The depletion equation is the [Glover–Balmer solution](https://doi.org/10.1029/TR035i003p00468).
+It gives **39.7812 m³/day** at half a day. Both equations assume a
+semi-infinite aquifer. The numerical domain has distant no-flow boundaries.
+Compare at observation cells because the analytical head is singular at
+the well.
+
+The table shows the largest absolute relative error among four observation
+centres near 50 m east, west, north and south of the well. Each calculation
+uses the actual modelled well and observation centres. The 25 m local
+meshes place the pumping cell centre 6.25 m east and north of the requested
+point. All the 12.5 m layouts centre it at the requested point.
+
+| Layout | Cells at 12.5 m target | Drawdown error, 25 m target | Drawdown error, 12.5 m target | Stream loss at 12.5 m (m³/day) |
+|---|---:|---:|---:|---:|
+| Rectilinear | 3,564 | 1.159% | 0.077% | 39.0183 |
+| Blocks | 2,392 | 0.973% | 0.321% | 38.9917 |
+| Quadtree | 1,087 | 2.157% | 0.832% | 38.9390 |
+
+These runs use 20 equal backward Euler steps. Halving the target spacing
+near the well reduced the drawdown error for each method. Reducing the
+time step separately improved stream depletion on all three grids.
+Spatial and time errors can partially cancel in a drawdown observation.
+
+| Layout, 12.5 m target | Depletion error, 20 steps | Depletion error, 80 steps | Drawdown error, 80 steps |
+|---|---:|---:|---:|
+| Rectilinear | 1.918% | 0.597% | 0.591% |
+| Blocks | 1.985% | 0.653% | 0.229% |
+| Quadtree | 2.117% | 0.845% | 1.358% |
+
+To repeat either sensitivity check, call
+`examples.refined_stream_depletion.run(method, steps=80, well_size=12.5)`
+or set `steps=20, well_size=25.`. Use `result.analytical()` to obtain
+the numerical and analytical drawdown histories and analytical depletion.
+The numerical stream loss is in `result.depletion`.
+
+### Live MODFLOW 6.6.2 comparisons
+
+The tests run the USGS executable and read its binary heads, budgets and
+grid adjacency. The following maximum absolute differences cover every
+endpoint of the 20-step, 12.5 m pumping case on Warp CPU, in FP64.
+The local models use DISV, NEWTON and XT3D. The structured model uses DIS.
+Face comparisons include every internal connection.
+
+| Layout | Head (m) | Face flow (m³/day) | Total stream loss (m³/day) |
+|---|---:|---:|---:|
+| Rectilinear | 1.85e-10 | 1.39e-8 | 3.41e-8 |
+| Blocks | 1.27e-11 | 1.58e-10 | 6.01e-10 |
+| Quadtree | 4.97e-12 | 1.03e-10 | 3.81e-11 |
+
+At 80 steps the largest discrepancies across the layouts were 1.89e-10 m
+in head and 1.38e-8 m³/day in face flow. These comparisons measure agreement
+on the same mesh. The analytical checks also detect errors that both models
+can share, such as gaps in a prescribed boundary.
+
+A separate two-layer test couples an upper convertible aquifer to a
+confined pumped layer. It runs a steady period followed by two transient
+periods with changing well rates, anisotropic K, recharge, RIV, DRN and a
+routed SFR channel with storage. Maximum differences across all three
+meshes were below 5.3e-11 m in head, 8.8e-11 m in stage and 4.8e-11 m³/day
+in reach exchange. The local runs also compare every face and per-cell
+CHD, RCH, WEL, DRN, RIV, SFR, STO-SS and STO-SY budget. A vertical column
+case checks the two flow paths against resistances in series and MF6.
+
+Run the focused suite from a checkout with the pinned `mf6` executable
+on PATH. The native checks skip when it is unavailable.
+
+```sh
+DARCYWARP_TEST_CPU_ONLY=1 DARCY_FLOAT=float64 python -m pytest -q -ra \
+  tests/test_grid_refinement.py tests/test_local_refinement.py \
+  tests/test_refinement_validation.py tests/test_native_parity.py \
+  tests/test_mf6_import.py tests/test_sfr_port.py
+```
 
 See the MF6 [DIS](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-dis.html)
 and [DISV](https://modflow6.readthedocs.io/en/latest/_mf6io/gwf-disv.html)

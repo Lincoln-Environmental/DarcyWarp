@@ -24,7 +24,11 @@ See the [concise release summary](source/package_audit.rst) for the inherited
 bug fixes, evidence scope and remaining limitations.
 
 For pumping wells and streams, see [grid refinement](docs/grid_refinement.md)
-for variable DIS spacing, feature mapping and experimental local grids.
+for rectilinear DIS, block and quadtree grids. The two local layouts use
+`LocalFlowSolver` for steady or transient layered flow, including
+convertible cells and routed streams. Run
+`python -m examples.refined_stream_depletion` to compare all three with
+analytical drawdown and stream depletion.
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The

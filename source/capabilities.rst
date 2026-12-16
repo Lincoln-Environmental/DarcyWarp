@@ -1,7 +1,7 @@
 Model capabilities
 ==================
 
-DarcyWarp provides 2D and 3D structured-grid solvers. The 2D solver represents
+DarcyWarp provides structured 2D and 3D solvers and a layered local-grid solver. The 2D solver represents
 horizontal groundwater flow in a single thickness-integrated layer. Its
 fields have shape ``(ny, nx)`` and require square cells.
 
@@ -221,6 +221,22 @@ The public solver owns its device arrays and cached hierarchy. Use it as a
 context manager or call ``close()`` in a ``finally`` block, as the quickstart
 example does.
 
+
+Grid refinement
+---------------
+
+Use ``GridBuilder`` for wells, stream polylines and polygons. The default
+``build()`` method grades complete rows and columns. Choose
+``build(method="blocks")`` for rectangular tiles or
+``build(method="quadtree")`` for individual leaf cells. Use
+``LocalFlowSolver`` for the two local layouts. The common footprint
+repeats down the layers and fields have shape ``(nlay, ncpl)``.
+The solver uses axis-aligned XT3D connections and handles confined and
+convertible cells, Ss/Sy storage, CHD, WEL, recharge, GHB, RIV, DRN and
+SFR. Its accepted result includes head, face flows and signed per-cell
+package rates. See the
+`refinement guide <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/grid_refinement.md>`_
+for the input conventions and validation data.
 
 Structured 3D flow
 ------------------

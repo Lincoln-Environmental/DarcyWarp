@@ -89,6 +89,17 @@ references cover WEL/DRN/RIV residuals, Jacobians, activation and accepted
 budgets. Canonical archives retain individual sparse boundary entries, and
 matched comparisons distinguish MF6 standard and Newton formulations.
 
+Refined-grid checks
+-------------------
+
+``test_refinement_validation.py`` compares rectilinear DIS, blocks and
+quadtree meshes with MODFLOW 6.6.2, using DISV with XT3D on the two local
+grids. It reads native adjacency and cell budgets to compare individual
+face flows. The analytical checks cover the Theis image well, Glover–Balmer
+stream depletion and vertical flow through resistances in series.
+``test_local_refinement.py`` also checks conservative transfers, a linear
+patch across split faces and the Warp Jacobian under a reversed gradient.
+
 Running the checks
 ------------------
 

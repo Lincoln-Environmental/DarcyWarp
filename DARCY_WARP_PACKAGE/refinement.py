@@ -35,12 +35,12 @@ def _envelope(length, base, intervals, slope):
 
     # Between knots, two expanding cones meet each other or the local cap.
     points = [(0.0, heights[0])]
-    for a, b, l, r, cap in zip(x[:-1], x[1:], heights[:-1], heights[1:], limits, strict=True):
-        peak = min(cap, 0.5 * (l + r + slope * (b - a)))
-        for pos in (a + (peak - l) / slope, b - (peak - r) / slope):
+    for a, b, left, right, cap in zip(x[:-1], x[1:], heights[:-1], heights[1:], limits, strict=True):
+        peak = min(cap, 0.5 * (left + right + slope * (b - a)))
+        for pos in (a + (peak - left) / slope, b - (peak - right) / slope):
             if points[-1][0] + length * 1e-14 < pos < b - length * 1e-14:
                 points.append((pos, peak))
-        points.append((b, r))
+        points.append((b, right))
     return np.asarray(points).T
 
 
@@ -85,12 +85,12 @@ def _axis_edges(start, stop, base, requests, growth, anchor, max_cells):
         p = anchor - start
         k = min(x.searchsorted(p, side="right") - 1, len(x) - 2)
         centre = u[k] + integral(p - x[k], k)
-        l, r = centre - 0.5, centre + 0.5
-        if l > 0 and r < u[-1]:
+        left, right = centre - 0.5, centre + 0.5
+        if left > 0 and right < u[-1]:
             trial = widths(
                 np.r_[
-                    np.linspace(0, l, int(np.ceil(l)) + 1),
-                    np.linspace(r, u[-1], int(np.ceil(u[-1] - r)) + 1),
+                    np.linspace(0, left, int(np.ceil(left)) + 1),
+                    np.linspace(right, u[-1], int(np.ceil(u[-1] - right)) + 1),
                 ]
             )
             d = np.diff(trial)
@@ -116,7 +116,9 @@ class GridBuilder:
     def _add(self, geometry, size, buffer):
         from shapely import box
 
-        if not (np.isfinite(size) and 0 < size <= self.base_size and np.isfinite(buffer) and buffer >= 0):
+        if not (
+            np.isfinite(size) and 0 < size <= self.base_size and np.isfinite(buffer) and buffer >= 0
+        ):
             raise ValueError("Expected 0 < cell_size <= base_size and nonnegative finite buffer")
         if geometry.is_empty or not geometry.is_valid:
             raise ValueError("Invalid or empty refinement geometry")
@@ -157,10 +159,18 @@ class GridBuilder:
             self._add(polygon if hasattr(polygon, "geom_type") else Polygon(polygon), cell_size, 0.0)
         return self
 
-    def build(self, *, method="rectilinear", max_growth_ratio=1.5, max_cells=None):
-        """Generate one horizontal layer. Optional max_cells is checked before raster allocation."""
+    def build(self, *, method="rectilinear", max_growth_ratio=1.5, max_cells=None, block_size=4):
+        """Generate a rectilinear, block or quadtree mesh.
+
+        max_growth_ratio controls DIS grading. Locally refined grids always
+        use 2:1 balance. block_size is the tile width in base cells for blocks.
+        """
         if method != "rectilinear":
-            raise ValueError("Use build_local for experimental local grids")
+            return self.build_local(
+                method=method,
+                block_size=block_size,
+                max_cells=1_000_000 if max_cells is None else max_cells,
+            )
         if not np.isfinite(max_growth_ratio) or max_growth_ratio < 1:
             raise ValueError("max_growth_ratio must be at least one")
         axes = []
@@ -192,7 +202,7 @@ class GridBuilder:
         return grid
 
     def build_local(self, *, method="quadtree", block_size=4, max_cells=1_000_000):
-        """Experimental 2:1 balanced local grid. Cells have a shared footprint in all layers."""
+        """Build a 2:1 balanced local grid. Cells have a shared footprint in all layers."""
         from .local_refinement import build_local_grid
 
         return build_local_grid(self, method=method, block_size=block_size, max_cells=max_cells)
