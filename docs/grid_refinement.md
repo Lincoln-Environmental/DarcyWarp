@@ -203,13 +203,60 @@ conductance. In DISV with XT3D, a skipped interval lengthens the path
 between cell centres. The DIS two-point calculation uses the two owning
 half thicknesses. This matters for nonzero pass-through thickness.
 
-The host builds the topology and checks physical rates at trial heads.
-Warp FP64 kernels update the sparse Jacobian and Jacobi preconditioner.
-The confined path reuses all off-diagonal coefficients. The convertible
-path recomputes face derivatives from one uploaded head vector. BiCGSTAB
-reuses device-resident work arrays and supports CUDA graph execution.
-`LocalConfinedSolver` now calls the same flow solver with unit thickness
-and preserves its flat input and output arrays and original reaction sign.
+Build one `LocalFlowSolver` per mesh and reuse it across time steps. The
+host builds the face stencils and the mapping from each contribution to a
+matrix entry. Warp FP64 kernels keep heads, subface rates, storage, boundary
+exchange and line-search corrections on the selected device. The confined
+operator reuses its off-diagonal coefficients. The convertible operator
+updates flux and saturation derivatives in the same face pass.
+`LocalConfinedSolver` uses this path with unit thickness and preserves its
+flat arrays and original reaction sign.
+
+Each trial returns four scalars for the residual and validity checks. A dry
+face can split a connected component, in which case the host rechecks
+connectivity using the current face and storage data. The final step
+returns heads and a packed result per stream network. The host independently
+reconstructs face flows and checks each free-cell balance against `atol`.
+Reuse the same immutable SFR packages to keep the uploaded reach data.
+Selecting CPU routing on a CUDA model adds reach transfers on each trial.
+
+### CUDA execution and timing
+
+Pass `device="cuda:0"` to `LocalFlowSolver`. The default
+`matrix_layout="auto"` selects CSR on CPU. On CUDA the solver stores the
+common part of each row in column-major ELL format, so adjacent threads
+read adjacent values and column indices. Extra split-face entries remain
+in CSR order. The prefix width is at most eight. It shrinks until padding
+including pitch alignment fits within 10% of the nonzero count. Small
+matrices may use pure CSR. Check `model.matrix_layout` for the actual choice.
+
+The right-preconditioned BiCGSTAB solver folds Jacobi scaling into vector
+updates and combines matrix products with their dot products. CUDA blocks
+reduce FP64 partial sums in two stages. The mesh owns the work vectors and
+a reusable graph. On systems with conditional graph support, the device
+controls the iteration loop. Other CUDA drivers replay up to eight guarded
+iterations before the host checks the stop flag. Both paths enforce the
+requested iteration limit and use each solve's tolerance.
+
+The following benchmark repeats a two-layer pumping step with a routed
+stream. It warms up once and synchronizes the chosen device at each timing
+boundary. Measurements include the accepted budget and exclude mesh setup,
+compilation and initial graph capture. The scale factor divides all target
+cell widths. Compare layouts with the same method, scale and device.
+
+```sh
+python -m examples.benchmark_local_flow --device cpu --repeats 9
+python -m examples.benchmark_local_flow --device cuda:0 --method quadtree --scale 8 --layout csr
+python -m examples.benchmark_local_flow --device cuda:0 --method quadtree --scale 8 --layout hybrid
+```
+
+Use `--method blocks` for the tiled grid. The report includes the matrix
+size, padding, graph mode, iteration counts, head, stream loss and residual.
+On Warp CPU the two layouts gave the same reported minimum head, stream
+loss and iteration counts at scales 1, 4 and 8. At scale 8, the ELL prefix
+held 93.4% of the quadtree entries and 94.6% of the block entries, with
+less than 0.6% padding for either mesh. These figures describe storage.
+Measure CUDA runtime on the target GPU.
 
 The local solver covers extruded rectangular cells and diagonal conductivity.
 Rotated tensors, general polygon meshes, separate nested GWF models and
@@ -233,8 +280,8 @@ Warp CPU results for this synthetic case follow.
 |---|---:|---:|---:|---:|
 | Uniform fine | 12,288 | 2.256 | 207.60 | 19 |
 | Rectilinear | 9,204 | 2.254 | 207.60 | 30 |
-| Blocks | 3,000 | 2.257 | 207.67 | 230 |
-| Quadtree | 1,875 | 2.259 | 207.68 | 180 |
+| Blocks | 3,000 | 2.257 | 207.67 | 223 |
+| Quadtree | 1,875 | 2.259 | 207.68 | 182 |
 
 Iteration costs differ between the structured K-cycle and sparse Jacobi
 solvers. These counts do not predict CUDA runtime. The fine grid is a
@@ -307,8 +354,8 @@ Face comparisons include every internal connection.
 | Layout | Head (m) | Face flow (m³/day) | Total stream loss (m³/day) |
 |---|---:|---:|---:|
 | Rectilinear | 1.85e-10 | 1.39e-8 | 3.41e-8 |
-| Blocks | 1.27e-11 | 1.58e-10 | 6.01e-10 |
-| Quadtree | 4.97e-12 | 1.03e-10 | 3.81e-11 |
+| Blocks | 1.29e-11 | 1.60e-10 | 5.91e-10 |
+| Quadtree | 4.61e-12 | 9.28e-11 | 4.02e-11 |
 
 At 80 steps the largest discrepancies across the layouts were 1.89e-10 m
 in head and 1.38e-8 m³/day in face flow. These comparisons measure agreement

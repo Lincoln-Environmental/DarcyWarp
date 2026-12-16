@@ -3,9 +3,8 @@
 
 import numpy as np
 import warp as wp
-from warp import sparse as ws
-from warp.optim import linear
 
+from .local_krylov import LocalKrylov, SparseRows
 from .npf662_kernels import saturation_pair
 
 
@@ -24,25 +23,38 @@ def _linearize(
     scale: wp.array(dtype=wp.float64),
     extra: wp.array(dtype=wp.float64),
     donor: wp.array(dtype=wp.int32),
+    flow: wp.array(dtype=wp.float64),
+    flags: wp.array(dtype=wp.int32),
 ):
-    # Differentiate s(upstream) * sum_j W[f,j] * (h_left[j]-h_right[j]).
-    # Vertical faces and confined donors keep the static stencil.
+    # Reuse each conservative exchange in both balances and in the
+    # saturation derivative. Only split faces have a transverse stencil.
     f = wp.tid()
-    i = right[f]
-    if head[left[f]] > head[i]:
-        i = left[f]
-    donor[f] = i
-    scale[f] = wp.float64(1.0)
-    extra[f] = wp.float64(0.0)
-    if f < horizontal_count and convertible[i] != 0:
-        pair = saturation_pair(head[i], bottom[i], dz[i], convertible[i])
-        scale[f] = pair[0]
-        if pair[1] != wp.float64(0.0):
-            rate = wp.float64(0.0)
-            for p in range(offsets[f], offsets[f + 1]):
-                j = edges[p]
-                rate += weights[p] * (head[left[j]] - head[right[j]])
-            extra[f] = pair[1] * rate
+    start = offsets[f]
+    stop = offsets[f + 1]
+    rate = wp.float64(0.0)
+    if stop == start + 1 and edges[start] == f:
+        rate = weights[start] * (head[left[f]] - head[right[f]])
+    else:
+        for p in range(start, stop):
+            j = edges[p]
+            rate += weights[p] * (head[left[j]] - head[right[j]])
+    if donor.shape[0] > 0:
+        i = right[f]
+        if head[left[f]] > head[i]:
+            i = left[f]
+        donor[f] = i
+        sat = wp.float64(1.0)
+        ds = wp.float64(0.0)
+        if f < horizontal_count and convertible[i] != 0:
+            pair = saturation_pair(head[i], bottom[i], dz[i], convertible[i])
+            sat = pair[0]
+            ds = pair[1]
+            if sat == wp.float64(0.0):
+                wp.atomic_max(flags, 1, 1)
+        scale[f] = sat
+        extra[f] = ds * rate
+        rate *= sat
+    flow[f] = rate
 
 
 @wp.kernel(enable_backward=False)
@@ -51,6 +63,7 @@ def _assemble(
     signed_faces: wp.array(dtype=wp.int32),
     weights: wp.array(dtype=wp.float64),
     column: wp.array(dtype=wp.int32),
+    locations: wp.array(dtype=wp.int32),
     scale: wp.array(dtype=wp.float64),
     extra: wp.array(dtype=wp.float64),
     donor: wp.array(dtype=wp.int32),
@@ -68,7 +81,10 @@ def _assemble(
                 value += extra[f]
             else:
                 value -= extra[f]
-    values[entry] = value
+    slot = entry
+    if locations.shape[0]:
+        slot = locations[entry]
+    values[slot] = value
 
 
 @wp.kernel(enable_backward=False)
@@ -90,14 +106,40 @@ def _diagonal(
     inverse[i] = wp.float64(1.0) / value if value != wp.float64(0.0) else wp.float64(1.0)
 
 
+def _pack_rows(n, row, col, data, hybrid):
+    """Pack common stencil entries for coalesced loads by adjacent CUDA threads.
+
+    Keep the natural cell order and sum each row in the original order.
+    Bound padding to 10% of the nonzeros, including pitch alignment.
+    """
+    lengths = np.bincount(row, minlength=n)
+    pitch = (n + 31) // 32 * 32
+    width = min(8, int(np.median(lengths))) if hybrid else 0
+    while width and pitch * width - np.minimum(lengths, width).sum() > len(row) // 10:
+        width -= 1
+    offsets = np.r_[0, lengths.cumsum()]
+    if not width:
+        return 0, pitch, offsets, col, data, np.empty(0, dtype=np.int32)
+    position = np.arange(len(row)) - offsets[row]
+    tail = width * pitch + np.r_[0, np.maximum(lengths - width, 0).cumsum()]
+    locations = np.where(position < width, position * pitch + row, tail[row] + position - width)
+    columns = np.full(tail[-1], -1, dtype=np.int32)
+    values = np.zeros(tail[-1])
+    columns[locations] = col
+    values[locations] = data
+    return width, pitch, tail, columns, values, locations
+
+
 class LocalLinear:
     """Keep sparsity, Krylov vectors and preconditioner on the selected device."""
 
-    def __init__(self, faces, free, convertible, bottom, dz, device):
-        self.device = device
+    def __init__(self, faces, free, convertible, bottom, dz, device, matrix_layout):
+        self.device = wp.get_device(device)
+        if matrix_layout not in ("auto", "csr", "hybrid"):
+            raise ValueError("matrix_layout must be auto, csr or hybrid")
+        hybrid = self.device.is_cuda if matrix_layout == "auto" else matrix_layout == "hybrid"
         n = int(np.count_nonzero(free))
         self.confined = not convertible.any()
-        self._solver = self._controls = None
         self.dynamic = None
 
         def upload(values, dtype=wp.int32):
@@ -138,52 +180,71 @@ class LocalLinear:
                 upload(terms[order], wp.float64),
                 upload(np.flatnonzero(free)[col]),
             ]
-            self.head = wp.empty(len(free), dtype=wp.float64, device=device)
-            self.face_data = [
-                upload(bottom, wp.float64),
-                upload(dz, wp.float64),
-                upload(convertible),
-                upload(faces.left),
-                upload(faces.right),
-                int(np.count_nonzero(faces.axis != 2)),
-                upload(faces.weights.indptr),
-                upload(faces.weights.indices),
-                upload(faces.weights.data, wp.float64),
-            ]
-            self.variables = [
-                wp.empty(len(faces.left), dtype=dtype, device=device)
-                for dtype in (wp.float64, wp.float64, wp.int32)
-            ]
             data, base = np.ones(len(row)), np.zeros(n)
+        self.head = wp.empty(len(free), dtype=wp.float64, device=device)
+        self.material = [upload(bottom, wp.float64), upload(dz, wp.float64), upload(convertible)]
+        self.face_data = [
+            *self.material,
+            upload(faces.left),
+            upload(faces.right),
+            int(np.count_nonzero(faces.axis != 2)),
+            upload(faces.weights.indptr),
+            upload(faces.weights.indices),
+            upload(faces.weights.data, wp.float64),
+        ]
+        self.variables = [
+            wp.empty(0 if self.confined else len(faces.left), dtype=dtype, device=device)
+            for dtype in (wp.float64, wp.float64, wp.int32)
+        ]
+        self.flow = wp.empty(len(faces.left), dtype=wp.float64, device=device)
+        self.flags = wp.empty(3, dtype=wp.int32, device=device)
+        owners = incidence.T.tocsr()
+        self.rows = [
+            upload(np.flatnonzero(free)),
+            upload(owners.indptr),
+            upload((owners.indices + 1) * owners.data),
+        ]
         self.nnz = len(row)
-        self.matrix = ws.bsr_from_triplets(
-            n, n, upload(row), upload(col), upload(data, wp.float64), prune_numerical_zeros=False
-        )
-        self.positions = upload(np.flatnonzero(row == col))
+        # Entries already have canonical CSR ordering. Avoid a second sort
+        # and the temporary GPU workspace of a triplet-to-BSR conversion.
+        width, pitch, offsets, columns, values, locations = _pack_rows(n, row, col, data, hybrid)
+        self.matrix = SparseRows()
+        self.matrix.width = width
+        self.matrix.pitch = pitch
+        self.matrix.offsets = upload(offsets)
+        self.matrix.columns = upload(columns)
+        self.matrix.values = upload(values, wp.float64)
+        self.layout = "hybrid" if width else "csr"
+        if self.dynamic is not None:
+            self.dynamic.append(upload(locations))
+        diag = np.flatnonzero(row == col)
+        self.positions = upload(locations[diag] if width else diag)
         self.base = upload(base, wp.float64)
         self.rhs = wp.empty(n, dtype=wp.float64, device=device)
         self.x = wp.empty_like(self.rhs)
         self.tangent = wp.empty_like(self.rhs)
         self.inverse = wp.empty_like(self.rhs)
+        self.krylov = LocalKrylov(self.matrix, self.rhs, self.x, self.inverse)
 
-    def solve(self, residual, diagonal, head, atol, maxiter):
+    def fluxes(self, head):
+        self.flags.zero_()
+        if self.flow.size:
+            wp.launch(
+                _linearize,
+                dim=self.flow.size,
+                device=self.device,
+                inputs=[head, *self.face_data, *self.variables, self.flow, self.flags],
+            )
+
+    def solve_device(self, norm, atol, maxiter):
+        """Leave the correction on the device for the line search."""
         if self.dynamic is not None:
-            # One head vector replaces three host-to-device face transfers.
-            self.head.assign(head)
-            if self.variables[0].size:
-                wp.launch(
-                    _linearize,
-                    dim=self.variables[0].size,
-                    device=self.device,
-                    inputs=[self.head, *self.face_data, *self.variables],
-                )
             wp.launch(
                 _assemble,
                 dim=self.nnz,
                 device=self.device,
                 inputs=[*self.dynamic, *self.variables, self.matrix.values],
             )
-        self.tangent.assign(diagonal)
         wp.launch(
             _diagonal,
             dim=self.rhs.size,
@@ -197,22 +258,14 @@ class LocalLinear:
                 int(self.confined),
             ],
         )
+        return self.krylov.solve(norm, atol, maxiter)
+
+    def solve(self, residual, diagonal, head, atol, maxiter):
+        """Standalone linearised solve for a supplied host right hand side."""
+        if not self.confined:
+            self.head.assign(head)
+            self.fluxes(self.head)
         self.rhs.assign(residual)
-        self.x.zero_()
-        if self._controls != (atol, maxiter):
-            self._solver = linear.bicgstab(
-                self.matrix,
-                self.rhs,
-                self.x,
-                M=self.inverse,
-                tol=1.0e-12,
-                atol=atol,
-                maxiter=maxiter,
-                use_cuda_graph=True,
-                run=False,
-            )
-            self._controls = (atol, maxiter)
-        count, error, threshold = self._solver()
-        if not np.isfinite(error) or error > threshold:
-            raise RuntimeError(f"Local BiCGSTAB failed after {count} iterations, residual {error}")
-        return self.x.numpy(), count
+        self.tangent.assign(diagonal)
+        count = self.solve_device(np.linalg.norm(residual), atol, maxiter)
+        return self.x.numpy().copy(), count

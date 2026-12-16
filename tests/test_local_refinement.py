@@ -189,3 +189,145 @@ def test_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device):
         derivative = (rates(head + eps * direction) - rates(head - eps * direction)) / (2 * eps)
         recovered, _ = solver.linear.solve(derivative[free], diagonal[free], head, 1.0e-10, 1000)
         np.testing.assert_allclose(recovered, direction[free], atol=1.0e-8, rtol=0.0)
+
+
+@pytest.mark.parametrize("cell_type", [0, 1])
+def test_hybrid_layout_replays_with_changed_forcing(grid, solver_device, cell_type):
+    """Force the CUDA packing and bounded graph path on Warp CPU as well."""
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+
+    x, y = grid.centres.T
+    options = {
+        "z_interfaces": [10.0, 4.0, 0.0],
+        "kx": 2.0 + x / 10.0,
+        "ky": 3.0 + y / 10.0,
+        "kz": 0.4,
+        "fixed": x < 1.0,
+        "cell_type": [[cell_type], [0]],
+        "device": solver_device,
+    }
+    csr = LocalFlowSolver(grid, **options, matrix_layout="csr")
+    packed = LocalFlowSolver(grid, **options, matrix_layout="hybrid")
+    assert packed.matrix_layout == "hybrid"
+    matrix = packed.linear.matrix
+    assert 0 < matrix.width <= 8 and matrix.pitch % 32 == 0
+    assert matrix.values.size <= 1.1 * packed.linear.nnz
+    assert matrix.offsets.numpy()[-1] > matrix.pitch * matrix.width
+    # Drivers without conditional graphs replay groups of iterations and
+    # must still stop at the requested limit, even inside the first group.
+    packed.linear.krylov.conditional = False
+    pump = grid.well_entries([(5.1, 4.3, 1, -3.0)])
+    with pytest.raises(RuntimeError, match="after 1 iterations"):
+        packed.solve(prescribed=8.0, initial_head=8.0, wel_entries=pump, maxiter=1)
+    graph = packed.linear.krylov.graph
+    assert graph is not None
+    stage = [((0, grid.world_to_cell(8.0, 4.0)), 2.0, 8.5)]
+    old = None
+    for period, boundary in enumerate((stage, (), stage + stage)):
+        args = {
+            "prescribed": 8.0,
+            "head_prev": 8.0,
+            "dt": 1.0 + period,
+            "ss": 0.001,
+            "sy": 0.1,
+            "ghb_entries": boundary,
+            "wel_entries": pump,
+            "atol": 1.0e-9 / (period + 1),
+        }
+        expected = csr.solve(**args)
+        actual = packed.solve(**args)
+        assert packed.linear.krylov.graph is graph
+        np.testing.assert_allclose(actual.head, expected.head, atol=1.0e-9, rtol=0.0)
+        np.testing.assert_allclose(actual.face_flow, expected.face_flow, atol=1.0e-8, rtol=0.0)
+        if old is None:
+            old = actual
+            saved = old.head.copy()
+        np.testing.assert_array_equal(old.head, saved)
+
+
+def test_reusable_stream_workspace_and_independent_results(grid, solver_device):
+    from dataclasses import replace
+
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+    from DARCY_WARP_PACKAGE.physics.sfr import SFRNetwork, SFRPackage
+
+    model = LocalFlowSolver(
+        grid, z_interfaces=[10.0, 0.0], kx=3.0, cell_type=1, device=solver_device, matrix_layout="hybrid"
+    )
+    network = grid.stream_network(
+        [(3.2, 3.2), (7.0, 5.0), (3.3, 3.3)],
+        layer=0,
+        upstream_bed=8.5,
+        slope=0.001,
+        width=0.5,
+        bed_k=0.06,
+        bed_thickness=0.5,
+        manning_n=0.035,
+    )
+    assert network.reaches[0].cell == network.reaches[-1].cell
+    n = len(network.reaches)
+    network = SFRNetwork(
+        reaches=network.reaches,
+        connections=[(i, i + 1, 1.0) for i in range(n - 1)],
+        diversions=[(0, n - 1, "FRACTION")],
+    )
+    package = SFRPackage(
+        network=network,
+        inflow=np.r_[50.0, np.zeros(n - 1)],
+        lateral=np.full(n, 0.03),
+        rainfall=np.full(n, 0.02),
+        evaporation=np.full(n, 0.001),
+        diversion_values=[0.2],
+        cross_sections=(((0.6, 0.0),),) * n,
+        unit_conversion=86400.0,
+        depth_tolerance=1.0e-10,
+    )
+
+    def solve(packages):
+        return model.solve(head_prev=8.0, ss=0.001, sy=0.1, dt=0.5, sfr_packages=packages)
+
+    initial = solve((package,))
+    router = model._step.routers[0]
+    reference = package.evaluate(
+        head=initial.head, active=model.active, fixed=model.fixed, device=solver_device, linearize=True
+    )
+    for field in vars(reference):
+        np.testing.assert_allclose(
+            getattr(initial.sfr_results[0], field),
+            getattr(reference, field),
+            atol=1.0e-10,
+            rtol=1.0e-10,
+            err_msg=field,
+        )
+    original = initial.sfr_results[0].exchange.copy()
+    repeat = solve((package,))
+    assert model._step.routers[0] is router
+    np.testing.assert_allclose(initial.head, repeat.head, rtol=0.0, atol=1.0e-10)
+    changed = solve((replace(package, inflow=2.0 * package.inflow), package))
+    assert len(changed.sfr_results) == 2
+    assert model._step.routers[0] is not router
+    assert changed.budget["SFR"].sum() > initial.budget["SFR"].sum()
+    np.testing.assert_array_equal(initial.sfr_results[0].exchange, original)
+    cleared = solve(())
+    assert not model._step.routers and not cleared.budget["SFR"].any()
+
+
+def test_disconnected_state_dependent_anchors(grid, solver_device):
+    """A drain below the water table on one island cannot anchor another."""
+    from DARCY_WARP_PACKAGE import LocalFlowSolver
+
+    x = grid.centres[:, 0]
+    domain = (x < 3.0) | (x > 8.0)
+    model = LocalFlowSolver(
+        grid, z_interfaces=[10.0, 0.0], kx=3.0, idomain=domain, cell_type=1, device=solver_device
+    )
+    left = (0, grid.world_to_cell(1.5, 3.5))
+    right = (0, grid.world_to_cell(10.5, 6.5))
+    drains = [(left, 1.0, 6.0), (right, 1.0, 8.0)]
+    with pytest.raises(ValueError, match="Ungrounded"):
+        model.solve(initial_head=7.0, drn_entries=drains)
+    # Storage on both islands also provides a positive derivative.
+    step = model.solve(head_prev=7.0, dt=0.5, sy=0.2, drn_entries=drains)
+    np.testing.assert_allclose(step.head[0, x > 8.0], 7.0, rtol=0.0, atol=1.0e-10)
+    with pytest.raises(ValueError, match="Ungrounded"):
+        model.solve(initial_head=7.0, drn_entries=drains)

@@ -1170,7 +1170,7 @@ def _scatter_exchange(
     errors: wp.array(dtype=wp.int32), unit_conversion: wp.float64,
     tolerance: wp.float64, max_iterations: int, channel: ChannelData, sections: PackedSections, modes: ReachModes,
     slots: wp.array(dtype=wp.int32), cells: wp.array(dtype=wp.vec4d),
-    failed: wp.array(dtype=wp.int32),
+    failed: wp.array(dtype=wp.int32), reach_tangent: wp.array(dtype=wp.float64),
 ):
     """Accumulate routed fluxes and native local perturbations by GWF cell.
 
@@ -1190,9 +1190,12 @@ def _scatter_exchange(
     :param slots: Optional grid-to-accumulator indices for sparse stream networks.
     :param cells: Cell flux, tangent, inflow and outflow accumulator.
     :param failed: Global reach failure flag.
+    :param reach_tangent: Optional unaggregated derivatives for endpoint reporting.
     :return: None.
     """
     i = wp.tid()
+    if reach_tangent.shape[0] > 0:
+        reach_tangent[i] = wp.float64(0.)
     if errors[i] != 0:
         wp.atomic_max(failed, 0, 1)
         return
@@ -1213,6 +1216,8 @@ def _scatter_exchange(
             wp.atomic_max(failed, 0, 1)
             return
         slope = (shifted[2] - rate) / perturbation
+    if reach_tangent.shape[0] > 0:
+        reach_tangent[i] = slope
     if slots.shape[0] > 0:
         cell = slots[cell]
     wp.atomic_add(cells, cell, wp.vec4d(rate, slope, wp.max(-rate, wp.float64(0.0)),
@@ -1561,19 +1566,20 @@ class SFRRouter:
             self.graph_layout = layout
         wp.capture_launch(graph=self.graph)
 
-    def assemble(self, *, head, cells, failed, slots=None):
+    def assemble(self, *, head, cells, failed, slots=None, reach_tangent=None):
         """Route the network and add exchange to its coupled groundwater rows.
 
         :param head: Current or trial groundwater heads on the device.
         :param slots: Optional grid-to-accumulator indices shared by all packages.
         :param cells: Shared per-cell boundary flux and derivative accumulator.
         :param failed: Shared convergence failure flag.
+        :param reach_tangent: Optional per-reach derivative output before cell reduction.
         :return: None.
         """
         self.evaluate(head=head)
         wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
             inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.surface,
-                    self.exchange, self.errors, *self.inputs[-6:], slots, cells, failed])
+                    self.exchange, self.errors, *self.inputs[-6:], slots, cells, failed, reach_tangent])
 
     def enqueue_endpoint_check(self, *, absolute, relative):
         """Check resident reaches and connections using fixed-shape scratch.

@@ -50,6 +50,9 @@ class LocalFlowSolver:
     z_interfaces as descending levels or an (nlay+1, ncpl) array. Scalars
     broadcast. Use (nlay, 1) for layer constants. IDOMAIN zero excludes a
     cell and negative entries pass vertical connections through it.
+    matrix_layout="auto" selects CSR on CPU and a coalesced ELL/CSR
+    layout on CUDA where the padding budget permits. Explicit "csr" or
+    "hybrid" permits profiling the same storage scheme on either device.
     """
 
     def __init__(
@@ -64,8 +67,10 @@ class LocalFlowSolver:
         idomain=1,
         cell_type=0,
         device="cpu",
+        matrix_layout="auto",
     ):
         from .solvers.local_linear import LocalLinear
+        from .solvers.local_step import LocalStep
 
         self.grid = grid
         self.device = device
@@ -102,7 +107,11 @@ class LocalFlowSolver:
             raise ValueError("Require positive active thickness and K")
         self.dz = np.where(self.active, dz, 1.0).ravel()
         self.faces = LeafFaces(grid, domain, dz, kx, ky, kz)
-        self.linear = LocalLinear(self.faces, self.free, self.convertible, self.bottom, self.dz, device)
+        self.linear = LocalLinear(
+            self.faces, self.free, self.convertible, self.bottom, self.dz, device, matrix_layout
+        )
+        self.matrix_layout = self.linear.layout
+        self._step = LocalStep(self.linear, self.free)
         self._labels = self._components(np.ones(len(self.faces.left), dtype=bool))
 
     def _components(self, wet):
@@ -112,12 +121,16 @@ class LocalFlowSolver:
         return sparse.csgraph.connected_components(adjacency, directed=False)[1]
 
     def _check_datum(self, tangent, scale):
-        wet = scale > 0
-        labels = self._labels if wet.all() else self._components(wet)
-        anchor = self.fixed.ravel() | (tangent > 0)
-        anchored = np.bincount(labels[anchor], minlength=len(labels)) > 0
-        if not anchored[labels[self.free]].all():
+        labels = self._labels
+        if scale is not None and not np.all(scale > 0):
+            labels = self._components(scale > 0)
+        if not self._anchored(labels, tangent > 0):
             raise ValueError("Ungrounded local component. Supply a head boundary or active storage")
+
+    def _anchored(self, labels, grounded):
+        anchor = self.fixed.ravel() | grounded
+        anchored = np.bincount(labels[anchor], minlength=len(labels)) > 0
+        return anchored[labels[self.free]].all()
 
     def _entries(self, records, name, width):
         cells, values = [], []
@@ -150,22 +163,13 @@ class LocalFlowSolver:
             streams.append((package, mapping))
         return streams
 
-    def _route(self, streams, head, tangent, budget):
-        routed = []
-        for package, cells in streams:
-            device = "cpu" if package.routing_backend == "cpu" else self.device
-            result = package.evaluate(
-                head=head.reshape(self.shape),
-                active=self.active,
-                fixed=self.fixed,
-                device=device,
-                linearize=True,
-            )
+    def _stream_budget(self, streams, tangent, budget):
+        routed = tuple(self._step.stream_results(streams, self.shape))
+        for (package, cells), result in zip(streams, routed, strict=True):
             budget["SFR"] += result.groundwater_rhs.ravel()
             selected = (cells >= 0) & (package.reach_status != 0)
             np.add.at(tangent, cells[selected], result.tangent[selected])
-            routed.append(result)
-        return tuple(routed)
+        return routed
 
     @staticmethod
     def _accepted_states(streams, routed):
@@ -244,6 +248,7 @@ class LocalFlowSolver:
         g, gc, stage = self._entries(ghb_entries, "GHB", 2)
         r, rc, river, bed = self._entries(riv_entries, "RIV", 3)
         d, dc, elev = self._entries(drn_entries, "DRN", 2)
+        sfr_packages = tuple(sfr_packages)
         streams = self._prepare_streams(sfr_packages, sfr_states, dt)
         top = self.active.argmax(axis=0) * self.grid.n + np.arange(self.grid.n)
         rch = _field(recharge, (self.grid.n,), "recharge") * self.grid.areas
@@ -255,71 +260,69 @@ class LocalFlowSolver:
         np.add.at(wells, w, rates)
         recharge_rate[top] = np.where(free[top], rch, 0.0)
 
-        def evaluate(h):
-            sat, ds = _saturation(h, bottom, dz, self.convertible)
-            flow, scale = self.faces.evaluate(h, sat)
-            # Stable difference of Ss*V*s*(h-bottom-dz*s/2) between endpoints.
-            change = sat - old
-            elastic = (
-                ss
-                * capacity
-                * (sat * (h - previous) + change * (previous - bottom - 0.5 * dz * (sat + old)))
+        # Bind forcing once. Static restraints are sufficient until a dry
+        # face splits a component, at which point the device flags a recheck.
+        forcing = np.column_stack(
+            (
+                (source + wells + recharge_rate)[free],
+                previous[free],
+                (capacity * ss)[free],
+                (capacity * sy)[free],
             )
-            gravity = sy * capacity * change
-            tangent = capacity * (ss * (sat + ds * (h - bottom - dz * sat)) + sy * ds)
-            budget = {
-                "SOURCE": source,
-                "WEL": wells,
-                "RCH": recharge_rate,
-                "STO-SS": -elastic,
-                "STO-SY": -gravity,
-                "GHB": np.zeros(n),
-                "DRN": np.zeros(n),
-                "RIV": np.zeros(n),
-                "SFR": np.zeros(n),
-            }
-            np.add.at(budget["GHB"], g, gc * (stage - h[g]))
-            np.add.at(tangent, g, gc)
-            np.add.at(budget["RIV"], r, rc * (river - np.maximum(h[r], bed)))
-            np.add.at(tangent, r, rc * (h[r] > bed))
-            np.add.at(budget["DRN"], d, -dc * np.maximum(h[d] - elev, 0.0))
-            np.add.at(tangent, d, dc * (h[d] > elev))
-            routed = self._route(streams, h, tangent, budget)
-            residual = sum(budget.values()) - self.faces.incidence.T @ flow
-            budget["CHD"] = np.where(fixed, -residual, 0.0)
-            residual[fixed] = 0.0
-            norm = np.linalg.norm(residual[free])
-            return norm, residual, flow, scale, tangent, budget, routed
+        )
+        grounded = ~self.convertible & (ss > 0) & free
+        grounded[g[gc > 0]] = True
+        self._step.prepare_boundaries((g, gc, stage), (r, rc, river, bed), (d, dc, elev))
+        self._step.prepare_streams(sfr_packages, streams)
+        h, count, outer = self._step.solve(
+            self, head, forcing, self._anchored(self._labels, grounded), atol, max_outer, maxiter
+        )
 
-        count = 0
-        state = evaluate(head)
-        for outer in range(max_outer + 1):
-            norm, residual, flow, scale, tangent, budget, routed = state
-            self._check_datum(tangent, scale)
-            if norm <= atol:
-                return LocalFlowResult(
-                    head.reshape(self.shape),
-                    flow,
-                    {k: v.reshape(self.shape) for k, v in budget.items()},
-                    residual.reshape(self.shape),
-                    count,
-                    outer,
-                    routed,
-                    self._accepted_states(streams, routed),
-                )
-            if not np.isfinite(norm) or outer == max_outer:
-                break
-            delta, iterations = self.linear.solve(
-                residual[free], tangent[free], head, atol * 0.05, maxiter
-            )
-            count += iterations
-            for cuts in range(14):
-                trial = head.copy()
-                trial[free] += delta * 2.0 ** (-cuts)
-                candidate = evaluate(trial)
-                if candidate[0] < norm:
-                    head, state = trial, candidate
-                    break
-            else:
-                break
-        raise RuntimeError(f"Local flow failed after {outer} updates, free-cell residual {norm}")
+        # Independently reconstruct the accepted physical budget in host
+        # precision. No candidate transfers its cell arrays for this audit.
+        sat, ds = _saturation(h, bottom, dz, self.convertible)
+        flow, scale = self.faces.evaluate(h, sat)
+        # Stable difference of Ss*V*s*(h-bottom-dz*s/2) between endpoints.
+        change = sat - old
+        elastic = (
+            ss
+            * capacity
+            * (sat * (h - previous) + change * (previous - bottom - 0.5 * dz * (sat + old)))
+        )
+        gravity = sy * capacity * change
+        tangent = capacity * (ss * (sat + ds * (h - bottom - dz * sat)) + sy * ds)
+        budget = {
+            "SOURCE": source,
+            "WEL": wells,
+            "RCH": recharge_rate,
+            "STO-SS": -elastic,
+            "STO-SY": -gravity,
+            "GHB": np.zeros(n),
+            "DRN": np.zeros(n),
+            "RIV": np.zeros(n),
+            "SFR": np.zeros(n),
+        }
+        np.add.at(budget["GHB"], g, gc * (stage - h[g]))
+        np.add.at(tangent, g, gc)
+        np.add.at(budget["RIV"], r, rc * (river - np.maximum(h[r], bed)))
+        np.add.at(tangent, r, rc * (h[r] > bed))
+        np.add.at(budget["DRN"], d, -dc * np.maximum(h[d] - elev, 0.0))
+        np.add.at(tangent, d, dc * (h[d] > elev))
+        routed = self._stream_budget(streams, tangent, budget)
+        residual = sum(budget.values()) - self.faces.incidence.T @ flow
+        budget["CHD"] = np.where(fixed, -residual, 0.0)
+        residual[fixed] = 0.0
+        norm = np.linalg.norm(residual[free])
+        self._check_datum(tangent, scale)
+        if not np.isfinite(norm) or norm > atol:
+            raise RuntimeError(f"Local flow failed endpoint audit, free-cell residual {norm}")
+        return LocalFlowResult(
+            h.reshape(self.shape),
+            flow,
+            {k: v.reshape(self.shape) for k, v in budget.items()},
+            residual.reshape(self.shape),
+            count,
+            outer,
+            routed,
+            self._accepted_states(streams, routed),
+        )
