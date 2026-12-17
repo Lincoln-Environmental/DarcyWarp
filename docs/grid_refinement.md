@@ -265,6 +265,136 @@ automatic DISV import are outside this implementation. Use
 for the matching NPF calculation. The structured solver retains its own
 K-cycle, package support, transport and adjoint interfaces.
 
+## Solute and heat on refined grids
+
+Run `python -m examples.refined_transport` for all three layouts. The example
+uses a stream with prescribed stage (GHB), west and east head boundaries
+and a well in a second layer. It records one accepted steady flow solution
+and advances concentration and temperature for six three-hour intervals.
+To run just the quadtree case on CUDA, use
+`from examples.refined_transport import layout, run` followed by
+`run(layout("quadtree"), device="cuda:0")`.
+
+### Record water once
+
+The following example uses metres and days for flow. It assumes the wells
+and stream have already been mapped onto the selected grid. Here the
+example's `layout` function supplies that mapping and the layered properties.
+
+```python
+from DARCY_WARP_PACKAGE import DarcyTransport, LocalFlowSolver
+from DARCY_WARP_PACKAGE.heat import DarcyHeat, HeatProperties
+from examples.refined_transport import layout
+
+case = layout("blocks")
+model = LocalFlowSolver(case.grid, z_interfaces=case.z, kx=case.k,
+                        fixed=case.fixed, device="cpu")
+model.enable_water_receipts()
+step = model.solve(initial_head=case.start, prescribed=case.start,
+                   wel_entries=case.wells, ghb_entries=case.ghb)
+water = model.accepted_water_receipt(step)
+
+salt = DarcyTransport(water, effective_porosity=0.30,
+                      initial_concentration=0.10, dispersion_m2_s=3e-7,
+                      time_unit_seconds=86400., device="cpu")
+heat = DarcyHeat(water, HeatProperties(porosity=0.30), 10.,
+                 time_unit_seconds=86400., device="cpu")
+for _ in range(6):
+    mass = salt.advance(water, duration_s=10800.,
+                        package_concentrations={"chd": 0.2, "ghb": 1., "wel": 0.7})
+    energy = heat.advance(water, duration_s=10800.,
+                          package_temperatures={"chd": 12., "ghb": 22., "wel": 17.})
+print(salt.concentration, heat.heat.temperature)
+print(mass.mass_error, energy.error_j)
+```
+
+For a transient flow solve, pass each accepted receipt in chronological
+order and omit `duration_s`. To solve steady heat on steady water, omit
+`duration_s` from the heat call. Solute always needs an interval. Both
+solvers support `checkpoint()` and `restore(saved)`. Failed steps leave
+the committed state and clock unchanged.
+
+| Groundwater model | Receipt | Solute fields | Heat fields |
+|---|---|---|---|
+| Rectilinear 3D DIS | `model.accepted_water_receipt(head=head, info=info)` | Native `(layer, row, column)` | Ascending `(z, y, x)`. Use `row_order="decreasing_y"` on a grid from the builder. |
+| Blocks or quadtree | `model.accepted_water_receipt(step)` or `step.water_receipt` | Native `(layer, leaf)` | Native `(layer, leaf)` |
+| `LocalConfinedSolver` | `step.water_receipt` | `(1, leaf)` | `(1, leaf)` |
+
+Use `enable_water_receipts()` before the solve in each case. Set
+`thickness_m` on `LocalConfinedSolver` for the physical aquifer thickness.
+The default is one metre. The flow model preserves the supplied
+transmissivity by dividing it by this thickness to obtain conductivity.
+
+### Sources, storage and budgets
+
+- Use the names in `water.source_components`. Local names include
+  `chd`, `wel`, `ghb`, `riv`, `drn`, `volumetric`, `recharge` and `sfr`
+  when routed reaches are present. Inflows need a value. Outflows take
+  the current aquifer value. Injections and extractions at the same cell
+  are summed separately. Supply the flow-weighted mean for multiple
+  injectors in the same package and cell, or pass a single mixed
+  `injection_concentration` or `injection_temperature` field. Package
+  values use native cell order on all layouts.
+- `mass_loading` adds mass per cell over the whole interval. Solute
+  concentrations use mass per m³ and `dispersion_m2_s` is isotropic.
+  `TransportBudget` gives the mass account for that interval. Use
+  `dispersion_boundaries` for external face concentrations. The default is
+  zero diffusive flux. The solute face flux is mass per second.
+- The default `storage="mobile"` requires hydraulic uptake to match the
+  change in saturated mobile pore volume. Choose `storage="equilibrated"`
+  explicitly to mix solute into water accumulated by the accepted storage
+  equation, including elastic storage. Heat uses this water-equivalent
+  inventory with a fixed solid matrix. Physical saturation sets conductance.
+  Solute requires positive water inventory in every active cell. Rebuild
+  the solvers after changing meshes.
+- Local heat accepts `power_w` per cell, `temperature_boundaries` in °C
+  and inward `heat_flux` in W/m². Side keys are `xmin`, `xmax`, `ymin`,
+  `ymax`, `zmin` and `zmax`. Local boundary values can be scalars or
+  fields broadcastable to the full native shape. Only exterior owners
+  contribute. Each connected component needs an inflow or a prescribed
+  temperature for a steady solve. See the [heat guide](heat.md) for phase
+  capacities and conductivity. Use `heat.heat.face_flux` for local watts.
+- A local receipt stores a single oriented rate per subface, including
+  vertical pass-through connections. The corresponding transport flux
+  points from `water.mesh.left` to `water.mesh.right`. A skipped layer
+  contributes distance and has no inventory. Routed SFR supplies the
+  groundwater exchange. Specify the incoming stream concentration or
+  temperature externally. In-stream chemistry and energy routing are
+  outside this calculation.
+
+### Numerical checks
+
+The local scheme uses FP64 backward Euler, upstream advection and the
+axis-aligned XT3D gradient across split faces. The same oriented flux
+enters the two cell balances with opposite signs. Warp assembles the
+matrix and solves the increment with preconditioned GMRES. Repeated
+steps reuse the graph and retain matrix coefficients while the face
+rates, conductivities and diagonal stay fixed. The host checks the
+accepted water balance and independently reconstructs the scalar fluxes
+and budget. Use the [structured solvers](transport.md) for tensor
+dispersion, MUSCL and particle tracking. Local transport currently
+supports isotropic dispersion and upwind advection.
+
+The example was checked against a live, coupled MODFLOW 6.6.2
+GWF/GWT/GWE simulation. Values below are maximum absolute differences over
+all cells and all six output times on Warp CPU. The analytical column is
+a separate zero-flow test with a cosine concentration and temperature
+profile. It reports the volume-weighted RMS error as a fraction of the
+initial amplitude, after 24 steps with decay factor `exp(-0.25)`.
+
+| Layout | Head (m) | Concentration (mass/m³) | Temperature (°C) | Cosine RMS |
+|---|---:|---:|---:|---:|
+| Rectilinear | 1.61e-10 | 2.01e-10 | 7.10e-9 | 0.179% |
+| Blocks | 5.94e-11 | 4.11e-11 | 5.97e-10 | 0.193% |
+| Quadtree | 2.72e-11 | 5.16e-11 | 6.23e-10 | 0.166% |
+
+Run `python -m pytest -q -s tests/test_refined_transport.py` with the pinned
+MF6 binary on PATH. The tests also cover a reversed flow direction,
+constant-throughput flushing, vertical resistance, heat flux, gross well
+rates, SFR, transient storage, rollback and the existing structured
+solute interface. CUDA kernels were compiled for SM80. The numerical
+measurements above use Warp CPU.
+
 ## Reproduce the checks
 
 Run `python -m examples.grid_refinement` from a checkout. Recreate the plot

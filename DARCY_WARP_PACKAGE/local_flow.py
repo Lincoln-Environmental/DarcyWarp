@@ -22,6 +22,7 @@ class LocalFlowResult:
     outer_iterations: int
     sfr_results: tuple
     sfr_states: tuple
+    water_receipt: object | None = None
 
 
 def _field(values, shape, name):
@@ -106,6 +107,12 @@ class LocalFlowSolver:
         if any(np.any(v[self.active] <= 0) for v in (kx, ky, kz, dz)):
             raise ValueError("Require positive active thickness and K")
         self.dz = np.where(self.active, dz, 1.0).ravel()
+        self._idomain = np.sign(domain).astype(np.int8)
+        self._thickness = dz
+        self._idomain.setflags(write=False)
+        self._thickness.setflags(write=False)
+        self._record_water_receipts = False
+        self._water_mesh = None
         self.faces = LeafFaces(grid, domain, dz, kx, ky, kz)
         self.linear = LocalLinear(
             self.faces, self.free, self.convertible, self.bottom, self.dz, device, matrix_layout
@@ -113,6 +120,21 @@ class LocalFlowSolver:
         self.matrix_layout = self.linear.layout
         self._step = LocalStep(self.linear, self.free)
         self._labels = self._components(np.ones(len(self.faces.left), dtype=bool))
+
+    def enable_water_receipts(self, enabled=True):
+        """Record accepted subface and package transfers for solute and heat."""
+        from .transport_receipts import enable_water_receipts
+
+        enable_water_receipts(model=self, enabled=enabled)
+
+    def accepted_water_receipt(self, result):
+        """Return the immutable receipt belonging to this accepted local solve."""
+        water = result.water_receipt
+        if water is None or water.mesh is not self._water_mesh:
+            raise RuntimeError("No recorded water receipt belongs to this model and solve")
+        if not np.array_equal(result.head, water.head_end):
+            raise ValueError("Head differs from the accepted local solution")
+        return water
 
     def _components(self, wet):
         f = self.faces
@@ -302,11 +324,14 @@ class LocalFlowSolver:
             "RIV": np.zeros(n),
             "SFR": np.zeros(n),
         }
-        np.add.at(budget["GHB"], g, gc * (stage - h[g]))
+        ghb_rates = gc * (stage - h[g])
+        river_rates = rc * (river - np.maximum(h[r], bed))
+        drain_rates = -dc * np.maximum(h[d] - elev, 0.0)
+        np.add.at(budget["GHB"], g, ghb_rates)
         np.add.at(tangent, g, gc)
-        np.add.at(budget["RIV"], r, rc * (river - np.maximum(h[r], bed)))
+        np.add.at(budget["RIV"], r, river_rates)
         np.add.at(tangent, r, rc * (h[r] > bed))
-        np.add.at(budget["DRN"], d, -dc * np.maximum(h[d] - elev, 0.0))
+        np.add.at(budget["DRN"], d, drain_rates)
         np.add.at(tangent, d, dc * (h[d] > elev))
         routed = self._stream_budget(streams, tangent, budget)
         residual = sum(budget.values()) - self.faces.incidence.T @ flow
@@ -316,7 +341,7 @@ class LocalFlowSolver:
         self._check_datum(tangent, scale)
         if not np.isfinite(norm) or norm > atol:
             raise RuntimeError(f"Local flow failed endpoint audit, free-cell residual {norm}")
-        return LocalFlowResult(
+        result = LocalFlowResult(
             h.reshape(self.shape),
             flow,
             {k: v.reshape(self.shape) for k, v in budget.items()},
@@ -326,3 +351,15 @@ class LocalFlowSolver:
             routed,
             self._accepted_states(streams, routed),
         )
+
+        if self._record_water_receipts:
+            from .local_water import record_water
+
+            entries = {
+                "wel": (w, rates),
+                "ghb": (g, ghb_rates),
+                "riv": (r, river_rates),
+                "drn": (d, drain_rates),
+            }
+            result.water_receipt = record_water(self, result, previous, dt, entries, streams)
+        return result

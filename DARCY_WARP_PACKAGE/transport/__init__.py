@@ -6,6 +6,7 @@ water receipts supply their flow, storage, geometry and applied package rates.
 No external universal-solver package or source checkout is required.
 """
 
+from .._refined_transport import DarcyTransport
 from .._transport_core import (
     ChannelAdvanceReport,
     ChannelExchange,
@@ -73,6 +74,7 @@ __all__ = [
     "ChannelTermination",
     "CoupledAdvanceReport",
     "CoupledTransportSolver",
+    "DarcyTransport",
     "DarcyWarpExchange",
     "ExchangeLinks",
     "FlowInterval",

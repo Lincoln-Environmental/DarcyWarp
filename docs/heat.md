@@ -1,5 +1,11 @@
 # Passive heat transport in DarcyWarp
 
+For rectilinear, block and quadtree models, see [solute and heat on
+refined grids](grid_refinement.md#solute-and-heat-on-refined-grids).
+`DarcyTransport` and `DarcyHeat` consume the accepted groundwater
+transfers directly. Local arrays use top-first `(layer, leaf)` order.
+The structured interfaces below retain their existing coordinate conventions.
+
 Run `python -m examples.native_heat` for a 20-day warm front driven by a 3D NPF solve. Enable water recording before solving. For a steady 3D model with metre and day units and only CHD inflow, the pattern is
 
 ```python

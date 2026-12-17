@@ -262,6 +262,7 @@ class LocalResult:
     face_flow: np.ndarray
     residual: np.ndarray
     iterations: int
+    water_receipt: object | None = None
 
 
 class LocalConfinedSolver:
@@ -269,15 +270,23 @@ class LocalConfinedSolver:
 
     source [L³/T] includes wells, recharge times cell area and any other
     prescribed rates. Linear boundary is conductance*(stage-head).
+    Use thickness_m for the physical solute and heat inventories. The
+    historical flow-only convention uses one metre when omitted.
     """
 
-    def __init__(self, grid, *, transmissivity, fixed, conductance=0.0, device="cpu"):
+    def __init__(
+        self, grid, *, transmissivity, fixed, conductance=0.0, device="cpu", thickness_m=1.0
+    ):
         from .local_flow import LocalFlowSolver
 
         self.grid = grid
         self.device = device
+        thickness = float(thickness_m)
+        if not np.isfinite(thickness) or thickness <= 0:
+            raise ValueError("Require positive physical thickness_m")
         self.model = LocalFlowSolver(
-            grid, z_interfaces=[1.0, 0.0], kx=transmissivity, fixed=fixed, device=device
+            grid, z_interfaces=[thickness, 0.0], kx=np.asarray(transmissivity) / thickness,
+            fixed=fixed, device=device,
         )
         self.free = self.model.free
         self.conductance = np.broadcast_to(np.asarray(conductance, dtype=float), (grid.n,)).copy()
@@ -287,6 +296,10 @@ class LocalConfinedSolver:
             raise ValueError("Do not place linear stresses on prescribed cells")
         if self.free.all() and not self.conductance.any():
             raise ValueError("Require a prescribed or linear boundary")
+
+    def enable_water_receipts(self, enabled=True):
+        """Include a single-layer water receipt in each accepted result."""
+        self.model.enable_water_receipts(enabled)
 
     def solve(self, *, prescribed, source=0.0, stage=0.0, rtol=1e-12, atol=1e-11, maxiter=5000):
         """Use the layered XT3D solver, keeping the original flat-vector API."""
@@ -309,4 +322,6 @@ class LocalConfinedSolver:
             maxiter=maxiter,
         )
         residual = result.residual - result.budget["CHD"]
-        return LocalResult(result.head[0], result.face_flow, residual[0], result.iterations)
+        return LocalResult(
+            result.head[0], result.face_flow, residual[0], result.iterations, result.water_receipt
+        )

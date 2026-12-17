@@ -1,5 +1,11 @@
 # Native solute transport and particle tracking
 
+For rectilinear, block and quadtree models, see [solute and heat on
+refined grids](grid_refinement.md#solute-and-heat-on-refined-grids).
+`DarcyTransport` and `DarcyHeat` consume the accepted groundwater
+transfers directly. Local arrays use top-first `(layer, leaf)` order.
+The structured interfaces below retain their existing coordinate conventions.
+
 DarcyWarp installs its own finite-volume advection–dispersion solver, ordinary
 particle tracker, mass-carrying random walks and SFR channel marker tracker.
 The implementations live inside `DARCY_WARP_PACKAGE`; no separate universal

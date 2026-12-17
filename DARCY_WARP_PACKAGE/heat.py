@@ -9,6 +9,7 @@ from ._transport_core.particles.native_darcywarp import (
     darcywarp_particle_interval,
     darcywarp_transport_grid,
 )
+from .local_water import LocalWaterReceipt
 
 __all__ = ["DarcyHeat", "HeatBudget", "HeatProperties", "HeatSolver"]
 
@@ -16,8 +17,9 @@ __all__ = ["DarcyHeat", "HeatBudget", "HeatProperties", "HeatSolver"]
 class DarcyHeat:
     """Replay accepted steady or transient flow on a fixed bulk thermal grid.
 
-    Thermal fields follow ascending physical (z,y,x). Package temperatures are
-    in native order. 2D needs an explicit total model thickness in metres.
+    Structured thermal fields follow ascending physical (z,y,x). Local cells
+    keep (layer, leaf) order. Package temperatures are in native order.
+    Structured 2D needs an explicit total model thickness in metres.
     The initial water-equivalent volume is the physical pore-water volume.
     Subsequent storage changes follow the accepted hydraulic equation.
     """
@@ -38,6 +40,18 @@ class DarcyHeat:
             raise ValueError("Specify a finite positive model time unit in seconds")
         self.row_order = row_order
         self.dimension = receipt.dimension
+        self._local = isinstance(receipt, LocalWaterReceipt)
+        if self._local:
+            from ._refined_transport import LeafHeat
+
+            if thickness_m is not None or row_order != "increasing_y":
+                raise ValueError("Local heat uses native (layer, leaf) order and the hydraulic thickness")
+            self.heat = LeafHeat(
+                receipt, properties, initial_temperature,
+                time_unit_seconds=self.time_unit_seconds, **options
+            )
+            self._inventory = self._last_head = None
+            return
         grid = darcywarp_transport_grid(receipt, row_order=row_order)
         if not isinstance(grid, StructuredGrid3D):
             raise TypeError(
@@ -107,6 +121,13 @@ class DarcyHeat:
         Transient water always uses the native timestep. Supply either a mixed
         injection_temperature in heat order or package_temperatures by name.
         """
+        if self._local != isinstance(receipt, LocalWaterReceipt):
+            raise ValueError("Hydraulic grid type changed")
+        if self._local:
+            return self.heat.advance(
+                receipt, duration_s=duration_s,
+                package_temperatures=package_temperatures, **thermal
+            )
         if receipt.dimension != self.dimension:
             raise ValueError("Hydraulic dimension changed")
         if receipt.dt is not None and duration_s is not None:

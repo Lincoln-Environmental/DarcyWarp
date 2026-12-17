@@ -130,16 +130,16 @@ def _pack_rows(n, row, col, data, hybrid):
     return width, pitch, tail, columns, values, locations
 
 
-class LocalLinear:
-    """Keep sparsity, Krylov vectors and preconditioner on the selected device."""
+class FaceMatrix:
+    """Shared scalar operator with a scaled face stencil and a donor derivative."""
 
-    def __init__(self, faces, free, convertible, bottom, dz, device, matrix_layout):
+    def __init__(self, faces, free, *, constant, device, matrix_layout):
         self.device = wp.get_device(device)
         if matrix_layout not in ("auto", "csr", "hybrid"):
             raise ValueError("matrix_layout must be auto, csr or hybrid")
         hybrid = self.device.is_cuda if matrix_layout == "auto" else matrix_layout == "hybrid"
         n = int(np.count_nonzero(free))
-        self.confined = not convertible.any()
+        self.constant = constant
         self.dynamic = None
 
         def upload(values, dtype=wp.int32):
@@ -149,7 +149,7 @@ class LocalLinear:
         # heads still enter the residual, but have no increment.
         incidence = faces.incidence[:, free]
         flux = (faces.weights @ incidence).tocsr()
-        if self.confined:
+        if self.constant:
             matrix = (incidence.T @ flux).tocsr()
             matrix.setdiag(matrix.diagonal())
             matrix.sort_indices()
@@ -182,22 +182,17 @@ class LocalLinear:
             ]
             data, base = np.ones(len(row)), np.zeros(n)
         self.head = wp.empty(len(free), dtype=wp.float64, device=device)
-        self.material = [upload(bottom, wp.float64), upload(dz, wp.float64), upload(convertible)]
-        self.face_data = [
-            *self.material,
-            upload(faces.left),
-            upload(faces.right),
-            int(np.count_nonzero(faces.axis != 2)),
+        self.ends = (upload(faces.left), upload(faces.right))
+        self.stencil = [
             upload(faces.weights.indptr),
             upload(faces.weights.indices),
             upload(faces.weights.data, wp.float64),
         ]
         self.variables = [
-            wp.empty(0 if self.confined else len(faces.left), dtype=dtype, device=device)
+            wp.empty(0 if self.constant else len(faces.left), dtype=dtype, device=device)
             for dtype in (wp.float64, wp.float64, wp.int32)
         ]
         self.flow = wp.empty(len(faces.left), dtype=wp.float64, device=device)
-        self.flags = wp.empty(3, dtype=wp.int32, device=device)
         owners = incidence.T.tocsr()
         self.rows = [
             upload(np.flatnonzero(free)),
@@ -221,23 +216,11 @@ class LocalLinear:
         self.positions = upload(locations[diag] if width else diag)
         self.base = upload(base, wp.float64)
         self.rhs = wp.empty(n, dtype=wp.float64, device=device)
-        self.x = wp.empty_like(self.rhs)
         self.tangent = wp.empty_like(self.rhs)
         self.inverse = wp.empty_like(self.rhs)
-        self.krylov = LocalKrylov(self.matrix, self.rhs, self.x, self.inverse)
 
-    def fluxes(self, head):
-        self.flags.zero_()
-        if self.flow.size:
-            wp.launch(
-                _linearize,
-                dim=self.flow.size,
-                device=self.device,
-                inputs=[head, *self.face_data, *self.variables, self.flow, self.flags],
-            )
-
-    def solve_device(self, norm, atol, maxiter):
-        """Leave the correction on the device for the line search."""
+    def assemble(self):
+        """Bind shared face derivatives and cell tangents to the sparse operator."""
         if self.dynamic is not None:
             wp.launch(
                 _assemble,
@@ -255,9 +238,45 @@ class LocalLinear:
                 self.tangent,
                 self.matrix.values,
                 self.inverse,
-                int(self.confined),
+                int(self.constant),
             ],
         )
+
+
+class LocalLinear(FaceMatrix):
+    """Groundwater Newton corrections with a persistent BiCGSTAB graph."""
+
+    def __init__(self, faces, free, convertible, bottom, dz, device, matrix_layout="auto"):
+        self.confined = not convertible.any()
+        super().__init__(faces, free, constant=self.confined, device=device, matrix_layout=matrix_layout)
+        self.material = [
+            wp.array(bottom, dtype=wp.float64, device=device),
+            wp.array(dz, dtype=wp.float64, device=device),
+            wp.array(convertible, dtype=wp.int32, device=device),
+        ]
+        self.face_data = [
+            *self.material,
+            *self.ends,
+            int(np.count_nonzero(faces.axis != 2)),
+            *self.stencil,
+        ]
+        self.flags = wp.empty(3, dtype=wp.int32, device=device)
+        self.x = wp.empty_like(self.rhs)
+        self.krylov = LocalKrylov(self.matrix, self.rhs, self.x, self.inverse)
+
+    def fluxes(self, head):
+        self.flags.zero_()
+        if self.flow.size:
+            wp.launch(
+                _linearize,
+                dim=self.flow.size,
+                device=self.device,
+                inputs=[head, *self.face_data, *self.variables, self.flow, self.flags],
+            )
+
+    def solve_device(self, norm, atol, maxiter):
+        """Leave the correction on the device for the line search."""
+        self.assemble()
         return self.krylov.solve(norm, atol, maxiter)
 
     def solve(self, residual, diagonal, head, atol, maxiter):

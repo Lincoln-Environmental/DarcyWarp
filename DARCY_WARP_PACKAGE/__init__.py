@@ -11,21 +11,22 @@ __version__ = "0.4.0"
 # such as warp or MODFLOW 6 to be installed until a solver is actually created.
 
 __all__ = [
+    "ChannelParticleTracker",
+    "DarcyTransport",
     "GridBuilder",
-    "LocalFlowSolver",
-    "RectilinearGrid",
     "GroundwaterConvergenceError",
-    "create_solver",
-    "WarpDarcySolver",
-    "WarpDarcySolver3D",
+    "LocalFlowSolver",
     "Model3DInputs",
-    "NPF662NewtonControls",
     "NPF662KCycleControls",
-    "TransportSolver",
-    "TransientTransportSolver",
+    "NPF662NewtonControls",
     "ParticleTracker",
     "RandomWalkTransportSolver",
-    "ChannelParticleTracker",
+    "RectilinearGrid",
+    "TransientTransportSolver",
+    "TransportSolver",
+    "WarpDarcySolver",
+    "WarpDarcySolver3D",
+    "create_solver",
 ]
 
 
@@ -39,7 +40,10 @@ def __getattr__(name: str):
     if name == "RectilinearGrid":
         from .grid import RectilinearGrid
         return RectilinearGrid
-    if name in {"TransportSolver", "TransientTransportSolver", "ParticleTracker", "RandomWalkTransportSolver", "ChannelParticleTracker"}:
+    if name in {
+        "DarcyTransport", "TransportSolver", "TransientTransportSolver",
+        "ParticleTracker", "RandomWalkTransportSolver", "ChannelParticleTracker",
+    }:
         from importlib import import_module
 
         module = import_module("DARCY_WARP_PACKAGE.transport")

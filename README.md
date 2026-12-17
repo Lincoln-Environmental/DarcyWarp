@@ -28,7 +28,9 @@ for rectilinear DIS, block and quadtree grids. The two local layouts use
 `LocalFlowSolver` for steady or transient layered flow, including
 convertible cells and routed streams. Run
 `python -m examples.refined_stream_depletion` to compare all three with
-analytical drawdown and stream depletion.
+analytical drawdown and stream depletion. For [solute and heat on all
+three layouts](docs/grid_refinement.md#solute-and-heat-on-refined-grids),
+run `python -m examples.refined_transport`.
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The
@@ -147,7 +149,7 @@ validation details. Transformed terrain is archived research, outside the mainta
 
 ## Heat transport
 
-Use `DARCY_WARP_PACKAGE.heat.DarcyHeat` for passive heat transport on accepted 2D and orthogonal 3D flow fields.
+Use `DARCY_WARP_PACKAGE.heat.DarcyHeat` for passive heat transport on accepted 2D, orthogonal 3D and locally refined block or quadtree flow fields.
 The [heat guide](docs/heat.md) covers thermal inputs, steady and transient solves, energy budgets, and comparisons with the seasonal analytical solution and MODFLOW 6 GWE. Run `python -m examples.native_heat` for a working example.
 
 ## Native solute transport and particle tracking
@@ -171,8 +173,9 @@ conversion helpers such as `model.solute_interval(...)` and
 `model.random_walk_interval(...)`. Recording is opt-in with
 `model.enable_water_receipts()` before the hydraulic solve.
 
-Eulerian transport retains its strict mobile-water closure and fixed-grid
-requirements. Random walks support layered/moving saturation and independent
+The structured Eulerian interval interface checks mobile-water closure and
+fixed-grid requirements. `DarcyTransport` accepts 3D DIS and local receipts
+directly and supports an explicit equilibrated storage option. Random walks support layered/moving saturation and independent
 hydraulic storage with the explicit `mobile_pore_volume` convention. SFR
 tracking consumes accepted diversion allocations and physical wetted area.
 The [native transport guide](docs/transport.md) gives examples, units, source

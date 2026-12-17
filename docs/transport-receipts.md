@@ -1,5 +1,11 @@
 # Accepted water receipts for particle tracking
 
+For rectilinear, block and quadtree models, see [solute and heat on
+refined grids](grid_refinement.md#solute-and-heat-on-refined-grids).
+`DarcyTransport` and `DarcyHeat` consume the accepted groundwater
+transfers directly. Local arrays use top-first `(layer, leaf)` order.
+The structured interfaces below retain their existing coordinate conventions.
+
 The opt-in receipt API exposes DarcyWarp's accepted finite-volume equation for
 native passive pathlines and solute transport solvers. Version 2 covers confined and
 unconfined groundwater, moving saturated thickness, conventional layered DIS
