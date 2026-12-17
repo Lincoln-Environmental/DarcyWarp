@@ -1,0 +1,351 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Plot the archived numerical, USGS executable and analytical comparisons."""
+
+import argparse
+import json
+from pathlib import Path
+
+import matplotlib as mpl
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.ticker import StrMethodFormatter
+
+INK = "#142f44"
+BLUE = "#116099"
+ORANGE = "#cf551e"
+JADE = "#008377"
+MUTED = "#4f6270"
+
+
+def _style(ax, title, unit, xlabel="Time (days)"):
+    ax.set_title(title, loc="left", weight="bold", size=12, pad=12)
+    ax.set_ylabel(unit)
+    ax.set_xlabel(xlabel)
+    ax.grid(axis="y", color="#dae3ea", lw=0.7)
+    ax.set_axisbelow(True)
+    ax.margins(x=0.01, y=0.1)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.spines["bottom"].set_color("#a4b3c0")
+    ax.tick_params(length=0, pad=6, labelcolor=MUTED)
+
+
+def _heading(fig, kicker, title, sub):
+    fig.text(0.065, 0.949, kicker, weight="bold", size=10, color=JADE)
+    fig.text(0.065, 0.895, title, weight="bold", size=19)
+    fig.text(0.065, 0.855, sub, color=MUTED, size=10.5)
+
+
+def _reference(ax, x, native, warp, stride=13):
+    ax.plot(x, native, color=BLUE, lw=1.75)
+    ax.plot(
+        x,
+        warp,
+        linestyle="none",
+        marker="o",
+        markevery=stride,
+        ms=3.6,
+        mew=1.0,
+        markerfacecolor="white",
+        color=ORANGE,
+        zorder=4,
+    )
+
+
+def _long(folder, device):
+    series = np.load(folder / "traces.npz")
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8.8))
+    fig.subplots_adjust(left=0.085, right=0.97, top=0.735, bottom=0.12, hspace=0.61, wspace=0.25)
+    _heading(
+        fig,
+        "SFR2    /    01     COUPLED SIMULATION",
+        "Stream loss and groundwater response",
+        "Each USGS example spans 50 stress periods. The first three panels show Sfr2weltab with two pumping wells.",
+    )
+    handles = [
+        Line2D([], [], lw=2, color=BLUE, label="MODFLOW-NWT"),
+        Line2D(
+            [],
+            [],
+            marker="o",
+            markerfacecolor="white",
+            color=ORANGE,
+            ls="",
+            ms=5,
+            label=f"DarcyWarp on {device}",
+        ),
+        Line2D([], [], lw=1.4, color=JADE, ls="--", label="DarcyWarp streambed infiltration"),
+    ]
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.056, 0.835), ncol=3, frameon=False)
+    v = series["Sfr2weltab"]
+    time = v[:, 0] / 86400
+    a, b, c, d = axes.ravel()
+    _style(a, "A    Groundwater head at reach 60", "Head (m)")
+    _reference(a, time, v[:, 1], v[:, 2], 22)
+    _style(b, "B    Recharge from all 100 reaches", "Rate (m³/s)")
+    b.plot(time, v[:, 5], lw=1.25, ls="--", color=JADE)
+    _reference(b, time, v[:, 3], v[:, 4], 10)
+    b.set_xlim(0, 650)
+    _style(c, "C    Water stored beneath reach 60", "Volume (m³)")
+    _reference(c, time, v[:, 6], v[:, 7], 17)
+    c.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    _style(d, "D    Largest head error among the 700 cells", "Absolute difference (mm)")
+    for key, label, color, line in [
+        ("eight_point", "2005  •  Tabulated, eight-point", "#6e559c", "-"),
+        ("testsfr2", "2005  •  testsfr2", BLUE, "--"),
+        ("rectangular", "2005  •  Tabulated, rectangular", JADE, "-"),
+        ("Sfr2weltab", "NWT   •  Sfr2weltab", ORANGE, "-"),
+    ]:
+        values = series[key]
+        d.plot(values[:, 0] / 86400, values[:, 10] * 1000.0, lw=1.25, label=label, color=color, ls=line)
+    d.set_ylim(0.0, 1.0)
+    d.legend(frameon=False, fontsize=8.4, loc="upper right", handlelength=2.0)
+    fig.text(
+        0.065,
+        0.033,
+        "Markers sample the computed series for clarity. Error metrics use every timestep. "
+        "Panel B shows the first 650 days to make delayed recharge visible.",
+        size=9.5,
+        color=MUTED,
+    )
+    fig.savefig(folder / "coupled.png", dpi=170)
+    plt.close(fig)
+
+
+def _short(folder, device):
+    data = np.loadtxt(folder / "ratings.csv", skiprows=1, delimiter=",")
+    front = np.loadtxt(folder / "front.csv", skiprows=1, delimiter=",")
+    fig, (a, b) = plt.subplots(1, 2, figsize=(13.0, 6.25))
+    fig.subplots_adjust(left=0.08, right=0.965, bottom=0.185, top=0.676, wspace=0.26)
+    _heading(
+        fig,
+        "SFR2    /    02     ANALYTICAL CHECKS",
+        "Channel ratings and wetting-front arrival",
+        f"Lines show independent equations. Open circles show DarcyWarp on {device}.",
+    )
+    _style(a, "A    Depth at a prescribed discharge", "Depth (m)", "Discharge (m³/s)")
+    for m, (label, color) in enumerate(
+        zip(
+            ["Fixed", "Rectangle", "Eight-point", "Power law", "Table"],
+            [MUTED, JADE, BLUE, ORANGE, "#754d99"],
+            strict=True,
+        )
+    ):
+        subset = data[data[:, 0] == m]
+        a.plot(subset[:, 1], subset[:, 2], color=color, lw=1.7, label=f"{m}   {label}")
+        a.plot(subset[:, 1], subset[:, 3], color=color, ls="", marker="o", ms=4.5, mfc="white")
+    a.legend(loc="upper left", ncol=1, frameon=False, fontsize=8.5)
+    _style(b, "B    Infiltration into an initially dry column", "Water above residual (m³)")
+    time = front[:, 0] / 86400.0
+    arrival = 3.0 * 0.2 * (front[0, 1] / (100 * 86400 * 2.0e-5)) ** (1.0 / 3.5) / (front[0, 1] / 100)
+    b.axvline(arrival, color=JADE, lw=1.0, ls="--")
+    b.plot(
+        np.r_[0.0, time[:2], arrival, time[2:]],
+        np.r_[0.0, front[:2, 1], arrival * front[0, 1], front[2:, 1]],
+        color=BLUE,
+        lw=1.75,
+    )
+    b.plot(time, front[:, 2], ls="", marker="o", color=ORANGE, mfc="white", ms=5)
+    b.text(arrival + 0.28, 13.0, f"Front arrives at {arrival:.2f} days", size=10, weight="bold", color=JADE)
+    b.text(arrival + 0.28, 9.5, "First nonzero recharge in step 3", size=9.5, color=MUTED)
+    b.set_ylim(0.0, 32.0)
+    fig.text(
+        0.065,
+        0.045,
+        "Panel A uses 16 discharges per method. Panel B uses a 3 m initial column and 100 m² of bed. "
+        "After arrival the volume calculation uses the simulated water table.",
+        size=9.2,
+        color=MUTED,
+    )
+    fig.savefig(folder / "analytical.png", dpi=170)
+    plt.close(fig)
+
+
+def _report(folder, path):
+    """Assemble the two plotted comparisons and the summary as a printable report."""
+    from matplotlib import font_manager
+    from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
+
+    for name, weight in (("DW", "normal"), ("DWbold", "bold")):
+        font = font_manager.FontProperties(family="DejaVu Sans", weight=weight)
+        pdfmetrics.registerFont(TTFont(name, font_manager.findfont(font)))
+    pdf = canvas.Canvas(str(path), pagesize=(936, 672), invariant=1)
+    pdf.setTitle("DarcyWarp | SFR2 validation against MODFLOW-2005 and MODFLOW-NWT")
+    pdf.setAuthor("DarcyWarp")
+    data = json.loads((folder / "results.json").read_text())
+    cases = data["cases"]
+    blank_rows = cases["rectangular"]["identified_empty_gage_subtotals"]
+    worst_rate = max(c["metrics"]["reach_recharge_m3_s"]["max_abs"] for c in cases.values())
+    checks = sum(data[k]["cases"] for k in ("small_mf2005", "small_nwt"))
+    build = folder / "cuda_sm80.json"
+    compiled = "The kernels compiled for CUDA SM80. " if build.exists() else ""
+
+    def text(x, y, value, size=11, color=INK, bold=False, right=False):
+        pdf.setFont("DWbold" if bold else "DW", size)
+        pdf.setFillColor(HexColor(color))
+        if right:
+            pdf.drawRightString(x, y, value)
+        else:
+            pdf.drawString(x, y, value)
+
+    def rule(y):
+        pdf.setStrokeColor(HexColor("#d7e3eb"))
+        pdf.line(60, y, 876, y)
+
+    def finish(page):
+        rule(34)
+        text(
+            60,
+            16,
+            "DarcyWarp    /    SFR2 validation     •     Warp "
+            + data["warp"]
+            + " on "
+            + data["device"].upper(),
+            9,
+            MUTED,
+        )
+        text(876, 16, f"{page}    /    3", 9, MUTED, right=True)
+        pdf.showPage()
+
+    text(60, 622, "DARCYWARP     /     SFR2     /     VALIDATION REPORT", 11, JADE, True)
+    text(60, 579, "Stream routing and delayed aquifer recharge", 27, INK, True)
+    text(
+        60,
+        549,
+        "The four USGS runs cover 4.2 million groundwater heads and 600,000 reach recharge rates.",
+        13,
+    )
+    text(
+        60,
+        529,
+        "The comparisons use MODFLOW-2005 1.12.00 and MODFLOW-NWT 1.3.0 binary output at every step.",
+        12,
+    )
+    worst_h = max(c["metrics"]["head_m"]["max_abs"] for c in cases.values())
+    worst_q = max(c["relative_volume_error"] for c in cases.values())
+    for i, (value, description) in enumerate(
+        [
+            (f"{worst_h * 1000:.3f} mm", "Largest absolute head error"),
+            (f"{worst_q * 100:.5f}%", "Largest cumulative recharge error"),
+            (f"{checks} cases", "Short runs across both engines"),
+        ]
+    ):
+        x = 60 + i * 274
+        pdf.setFillColor(HexColor("#edf5f6"))
+        pdf.rect(x, 430, 266, 73, fill=1, stroke=0)
+        text(x + 15, 464, value, 21, JADE, True)
+        text(x + 15, 443, description, 10.5)
+    text(60, 396, "Results over 1,500 timesteps per model", 14, INK, True)
+    for pos, label in zip(
+        [60, 385, 510, 687, 865],
+        ["Reference input", "Max head", "Head RMSE", "Recharge RMSE", "Volume error"],
+    ):
+        text(pos, 367, label, 10, INK, True, pos != 60)
+    for pos, unit in zip([385, 510, 687, 865], ["mm", "mm", "m³/s per reach", "% of native volume"]):
+        text(pos, 352, unit, 9, MUTED, right=True)
+    rule(344)
+    for j, (name, label) in enumerate(
+        [
+            ("Sfr2weltab", "NWT   /   Sfr2weltab"),
+            ("testsfr2", "2005   /   testsfr2"),
+            ("rectangular", "2005   /   Tabulated, rectangular"),
+            ("eight_point", "2005   /   Tabulated, eight-point"),
+        ]
+    ):
+        stats = cases[name]
+        m = stats["metrics"]
+        y = 323 - j * 27
+        text(60, y, label, 10.5)
+        for pos, value in zip(
+            [385, 510, 687, 865],
+            [
+                f"{1000 * m['head_m']['max_abs']:.3f}",
+                f"{1000 * m['head_m']['rmse']:.4f}",
+                f"{m['reach_recharge_m3_s']['rmse']:.3e}",
+                f"{100 * stats['relative_volume_error']:.6f}",
+            ],
+        ):
+            text(pos, y, value, 10.5, right=True)
+        rule(y - 8)
+    text(60, 206, "How to read the checks", 13, INK, True)
+    text(
+        60,
+        183,
+        "Head errors compare all 700 cells. Recharge uses the binary STREAM LEAKAGE record under the 100 reaches.",
+    )
+    text(
+        60,
+        165,
+        f"In the rectangular case, {blank_rows} gage rows show zero storage and recharge while the binary file reports recharge.",
+    )
+    text(
+        60,
+        147,
+        f"All binary records are included. The largest single reach recharge difference was {worst_rate:.4g} m³/s.",
+    )
+    text(60, 112, "Scope", 13, INK, True)
+    text(
+        60,
+        90,
+        "One convertible layer, LPF or UPW, instantaneous channel routing and optional transient unsaturated flow.",
+    )
+    text(
+        60,
+        72,
+        f"{compiled}The numerical comparisons ran on {data['device'].upper()}. See docs/SFR2.md for limits,",
+    )
+    text(60, 54, "source references and reproduction commands. RMSE denotes root mean square error.")
+    finish(1)
+    pdf.drawImage(str(folder / "coupled.png"), 7, 37, 922, 624, preserveAspectRatio=True)
+    finish(2)
+    pdf.drawImage(str(folder / "analytical.png"), 0, 213, 936, 450, preserveAspectRatio=True)
+    rule(210)
+    a = data["analytical"]
+    text(60, 183, "Analytical results", 14, INK, True)
+    text(
+        60,
+        160,
+        f"The largest depth difference over {a['ratings']} steady ratings was {a['max_depth_m']:.3g} m. "
+        "The wetting front arrives after " + f"{a['front_arrival_s'] / 86400:.3f} days.",
+    )
+    text(
+        60,
+        142,
+        "Recharge begins in the third daily step. The maximum difference in water volume above residual moisture",
+    )
+    text(
+        60,
+        124,
+        f"was {a['max_storage_m3']:.3g} m³. Once the water table rises, the storage check is conditional on its height.",
+    )
+    text(60, 93, "Short coupled runs", 13, INK, True)
+    text(
+        60,
+        72,
+        "Each reference engine ran 18 combinations of ICALC and ISFROPT. Only methods 1 and 2 use unsaturated flow.",
+    )
+    text(
+        60,
+        54,
+        "The largest head difference among those runs was "
+        + f"{max(data[k]['max_head_m'] for k in ('small_mf2005', 'small_nwt')):.3g} m.",
+    )
+    finish(3)
+    pdf.save()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", nargs="?", type=Path, default=Path("benchmark_results/sfr2"))
+    parser.add_argument("--pdf", type=Path, default=Path("docs/sfr2_validation.pdf"))
+    args = parser.parse_args()
+    with mpl.rc_context(
+        {"text.color": INK, "axes.labelcolor": INK, "font.size": 10.0, "axes.titlecolor": INK}
+    ):
+        device = json.loads((args.path / "results.json").read_text())["device"].upper()
+        _long(args.path, device)
+        _short(args.path, device)
+        _report(args.path, args.pdf)

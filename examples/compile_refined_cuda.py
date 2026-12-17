@@ -15,7 +15,12 @@ from DARCY_WARP_PACKAGE import (
     refined_particles,
     resident_series,
 )
-from DARCY_WARP_PACKAGE.physics import sfr_kernels
+from DARCY_WARP_PACKAGE.physics import (
+    sfr2_eight_point,
+    sfr2_routing,
+    sfr2_wave_routing,
+    sfr_kernels,
+)
 from DARCY_WARP_PACKAGE.solvers import (
     local_krylov,
     local_linear,
@@ -23,11 +28,12 @@ from DARCY_WARP_PACKAGE.solvers import (
     refined_flux,
     resident_limiter,
     resident_transport,
+    sfr2_groundwater,
     transport_faces,
 )
 
 
-def check(arch=80, ptxas="ptxas"):
+def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
     modules = (
         refined_particles,
         resident_series,
@@ -35,6 +41,10 @@ def check(arch=80, ptxas="ptxas"):
         resident_limiter,
         refined_flux,
         sfr_kernels,
+        sfr2_eight_point,
+        sfr2_routing,
+        sfr2_wave_routing,
+        sfr2_groundwater,
         local_step,
         local_linear,
         transport_faces,
@@ -43,6 +53,8 @@ def check(arch=80, ptxas="ptxas"):
         _heat_geometry,
         _heat,
     )
+    if sfr2_only:
+        modules = (sfr2_eight_point, sfr2_routing, sfr2_wave_routing, sfr2_groundwater, local_krylov)
     wp.init()
     report = {}
     with TemporaryDirectory() as folder:
@@ -70,8 +82,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--arch", type=int, default=80)
     p.add_argument("--ptxas", default="ptxas")
+    p.add_argument("--sfr2-only", action="store_true")
     p.add_argument("--output", type=Path)
     args = p.parse_args()
-    report = check(args.arch, args.ptxas)
+    report = check(args.arch, args.ptxas, sfr2_only=args.sfr2_only)
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n")

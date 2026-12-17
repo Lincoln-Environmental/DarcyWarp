@@ -343,13 +343,12 @@ def _rise_to_depth(column: WaveColumn, cell: int, count: int, depth: wp.float64)
     return count - deepest + 1
 
 
-@wp.kernel(enable_backward=False)
-def _route_columns(column: WaveColumn, counts: wp.array(dtype=wp.int32),
-                   depth: wp.array(dtype=wp.float64), surface: wp.array(dtype=wp.float64),
-                   conductivity: wp.array(dtype=wp.float64), areas: wp.array(dtype=wp.float64),
-                   previous_storage: wp.array(dtype=wp.float64),
-                   dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d)):
-    cell = wp.tid()
+@wp.func
+def _route_column(cell: int, column: WaveColumn, counts: wp.array(dtype=wp.int32),
+                  depth: wp.array(dtype=wp.float64), surface: wp.array(dtype=wp.float64),
+                  conductivity: wp.array(dtype=wp.float64), areas: wp.array(dtype=wp.float64),
+                  previous_storage: wp.array(dtype=wp.float64),
+                  dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d)):
     column.conductivity = conductivity[cell]
     count = counts[cell]
     old_bottom = column.waves[cell, 1]
@@ -413,6 +412,16 @@ def _route_columns(column: WaveColumn, counts: wp.array(dtype=wp.int32),
     budget[cell] = wp.vec4d(flux * area, wp.max(recharge_depth, wp.float64(0.)) * area / dt,
                            water * area, (water * area - previous_storage[cell]) / dt)
     counts[cell] = count
+
+
+@wp.kernel(enable_backward=False)
+def _route_columns(column: WaveColumn, counts: wp.array(dtype=wp.int32),
+                   depth: wp.array(dtype=wp.float64), surface: wp.array(dtype=wp.float64),
+                   conductivity: wp.array(dtype=wp.float64), areas: wp.array(dtype=wp.float64),
+                   previous_storage: wp.array(dtype=wp.float64),
+                   dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d)):
+    _route_column(wp.tid(), column, counts, depth, surface, conductivity, areas,
+                  previous_storage, dt, trailing, capacity, budget)
 
 
 @dataclass(frozen=True, eq=False)

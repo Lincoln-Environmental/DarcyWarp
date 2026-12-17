@@ -1,0 +1,263 @@
+{
+  "warp": "1.17.0",
+  "flopy": "3.12.0",
+  "device": "cpu",
+  "executable_sha256": {
+    "mf2005": "9810d25eae5e124c499a04269bc6af2e9f916f633697bc1c843cb7b861317850",
+    "mfnwt": "fb3c66303c270e9ef2753d1057a7bda8c9f60eeda0f43a9c1afe4d679b8ec33d"
+  },
+  "small_mf2005": {
+    "cases": 18,
+    "max_head_m": 1.292492934013012e-06,
+    "max_recharge_m3_s": 1.9930309461655988e-08
+  },
+  "small_nwt": {
+    "cases": 18,
+    "max_head_m": 4.040993994647302e-06,
+    "max_recharge_m3_s": 1.9930363806801993e-08
+  },
+  "analytical": {
+    "ratings": 80,
+    "max_depth_m": 7.881004271403924e-08,
+    "front_arrival_s": 192471.31723558216,
+    "max_storage_m3": 4.894080696260517e-07
+  },
+  "cases": {
+    "Sfr2weltab": {
+      "metrics": {
+        "head_m": {
+          "n": 1050000,
+          "max_abs": 0.0005805794126700903,
+          "rmse": 3.146993832399863e-05
+        },
+        "reach_recharge_m3_s": {
+          "n": 150000,
+          "max_abs": 0.00013019103306278514,
+          "rmse": 1.2602210572732025e-06
+        },
+        "gage_stage_m": {
+          "n": 6000,
+          "max_abs": 1.6400448430431425e-05,
+          "rmse": 6.3075525013276975e-06
+        },
+        "gage_depth_m": {
+          "n": 6000,
+          "max_abs": 1.9768586199120364e-06,
+          "rmse": 2.6395873667778794e-07
+        },
+        "gage_midpoint_m3_s": {
+          "n": 6000,
+          "max_abs": 5.038899312381773e-05,
+          "rmse": 5.114653185764831e-06
+        },
+        "gage_infiltration_m3_s": {
+          "n": 6000,
+          "max_abs": 8.408762040834628e-09,
+          "rmse": 9.374118866758015e-10
+        },
+        "gage_storage_m3": {
+          "n": 6000,
+          "max_abs": 0.05659090757762897,
+          "rmse": 0.008637902600385277
+        },
+        "gage_storage_raw_m3": {
+          "n": 6000,
+          "max_abs": 0.05659090757762897,
+          "rmse": 0.008637902600385277
+        },
+        "gage_storage_rate_m3_s": {
+          "n": 6000,
+          "max_abs": 9.84421982991074e-07,
+          "rmse": 1.9812714290674773e-08
+        }
+      },
+      "identified_empty_gage_subtotals": 0,
+      "max_cell_residual_l2_m3_s": 9.999812358673044e-09,
+      "max_stream_residual_m3_s": 0.0,
+      "max_unsaturated_residual_m3_s": 1.4112648995238779e-05,
+      "max_routing_difference_m3_s": 1.734723475976807e-18,
+      "native_recharge_m3": 34642564.4011189,
+      "warp_recharge_m3": 34642588.163245514,
+      "relative_volume_error": 6.859228531830297e-07,
+      "max_iterations": 8,
+      "steps": 1500
+    },
+    "testsfr2": {
+      "metrics": {
+        "head_m": {
+          "n": 1050000,
+          "max_abs": 0.0008423323574930919,
+          "rmse": 0.00019022964462334248
+        },
+        "reach_recharge_m3_s": {
+          "n": 150000,
+          "max_abs": 8.447966377171309e-05,
+          "rmse": 2.1528292633147264e-06
+        },
+        "gage_stage_m": {
+          "n": 6000,
+          "max_abs": 1.6400448430431425e-05,
+          "rmse": 6.3075525013276975e-06
+        },
+        "gage_depth_m": {
+          "n": 6000,
+          "max_abs": 1.9768586199120364e-06,
+          "rmse": 2.6395873667778794e-07
+        },
+        "gage_midpoint_m3_s": {
+          "n": 6000,
+          "max_abs": 5.038899312381773e-05,
+          "rmse": 5.114653185764831e-06
+        },
+        "gage_infiltration_m3_s": {
+          "n": 6000,
+          "max_abs": 8.408762040834628e-09,
+          "rmse": 9.374118866758015e-10
+        },
+        "gage_storage_m3": {
+          "n": 6000,
+          "max_abs": 13.533331118107526,
+          "rmse": 3.0398724577040235
+        },
+        "gage_storage_raw_m3": {
+          "n": 6000,
+          "max_abs": 13.533331118107526,
+          "rmse": 3.0398724577040235
+        },
+        "gage_storage_rate_m3_s": {
+          "n": 6000,
+          "max_abs": 7.071226388947533e-05,
+          "rmse": 2.2918534045829336e-06
+        }
+      },
+      "identified_empty_gage_subtotals": 0,
+      "max_cell_residual_l2_m3_s": 9.985604191810006e-09,
+      "max_stream_residual_m3_s": 0.0,
+      "max_unsaturated_residual_m3_s": 1.4112648995189339e-05,
+      "max_routing_difference_m3_s": 1.734723475976807e-18,
+      "native_recharge_m3": 35417197.97787256,
+      "warp_recharge_m3": 35417314.76876736,
+      "relative_volume_error": 3.297575795535579e-06,
+      "max_iterations": 8,
+      "steps": 1500
+    },
+    "rectangular": {
+      "metrics": {
+        "head_m": {
+          "n": 1050000,
+          "max_abs": 0.00030992374246352483,
+          "rmse": 0.0001023923493282873
+        },
+        "reach_recharge_m3_s": {
+          "n": 150000,
+          "max_abs": 2.24923560805646e-06,
+          "rmse": 5.240754957099255e-08
+        },
+        "gage_stage_m": {
+          "n": 6000,
+          "max_abs": 1.8704004901337612e-05,
+          "rmse": 6.312189110998988e-06
+        },
+        "gage_depth_m": {
+          "n": 6000,
+          "max_abs": 4.030807573940365e-06,
+          "rmse": 4.215696446493559e-07
+        },
+        "gage_midpoint_m3_s": {
+          "n": 6000,
+          "max_abs": 8.60760492287227e-05,
+          "rmse": 8.784089769192338e-06
+        },
+        "gage_infiltration_m3_s": {
+          "n": 6000,
+          "max_abs": 2.1877691134403188e-09,
+          "rmse": 2.372823335474916e-10
+        },
+        "gage_storage_m3": {
+          "n": 5971,
+          "max_abs": 0.02618327169739132,
+          "rmse": 0.00839884036932487
+        },
+        "gage_storage_raw_m3": {
+          "n": 6000,
+          "max_abs": 3143.1415691475477,
+          "rmse": 195.0361882338825
+        },
+        "gage_storage_rate_m3_s": {
+          "n": 6000,
+          "max_abs": 2.0492432787670751e-07,
+          "rmse": 1.0103710016176457e-08
+        }
+      },
+      "identified_empty_gage_subtotals": 29,
+      "max_cell_residual_l2_m3_s": 9.97459169550534e-09,
+      "max_stream_residual_m3_s": 0.0,
+      "max_unsaturated_residual_m3_s": 6.54041197373429e-06,
+      "max_routing_difference_m3_s": 3.692962519906878e-05,
+      "native_recharge_m3": 12122110.159830302,
+      "warp_recharge_m3": 12122127.826097863,
+      "relative_volume_error": 1.4573591007316367e-06,
+      "max_iterations": 6,
+      "steps": 1500
+    },
+    "eight_point": {
+      "metrics": {
+        "head_m": {
+          "n": 1050000,
+          "max_abs": 0.0008539787876884475,
+          "rmse": 0.0001904133651183744
+        },
+        "reach_recharge_m3_s": {
+          "n": 150000,
+          "max_abs": 9.242458017439184e-05,
+          "rmse": 2.0865290434892075e-06
+        },
+        "gage_stage_m": {
+          "n": 6000,
+          "max_abs": 1.8576362123212675e-05,
+          "rmse": 6.323085601539365e-06
+        },
+        "gage_depth_m": {
+          "n": 6000,
+          "max_abs": 1.950228022629119e-06,
+          "rmse": 2.1809536459059247e-07
+        },
+        "gage_midpoint_m3_s": {
+          "n": 6000,
+          "max_abs": 4.217289806263125e-05,
+          "rmse": 4.649302650457776e-06
+        },
+        "gage_infiltration_m3_s": {
+          "n": 6000,
+          "max_abs": 6.8985804395349515e-09,
+          "rmse": 8.493830374326505e-10
+        },
+        "gage_storage_m3": {
+          "n": 6000,
+          "max_abs": 13.538271237866866,
+          "rmse": 3.042366390164309
+        },
+        "gage_storage_raw_m3": {
+          "n": 6000,
+          "max_abs": 13.538271237866866,
+          "rmse": 3.042366390164309
+        },
+        "gage_storage_rate_m3_s": {
+          "n": 6000,
+          "max_abs": 7.068758405680457e-05,
+          "rmse": 2.2098397603399984e-06
+        }
+      },
+      "identified_empty_gage_subtotals": 0,
+      "max_cell_residual_l2_m3_s": 9.922526346010441e-09,
+      "max_stream_residual_m3_s": 0.0,
+      "max_unsaturated_residual_m3_s": 1.1469906651511742e-05,
+      "max_routing_difference_m3_s": 3.469446951953614e-18,
+      "native_recharge_m3": 35415668.5831981,
+      "warp_recharge_m3": 35415775.99663285,
+      "relative_volume_error": 3.0329353941649373e-06,
+      "max_iterations": 8,
+      "steps": 1500
+    }
+  }
+}

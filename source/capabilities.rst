@@ -315,7 +315,11 @@ channel storage, and reports accepted reach budgets. NPF Newton solves
 check groundwater and stream conservation on the execution device.
 The CPU physical reference can be enabled for every step or at a specified
 timestep interval.
-Legacy SFR2, UZF and transport remain outside the supported import contract.
+The separate ``run_sfr2`` driver supports one convertible LPF or UPW
+layer and instantaneous legacy SFR2 routing, including delayed recharge
+beneath the bed. See the
+`legacy SFR2 documentation <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/SFR2.md>`_.
+UZF and transport remain outside this groundwater import contract.
 See the `SFR verification report <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/SFR_PORT.md>`_
 for supported inputs and the results of native comparisons.
 Historical 2D regional comparisons

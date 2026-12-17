@@ -17,23 +17,28 @@ __all__ = [
     "GroundwaterConvergenceError",
     "LocalFlowSolver",
     "LocalParticleTracker",
-    "RefinedHeat",
-    "StreamTransport",
     "Model3DInputs",
     "NPF662KCycleControls",
     "NPF662NewtonControls",
     "ParticleTracker",
     "RandomWalkTransportSolver",
     "RectilinearGrid",
+    "RefinedHeat",
+    "SFR2Step",
+    "StreamTransport",
     "TransientTransportSolver",
     "TransportSolver",
     "WarpDarcySolver",
     "WarpDarcySolver3D",
     "create_solver",
+    "run_sfr2",
 ]
 
 
 def __getattr__(name: str):
+    if name in ("run_sfr2", "SFR2Step"):
+        from . import sfr2
+        return getattr(sfr2, name)
     if name == "RefinedHeat":
         from .heat import RefinedHeat
         return RefinedHeat

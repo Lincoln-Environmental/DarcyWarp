@@ -1,0 +1,11 @@
+{
+  "architecture": "sm_80",
+  "warp": "1.17.0",
+  "cubin_bytes": {
+    "DARCY_WARP_PACKAGE.physics.sfr2_eight_point": 53144,
+    "DARCY_WARP_PACKAGE.physics.sfr2_routing": 235672,
+    "DARCY_WARP_PACKAGE.physics.sfr2_wave_routing": 134168,
+    "DARCY_WARP_PACKAGE.solvers.sfr2_groundwater": 59032,
+    "DARCY_WARP_PACKAGE.solvers.local_krylov": 171376
+  }
+}

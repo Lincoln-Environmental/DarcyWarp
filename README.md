@@ -142,9 +142,12 @@ execution device. The independent CPU reference is available with
 `acceptance_mode="periodic"`.
 
 The [SFR verification report](docs/SFR_PORT.md) lists the MF6 SFR inputs
-implemented, model dependencies and measured comparisons. Legacy SFR2 model
-execution, UZF and comprehensive drying and rewetting parity remain outside
-the supported groundwater scope. Native solute and particle capabilities have
+implemented, model dependencies and measured comparisons. The separate
+[legacy SFR2 driver](docs/SFR2.md) runs single-layer MODFLOW-2005 LPF and
+MODFLOW-NWT UPW models with instantaneous stream routing and optional delayed
+recharge. See the [SFR2 validation figures](docs/sfr2_validation.pdf).
+Full UZF and comprehensive drying and rewetting parity remain outside the
+supported groundwater scope. Native solute and particle capabilities have
 their own [transport scope and verification](docs/transport.md).
 
 See [2D solver selection](source/capabilities.rst),

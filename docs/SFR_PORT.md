@@ -23,7 +23,8 @@ SFR auxiliary input columns and actual MVR transfers remain unsupported. The
 SFR `MOVER` registration flag is accepted when the simulation has no MVR
 package. Additional model
 dependencies such as LAK, UZF, HFB and transport are subject to the MF6
-importer's package checks. Legacy MODFLOW-NWT model import remains open.
+importer's package checks. For MODFLOW-2005 and MODFLOW-NWT, use the separate
+[legacy SFR2 driver](SFR2.md).
 
 ## Numerical implementation
 
@@ -504,9 +505,12 @@ was 11.61 mm. This covers the bounded replay only.
   are measured independently. The largest closure residual reproduced in
   the native pulse experiment was `1.04301e-6 L³/T` for a unit-area
   compartment. Trial wave states own their data and accepted states can
-  be saved as NumPy archives. The coupled `Sfr2weltab` run still needs
-  the legacy segment solve, full reach budget assembly and the NWT
-  groundwater inputs, including nonuniform row widths and TABFILES wells.
+  be saved as NumPy archives. The [coupled SFR2 comparison](SFR2.md)
+  now runs all 1,500 steps of `Sfr2weltab` with nonuniform row widths,
+  UPW and TABFILES wells. It also runs three MODFLOW-2005 variants.
+  The earlier native-only receipt below records the initial baseline.
+  [Validation figures](sfr2_validation.pdf)
+  [Coupled metrics](../benchmark_results/sfr2/results.json)
   [NWT 1.3.0 source](https://github.com/MODFLOW-ORG/mfnwt/blob/d21872ae899b2401680a7213211f774443521853/src/gwf2sfr7_NWT.f)
   [Wave comparison receipt](../benchmark_results/sfr_mf662_audit/sfr2_native_wave_columns.json)
   [Native Sfr2weltab receipt](../benchmark_results/sfr_mf662_audit/sfr2weltab_native.json)
