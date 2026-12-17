@@ -25,9 +25,33 @@ def traces():
         yield data
 
 
-@pytest.mark.parametrize("nwt", [False, True])
-@pytest.mark.parametrize("confined,bed", [(False, False), (False, True), (True, False), (True, True)])
-def test_layered(tmp_path, solver_device, traces, nwt, confined, bed):
+def test_layered_flow_and_stresses(subtests, tmp_path_factory, solver_device, traces):
+    for confined, bed in [(False, False), (False, True), (True, False), (True, True)]:
+        for nwt in [False, True]:
+            with subtests.test("layered", confined=confined, bed=bed, nwt=nwt):
+                _check_layered(
+                    tmp_path_factory.mktemp("model"),
+                    solver_device,
+                    traces,
+                    nwt,
+                    confined,
+                    bed,
+                )
+    with subtests.test("rewet_and_steady_start"):
+        _check_rewet_and_steady_start(
+            tmp_path_factory.mktemp("model"), solver_device, traces
+        )
+    for nwt in [False, True]:
+        with subtests.test("additional_boundaries", nwt=nwt):
+            _check_additional_boundaries(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                traces,
+                nwt,
+            )
+
+
+def _check_layered(tmp_path, solver_device, traces, nwt, confined, bed):
     name = cases.layered_case(tmp_path, nwt=nwt, confined=confined, bed=bed)
     label = "nwt" if nwt else "mf2005"
     ref = f"{label}_layers_{int(confined)}_{int(bed)}"
@@ -44,8 +68,28 @@ def test_layered(tmp_path, solver_device, traces, nwt, confined, bed):
         assert not w.head_end.flags.writeable
 
 
-@pytest.mark.parametrize("method", ["rectilinear", "blocks", "quadtree"])
-def test_conservative_mapping(tmp_path, solver_device, traces, method):
+def test_refined_mapping_and_mf6_exchange(
+    subtests, tmp_path_factory, solver_device, traces
+):
+    for method in ["rectilinear", "blocks", "quadtree"]:
+        with subtests.test("conservative_mapping", method=method):
+            _check_conservative_mapping(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                traces,
+                method,
+            )
+    for method in ["rectilinear", "blocks", "quadtree"]:
+        with subtests.test("mf6_gwf_gwt_gwe_offline", method=method):
+            _check_mf6_gwf_gwt_gwe_offline(
+                tmp_path_factory.mktemp("model"),
+                method,
+                solver_device,
+                traces,
+            )
+
+
+def _check_conservative_mapping(tmp_path, solver_device, traces, method):
     name, opts = cases.refined_case(tmp_path, method)
     s = next(run_sfr2(name, device=solver_device, atol=1.0e-10, **opts))
     assert s.length.sum() == pytest.approx(25.0)
@@ -64,8 +108,29 @@ def test_conservative_mapping(tmp_path, solver_device, traces, method):
         next(run_sfr2(name, device=solver_device, **opts))
 
 
-@pytest.mark.parametrize("method", range(1, 5))
-def test_kinematic_hydrographs(tmp_path, solver_device, method, traces):
+def test_routing_storage_and_subcycling(
+    subtests, tmp_path_factory, solver_device, traces
+):
+    for method in range(1, 5):
+        with subtests.test("kinematic_hydrographs", method=method):
+            _check_kinematic_hydrographs(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                method,
+                traces,
+            )
+    with subtests.test("weighted_substeps"):
+        _check_weighted_substeps(tmp_path_factory.mktemp("model"), solver_device)
+    with subtests.test("partial_fill"):
+        _check_partial_fill(tmp_path_factory.mktemp("model"), solver_device)
+    for count in [2, 4]:
+        with subtests.test("usgs_start", count=count):
+            _check_usgs_start(
+                tmp_path_factory.mktemp("model"), solver_device, traces, count
+            )
+
+
+def _check_kinematic_hydrographs(tmp_path, solver_device, method, traces):
     name = cases.channel_case(tmp_path, method=method)
     series = list(run_sfr2(name, device=solver_device))
     out = [s.budget["outflow"][0] for s in series]
@@ -79,7 +144,7 @@ def test_kinematic_hydrographs(tmp_path, solver_device, method, traces):
         np.testing.assert_allclose(storage, b["channel_storage"], atol=1.0e-9)
 
 
-def test_weighted_substeps(tmp_path, solver_device):
+def _check_weighted_substeps(tmp_path, solver_device):
     name = cases.channel_case(tmp_path, weight=0.75, numtim=2, bed_k=1.0e-6)
     qa = qb = 0.0
     for s in run_sfr2(name, device=solver_device, atol=1.0e-11):
@@ -104,7 +169,7 @@ def test_weighted_substeps(tmp_path, solver_device):
         assert b["outflow"][0] == pytest.approx(qb, abs=3.0e-8)
 
 
-def test_rewet_and_steady_start(tmp_path, solver_device, traces):
+def _check_rewet_and_steady_start(tmp_path, solver_device, traces):
     for label, make in (("rewet", cases.rewet_case), ("steady_start", cases.steady_start)):
         name = make(tmp_path)
         series = list(run_sfr2(name, device=solver_device, atol=1.0e-11))
@@ -118,8 +183,26 @@ def test_rewet_and_steady_start(tmp_path, solver_device, traces):
             np.testing.assert_allclose(series[1].budget["storage_rate"], 0.0, atol=1.0e-10)
 
 
-@pytest.mark.parametrize("heat", [False, True])
-def test_unsaturated_scalar_delivery(tmp_path, solver_device, heat):
+def test_unsaturated_pulse_and_heat(subtests, tmp_path_factory, solver_device):
+    for heat in [False, True]:
+        with subtests.test("unsaturated_scalar_delivery", heat=heat):
+            _check_unsaturated_scalar_delivery(
+                tmp_path_factory.mktemp("model"), solver_device, heat
+            )
+    for rating in [1, 2]:
+        for method in ["rectilinear", "blocks", "quadtree"]:
+            with subtests.test(
+                "refined_pulse_from_dry_channel", rating=rating, method=method
+            ):
+                _check_refined_pulse_from_dry_channel(
+                    tmp_path_factory.mktemp("model"),
+                    solver_device,
+                    method,
+                    rating,
+                )
+
+
+def _check_unsaturated_scalar_delivery(tmp_path, solver_device, heat):
     state, expected, flux, reference = scalar_check(tmp_path, solver_device, heat)
     np.testing.assert_allclose(state, expected, atol=5.0e-8)
     np.testing.assert_allclose(flux, reference, atol=1.0e-11)
@@ -127,9 +210,7 @@ def test_unsaturated_scalar_delivery(tmp_path, solver_device, heat):
     assert flux[-1] < flux[3]
 
 
-@pytest.mark.parametrize("method", ["rectilinear", "blocks", "quadtree"])
-@pytest.mark.parametrize("rating", [1, 2])
-def test_refined_pulse_from_dry_channel(tmp_path, solver_device, method, rating):
+def _check_refined_pulse_from_dry_channel(tmp_path, solver_device, method, rating):
     name, mapping = cases.refined_pulse_case(tmp_path, method, rating)
     series = run_sfr2(name, device=solver_device, atol=1.0e-13, **mapping)
     delivered = []
@@ -159,10 +240,31 @@ def test_refined_pulse_from_dry_channel(tmp_path, solver_device, method, rating)
     assert values[-1, 1] < values[3, 1]
 
 
-@pytest.mark.parametrize(
-    "priority,request_rate,available", [(0, 2.0, 1.0), (-1, 2.0, 0.0), (-2, 0.2, 0.2), (-3, 0.2, 0.8)]
-)
-def test_diversion(tmp_path, solver_device, priority, request_rate, available):
+def test_diversion_and_lake_exchange(subtests, tmp_path_factory, solver_device):
+    for priority, request_rate, available in [
+        (0, 2.0, 1.0),
+        (-1, 2.0, 0.0),
+        (-2, 0.2, 0.2),
+        (-3, 0.2, 0.8),
+    ]:
+        with subtests.test(
+            "diversion",
+            priority=priority,
+            request_rate=request_rate,
+            available=available,
+        ):
+            _check_diversion(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                priority,
+                request_rate,
+                available,
+            )
+    with subtests.test("lake_storage_and_scalar"):
+        _check_lake_storage_and_scalar(tmp_path_factory.mktemp("model"), solver_device)
+
+
+def _check_diversion(tmp_path, solver_device, priority, request_rate, available):
     name = cases.diversion_case(tmp_path, priority=priority, request=request_rate)
     s = next(run_sfr2(name, device=solver_device, record_water=True))
     np.testing.assert_allclose(s.budget["inflow"], [1.0, available, 1.0 - available])
@@ -170,7 +272,7 @@ def test_diversion(tmp_path, solver_device, priority, request_rate, available):
     assert sum(s.water_receipt.package_entries["sfr"].metadata[0]["connection_rates"]) == pytest.approx(1.0)
 
 
-def test_lake_storage_and_scalar(tmp_path, solver_device):
+def _check_lake_storage_and_scalar(tmp_path, solver_device):
     simulated, analytical = lake_check(tmp_path, solver_device)
     np.testing.assert_allclose(simulated, analytical, rtol=1.0e-7)
     name = cases.lake_case(tmp_path, method=1)
@@ -193,8 +295,7 @@ def test_lake_storage_and_scalar(tmp_path, solver_device):
         assert abs(b.error) < 1.0e-10
 
 
-@pytest.mark.parametrize("nwt", [False, True])
-def test_additional_boundaries(tmp_path, solver_device, traces, nwt):
+def _check_additional_boundaries(tmp_path, solver_device, traces, nwt):
     name = cases.boundary_case(tmp_path, nwt=nwt)
     for mode in ("legacy", "local"):
         steps = list(run_sfr2(name, groundwater=mode, device=solver_device, record_water=True, atol=1.0e-11))
@@ -206,8 +307,7 @@ def test_additional_boundaries(tmp_path, solver_device, traces, nwt):
             assert entries[key].rates.sum() * sign > 0.0
 
 
-@pytest.mark.parametrize("method", ["rectilinear", "blocks", "quadtree"])
-def test_mf6_gwf_gwt_gwe_offline(tmp_path, method, solver_device, traces):
+def _check_mf6_gwf_gwt_gwe_offline(tmp_path, method, solver_device, traces):
     actual = coupled(method, tmp_path, None, solver_device)
     for values, key, tolerance in zip(
         actual,
@@ -218,7 +318,7 @@ def test_mf6_gwf_gwt_gwe_offline(tmp_path, method, solver_device, traces):
         np.testing.assert_allclose(values, traces[f"mf6_{method}_{key}"][1], rtol=0.0, atol=tolerance)
 
 
-def test_partial_fill(tmp_path, solver_device):
+def _check_partial_fill(tmp_path, solver_device):
     name = cases.channel_case(tmp_path, numtim=12)
     step = next(run_sfr2(name, device=solver_device))
     assert abs(step.stream_residual[0]) < 1.0e-10
@@ -226,8 +326,7 @@ def test_partial_fill(tmp_path, solver_device):
     assert b["channel_storage"][0] == pytest.approx(step.dt * (b["mean_inflow"][0] - b["mean_outflow"][0]))
 
 
-@pytest.mark.parametrize("count", [2, 4])
-def test_usgs_start(tmp_path, solver_device, traces, count):
+def _check_usgs_start(tmp_path, solver_device, traces, count):
     name = cases.channel_case(tmp_path, weight=0.75, numtim=count, bed_k=1.0e-6)
     normal = next(run_sfr2(name, device=solver_device))
     series = list(run_sfr2(name, device=solver_device, routing_start="usgs", record_water=True))

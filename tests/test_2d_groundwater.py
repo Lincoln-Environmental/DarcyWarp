@@ -33,8 +33,26 @@ def confined_options(implementation):
                 max_cycles=400, nu_coarse=12, min_coarse_cells=4, check_every_no=1)
 
 
-@pytest.mark.parametrize("method", ["pcg", "classic", "fast"])
-def test_confined_strip_resistances_and_cumulative_downstream_forcing(solver_device, method):
+def test_strip_conductance_and_forcing(subtests, solver_device):
+    for method in ["pcg", "classic", "fast"]:
+        with subtests.test(
+            "confined_strip_resistances_and_cumulative_downstream_forcing",
+            method=method,
+        ):
+            _check_confined_strip_resistances_and_cumulative_downstream_forcing(
+                solver_device, method
+            )
+    with subtests.test("general_head_boundary_tracks_aquifer_conductivity"):
+        _check_general_head_boundary_tracks_aquifer_conductivity(solver_device)
+    with subtests.test(
+        "disconnected_strips_keep_independent_head_datums_and_well_rates"
+    ):
+        _check_disconnected_strips_keep_independent_head_datums_and_well_rates(
+            solver_device
+        )
+
+
+def _check_confined_strip_resistances_and_cumulative_downstream_forcing(solver_device, method):
     """Each serial face carries the sum of all sources downstream of that face."""
     ny, nx, dx = 4, 6, 3.0
     t = np.array([3.0, 7.0, 19.0, 5.0, 11.0, 17.0])
@@ -63,7 +81,7 @@ def test_confined_strip_resistances_and_cumulative_downstream_forcing(solver_dev
         np.testing.assert_allclose(head, np.tile(expected, (ny, 1)), rtol=0, atol=1e-7)
 
 
-def test_general_head_boundary_tracks_aquifer_conductivity(solver_device):
+def _check_general_head_boundary_tracks_aquifer_conductivity(solver_device):
     """A uniformly recharged aquifer has exactly one GHB discharge per cell."""
     shape = (5, 6)
     stage = np.full(shape, 14.0)
@@ -82,8 +100,32 @@ def test_general_head_boundary_tracks_aquifer_conductivity(solver_device):
                                        rtol=0, atol=1e-9)
 
 
-@pytest.mark.parametrize("same_cell", [False, True], ids=["distinct_chd_cells", "one_chd_cell"])
-def test_chd_compensates_net_well_rate_per_prescribed_cell(solver_device, same_cell):
+def test_head_and_threshold_boundaries(subtests, solver_device):
+    for same_cell in [False, True]:
+        with subtests.test(
+            "chd_compensates_net_well_rate_per_prescribed_cell", same_cell=same_cell
+        ):
+            _check_chd_compensates_net_well_rate_per_prescribed_cell(
+                solver_device, same_cell
+            )
+    for package, target, outward in [
+        ("drn", 6.0, 0.6),
+        ("drn", 4.0, 0.0),
+        ("riv", 6.0, 0.2),
+        ("riv", 4.0, -0.4),
+    ]:
+        with subtests.test(
+            "backward_euler_crosses_boundary_threshold",
+            package=package,
+            target=target,
+            outward=outward,
+        ):
+            _check_backward_euler_crosses_boundary_threshold(
+                solver_device, package, target, outward
+            )
+
+
+def _check_chd_compensates_net_well_rate_per_prescribed_cell(solver_device, same_cell):
     shape = (4, 5)
     initial = np.full(shape, 6.0)
     fixed = np.zeros(shape, dtype=np.int32)
@@ -105,11 +147,7 @@ def test_chd_compensates_net_well_rate_per_prescribed_cell(solver_device, same_c
             inflow=expected, outflow=expected, net=0.0)
 
 
-@pytest.mark.parametrize(("package", "target", "outward"), [
-    ("drn", 6.0, 0.6), ("drn", 4.0, 0.0),
-    ("riv", 6.0, 0.2), ("riv", 4.0, -0.4),
-], ids=["drain_flowing", "drain_closed", "river_draining", "river_below_bed"])
-def test_backward_euler_crosses_boundary_threshold(solver_device, package, target, outward):
+def _check_backward_euler_crosses_boundary_threshold(solver_device, package, target, outward):
     """A known change in storage plus the endpoint boundary flow fixes recharge."""
     shape = (4, 5)
     initial = np.full(shape, 5.0)
@@ -141,11 +179,32 @@ def test_backward_euler_crosses_boundary_threshold(solver_device, package, targe
         assert abs(budget["in_minus_out"]) < 1e-6
 
 
-@pytest.mark.parametrize(("old", "new", "yield_volume", "elastic_volume"), [
-    (-1.0, 2.0, 0.4, 0.08),
-    (6.5, 3.5, -0.1, -0.475),
-], ids=["rewet_through_layer_bottom", "drain_through_layer_top"])
-def test_convertible_storage_piecewise_integral(old, new, yield_volume, elastic_volume):
+def test_transient_storage_and_diffusion(subtests, solver_device):
+    for old, new, yield_volume, elastic_volume in [
+        (-1.0, 2.0, 0.4, 0.08),
+        (6.5, 3.5, -0.1, -0.475),
+    ]:
+        with subtests.test(
+            "convertible_storage_piecewise_integral",
+            old=old,
+            new=new,
+            yield_volume=yield_volume,
+            elastic_volume=elastic_volume,
+        ):
+            _check_convertible_storage_piecewise_integral(
+                old, new, yield_volume, elastic_volume
+            )
+    for implementation in ["classic", "fast"]:
+        with subtests.test(
+            "confined_diffusion_decay_of_discrete_sine_mode",
+            implementation=implementation,
+        ):
+            _check_confined_diffusion_decay_of_discrete_sine_mode(
+                solver_device, implementation
+            )
+
+
+def _check_convertible_storage_piecewise_integral(old, new, yield_volume, elastic_volume):
     total, specific_yield, specific_storage = exact_unconfined_storage_terms(
         head_old=np.array([[old]]), head_new=np.array([[new]]), bottom=np.array([[0.0]]),
         top=np.array([[4.0]]), specific_yield=0.2, specific_storage=0.04, dt=2.0)
@@ -154,8 +213,7 @@ def test_convertible_storage_piecewise_integral(old, new, yield_volume, elastic_
     assert 2.0 * total.item() == pytest.approx(yield_volume + elastic_volume)
 
 
-@pytest.mark.parametrize("implementation", ["classic", "fast"])
-def test_confined_diffusion_decay_of_discrete_sine_mode(solver_device, implementation):
+def _check_confined_diffusion_decay_of_discrete_sine_mode(solver_device, implementation):
     """Backward Euler damps the first mode by 1/(1+dt*eigenvalue/storage)."""
     ny, nx, dx = 4, 9, 5.0
     previous = 7.0 + np.tile(np.sin(np.pi * np.arange(nx) / (nx - 1)), (ny, 1))
@@ -184,11 +242,27 @@ def closed_history(model, initial, backend, recharge, wells, dt, controls):
     )
 
 
-@pytest.mark.parametrize(("backend", "device_picard"), [
-    ("unconfined_picard_kcycle", False), ("unconfined_picard_kcycle", True),
-    ("unconfined_semismooth_newton_kcycle", False), ("unconfined_fas", False),
-], ids=["picard", "device_picard", "newton", "fas"])
-def test_history_reverses_wells_and_tracks_each_period_volume(solver_device, backend, device_picard):
+def test_scheduled_wells_and_forcing(subtests, solver_device):
+    for backend, device_picard in [
+        ("unconfined_picard_kcycle", False),
+        ("unconfined_picard_kcycle", True),
+        ("unconfined_semismooth_newton_kcycle", False),
+        ("unconfined_fas", False),
+    ]:
+        with subtests.test(
+            "history_reverses_wells_and_tracks_each_period_volume",
+            backend=backend,
+            device_picard=device_picard,
+        ):
+            _check_history_reverses_wells_and_tracks_each_period_volume(
+                solver_device, backend, device_picard
+            )
+    for scenario in ["mixed_layout", "scheduled_wells"]:
+        with subtests.test("fp32_production_forcing", scenario=scenario):
+            _check_fp32_production_forcing(solver_device, scenario)
+
+
+def _check_history_reverses_wells_and_tracks_each_period_volume(solver_device, backend, device_picard):
     shape = (5, 6)
     initial = np.full(shape, 4.0)
     fixed = np.zeros(shape, dtype=np.int32)
@@ -262,8 +336,7 @@ def fp32_well_schedule(device):
             np.testing.assert_allclose(heads[0], 5.05, rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize("scenario", ["mixed_layout", "scheduled_wells"])
-def test_fp32_production_forcing(solver_device, scenario):
+def _check_fp32_production_forcing(solver_device, scenario):
     script = Path(__file__).resolve()
     search_path = [str(script.parents[1])]
     if os.environ.get("PYTHONPATH"):
@@ -274,7 +347,14 @@ def test_fp32_production_forcing(solver_device, scenario):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_invalid_well_update_preserves_accepted_drawdown(solver_device):
+def test_rejected_updates(subtests, solver_device):
+    with subtests.test("invalid_well_update_preserves_accepted_drawdown"):
+        _check_invalid_well_update_preserves_accepted_drawdown(solver_device)
+    with subtests.test("accepted_newton_history_rejects_altered_physical_duration"):
+        _check_accepted_newton_history_rejects_altered_physical_duration(solver_device)
+
+
+def _check_invalid_well_update_preserves_accepted_drawdown(solver_device):
     shape = (4, 6)
     initial = np.full(shape, 8.0)
     fixed = np.zeros(shape, dtype=np.int32)
@@ -289,7 +369,7 @@ def test_invalid_well_update_preserves_accepted_drawdown(solver_device):
         np.testing.assert_array_equal(model.accepted_wel_rates(head=head, info=info), [-2.0] * 4)
 
 
-def test_accepted_newton_history_rejects_altered_physical_duration(solver_device):
+def _check_accepted_newton_history_rejects_altered_physical_duration(solver_device):
     shape = (4, 5)
     initial = np.full(shape, 6.0)
     fixed = np.zeros(shape, dtype=np.int32)
@@ -305,7 +385,7 @@ def test_accepted_newton_history_rejects_altered_physical_duration(solver_device
             model.accepted_wel_rates(head=heads[0], info=invalid)
 
 
-def test_disconnected_strips_keep_independent_head_datums_and_well_rates(solver_device):
+def _check_disconnected_strips_keep_independent_head_datums_and_well_rates(solver_device):
     shape = (5, 6)
     active = np.ones(shape, dtype=np.int32)
     active[2, :] = 0

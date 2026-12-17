@@ -12,8 +12,19 @@ from DARCY_WARP_PACKAGE.sfr2_input import table_rate
 from examples.sfr2_cases import analytical_depth, front_flux, make_case
 
 
-@pytest.mark.parametrize("method", range(5))
-def test_rating_equations(tmp_path, solver_device, method):
+def test_rating_and_wetting_front(subtests, tmp_path_factory, solver_device):
+    for method in range(5):
+        with subtests.test("rating_equations", method=method):
+            _check_rating_equations(
+                tmp_path_factory.mktemp("model"), solver_device, method
+            )
+    with subtests.test("rectangular_wetting_front"):
+        _check_rectangular_wetting_front(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_rating_equations(tmp_path, solver_device, method):
     for q in (0.4, 1.25, 6.0):
         name = make_case(tmp_path, method=method, inflow=q, bed_k=0.0, kstp=1, option=1)
         s = next(run_sfr2(name, device=solver_device))
@@ -22,9 +33,22 @@ def test_rating_equations(tmp_path, solver_device, method):
         np.testing.assert_allclose(s.stream_residual, 0.0, atol=1.0e-14)
 
 
-@pytest.mark.parametrize("nwt", [False, True])
-@pytest.mark.parametrize("method,option", [(m, o) for m in range(5) for o in range(6 if m in (1, 2) else 2)])
-def test_coupled_records(tmp_path, solver_device, method, option, nwt):
+def test_coupled_records(subtests, tmp_path_factory, solver_device):
+    for method, option in [
+        (m, o) for m in range(5) for o in range(6 if m in (1, 2) else 2)
+    ]:
+        for nwt in [False, True]:
+            with subtests.test(method=method, option=option, nwt=nwt):
+                _check_coupled_records(
+                    tmp_path_factory.mktemp("model"),
+                    solver_device,
+                    method,
+                    option,
+                    nwt,
+                )
+
+
+def _check_coupled_records(tmp_path, solver_device, method, option, nwt):
     """Replay the original binary HEAD and STREAM LEAKAGE traces, all 8 steps."""
     directory = Path(__file__).resolve().parents[1] / "benchmark_results/sfr2"
     reference = directory / ("small_nwt.json" if nwt else "small_cases.json")
@@ -44,7 +68,7 @@ def test_coupled_records(tmp_path, solver_device, method, option, nwt):
     assert max(abs(s.stream_residual[0]) for s in result) <= 1.0e-14
 
 
-def test_rectangular_wetting_front(tmp_path, solver_device):
+def _check_rectangular_wetting_front(tmp_path, solver_device):
     name = make_case(tmp_path, option=3)
     result = list(run_sfr2(name, device=solver_device))
     flux = front_flux()
@@ -61,7 +85,22 @@ def test_rectangular_wetting_front(tmp_path, solver_device):
     assert result[-1].head[0, 0, 0] > result[0].head[0, 0, 0]
 
 
-def test_confluence_and_reused_period(tmp_path, solver_device):
+def test_confluence_and_limits(subtests, tmp_path_factory, solver_device):
+    with subtests.test("confluence_and_reused_period"):
+        _check_confluence_and_reused_period(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    with subtests.test("gaining_and_flow_limited_reaches"):
+        _check_gaining_and_flow_limited_reaches(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    with subtests.test("trial_step_limit_and_invalid_links"):
+        _check_trial_step_limit_and_invalid_links(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_confluence_and_reused_period(tmp_path, solver_device):
     name = make_case(
         tmp_path,
         downstream=(3, 3, 0),
@@ -81,7 +120,7 @@ def test_confluence_and_reused_period(tmp_path, solver_device):
         np.testing.assert_allclose(s.stream_residual, 0.0, atol=1.0e-14)
 
 
-def test_gaining_and_flow_limited_reaches(tmp_path, solver_device):
+def _check_gaining_and_flow_limited_reaches(tmp_path, solver_device):
     high = make_case(tmp_path, head=15.0, inflow=0.0, kstp=1)
     s = next(run_sfr2(high, device=solver_device))
     b = s.budget
@@ -93,7 +132,7 @@ def test_gaining_and_flow_limited_reaches(tmp_path, solver_device):
     np.testing.assert_allclose(b["recharge"], 2.0e-5)
 
 
-def test_trial_step_limit_and_invalid_links(tmp_path, solver_device):
+def _check_trial_step_limit_and_invalid_links(tmp_path, solver_device):
     with pytest.raises(RuntimeError, match="did not converge"):
         next(run_sfr2(make_case(tmp_path), device=solver_device, maxiter=1))
     with pytest.raises(ValueError, match="Cycle"):
@@ -105,7 +144,20 @@ def test_trial_step_limit_and_invalid_links(tmp_path, solver_device):
         next(run_sfr2(name, device=solver_device))
 
 
-def test_tabfiles_interval_and_endpoints():
+def test_tables_and_legacy_input(subtests, tmp_path_factory, solver_device):
+    with subtests.test("tabfiles_interval_and_endpoints"):
+        _check_tabfiles_interval_and_endpoints()
+    with subtests.test("nwt_well_table_with_specified_reduction"):
+        _check_nwt_well_table_with_specified_reduction(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    with subtests.test("old_style_sfr_and_steady_balance"):
+        _check_old_style_sfr_and_steady_balance(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_tabfiles_interval_and_endpoints():
     data = np.array([[0.0, -1.0], [5.0, -3.0], [10.0, -4.0]])
     assert table_rate(data, 7.0, 4.0) == -2.0
     assert table_rate(data, 11.0, 2.0) == -1.5
@@ -114,7 +166,7 @@ def test_tabfiles_interval_and_endpoints():
     assert table_rate(data, 11.0, 1.0) == -4.0
 
 
-def test_nwt_well_table_with_specified_reduction(tmp_path, solver_device):
+def _check_nwt_well_table_with_specified_reduction(tmp_path, solver_device):
     name = make_case(tmp_path / "input files", nwt=True, pumping=True, head=1.0, bed_k=0.0)
     base = next(run_sfr2(name, device=solver_device))
     wel = name.with_suffix(".wel")
@@ -124,7 +176,7 @@ def test_nwt_well_table_with_specified_reduction(tmp_path, solver_device):
     assert 0.0 < base.head[0, 0, 0] < wide.head[0, 0, 0] < 1.0
 
 
-def test_old_style_sfr_and_steady_balance(tmp_path, solver_device):
+def _check_old_style_sfr_and_steady_balance(tmp_path, solver_device):
     name = make_case(tmp_path, kstp=1)
     dis, sfr = name.with_suffix(".dis"), name.with_suffix(".sfr")
     dis.write_text(dis.read_text().replace(" TR", " SS"))

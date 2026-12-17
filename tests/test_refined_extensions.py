@@ -20,9 +20,24 @@ from DARCY_WARP_PACKAGE.validation.refined_cases import (
 pytest.importorskip("shapely")
 
 
-@pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("size", [1.0, 10.0])
-def test_recharge(method, size, solver_device):
+def test_recharge_regridding_and_wetting(subtests, solver_device):
+    for size in [1.0, 10.0]:
+        for method in METHODS:
+            with subtests.test("recharge", size=size, method=method):
+                _check_recharge(method, size, solver_device)
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("dry_rewet", method=method):
+            _check_dry_rewet(method, solver_device)
+    for source, target in [
+        ("rectilinear", "blocks"),
+        ("blocks", "quadtree"),
+        ("quadtree", "rectilinear"),
+    ]:
+        with subtests.test("regrid", source=source, target=target):
+            _check_regrid(source, target, solver_device)
+
+
+def _check_recharge(method, size, solver_device):
     for expected, actual, mass, energy in recharge_case(method, size, solver_device):
         assert np.max(abs(actual[0] - expected[0])) < 1.0e-7
         assert np.max(abs(actual[1:] - expected[1:, None])) < 1.0e-8
@@ -31,8 +46,16 @@ def test_recharge(method, size, solver_device):
         recharge_case(method, size, solver_device, steps=1, porosity=0.2)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_bounded_pulse(method, solver_device):
+def test_advection_boundedness(subtests, solver_device):
+    for method in METHODS:
+        with subtests.test("bounded_pulse", method=method):
+            _check_bounded_pulse(method, solver_device)
+    for method in METHODS:
+        with subtests.test("muscl", method=method):
+            _check_muscl(method, solver_device)
+
+
+def _check_bounded_pulse(method, solver_device):
     _case, _init, (raw, limited) = pulse_case(method, solver_device)
     if method != "rectilinear":
         assert raw[0].min() < -1.0e-4
@@ -42,16 +65,20 @@ def test_bounded_pulse(method, solver_device):
     assert abs(m) < 1.0e-10 and abs(e) < 1.0e-7
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_muscl(method, solver_device):
+def _check_muscl(method, solver_device):
     _x, _y, _exact, states, errors = plume(method, solver_device)
     print(method, errors)
     assert states[1].min() >= -1.0e-12
     assert errors[1] < 0.65 * errors[0]
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_adjoint(method, solver_device):
+def test_adjoint(subtests, solver_device):
+    for method in ["blocks", "quadtree"]:
+        with subtests.test(method=method):
+            _check_adjoint(method, solver_device)
+
+
+def _check_adjoint(method, solver_device):
     g, _x, _y, w = corridor(method, solver_device, 1.0)
     rng = np.random.default_rng(44)
     seed = rng.normal(size=w.shape)
@@ -106,8 +133,19 @@ def test_adjoint(method, solver_device):
     )
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_tensor(method, solver_device):
+def test_tensor_diffusion_and_dispersion(subtests, solver_device):
+    for method in METHODS:
+        with subtests.test("tensor", method=method):
+            _check_tensor(method, solver_device)
+    for method in METHODS:
+        with subtests.test("rotated_diffusion_and_series", method=method):
+            _check_rotated_diffusion_and_series(method, solver_device)
+    for method in METHODS:
+        with subtests.test("seepage_dispersion", method=method):
+            _check_seepage_dispersion(method, solver_device)
+
+
+def _check_tensor(method, solver_device):
     case, init, _ = pulse_case(method, solver_device)
     w = case.water(solver_device)
     options = {"device": solver_device, "time_unit_seconds": DAY}
@@ -123,8 +161,7 @@ def test_tensor(method, solver_device):
     np.testing.assert_allclose(c.temperature, 10.0, atol=1.0e-11)
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_dry_rewet(method, solver_device):
+def _check_dry_rewet(method, solver_device):
     grid, _, _, _ = corridor(method, solver_device, 1.0)
     model = LocalFlowSolver(
         grid, z_interfaces=[1.0, 0.0], kx=1.0, cell_type=1, device=solver_device
@@ -159,11 +196,7 @@ def test_dry_rewet(method, solver_device):
         np.testing.assert_allclose(sol.concentration, 1.0, atol=1.0e-10, rtol=0.0)
 
 
-@pytest.mark.parametrize(
-    "source,target",
-    [("rectilinear", "blocks"), ("blocks", "quadtree"), ("quadtree", "rectilinear")],
-)
-def test_regrid(source, target, solver_device):
+def _check_regrid(source, target, solver_device):
     from DARCY_WARP_PACKAGE.refined_transfer import adapt_grid, transfer_state
 
     g, x, _y, w = corridor(source, solver_device, 1.0)
@@ -200,8 +233,16 @@ def test_regrid(source, target, solver_device):
     t.advance(w2, duration_s=120.0, injection_temperature=10.0)
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_stream(method, solver_device):
+def test_stream_and_particle_exchange(subtests, solver_device):
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("stream", method=method):
+            _check_stream(method, solver_device)
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("particle_tracking", method=method):
+            _check_particle_tracking(method, solver_device)
+
+
+def _check_stream(method, solver_device):
     from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
     from DARCY_WARP_PACKAGE.refined_stream import StreamTransport
 
@@ -269,8 +310,7 @@ def test_stream(method, solver_device):
         assert stream.time_s == a.time_s == 4 * dt * DAY
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_particle_tracking(method, solver_device):
+def _check_particle_tracking(method, solver_device):
     from DARCY_WARP_PACKAGE.refined_particles import LocalParticleTracker
 
     grid, _x, _y, w = corridor(method, solver_device, 1.0)
@@ -284,8 +324,25 @@ def test_particle_tracking(method, solver_device):
     assert np.all(track.track(p, 30.0).status == "sink")
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_changing_mf6(method, pinned_mf6, solver_device, tmp_path):
+def test_native_transient_transport(
+    subtests, pinned_mf6, solver_device, tmp_path_factory
+):
+    for method in METHODS:
+        with subtests.test("changing_mf6", method=method):
+            _check_changing_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+    for method in METHODS:
+        with subtests.test("pulse_mf6", method=method):
+            _check_pulse_mf6(
+                method, pinned_mf6, solver_device, tmp_path_factory.mktemp("model")
+            )
+
+
+def _check_changing_mf6(method, pinned_mf6, solver_device, tmp_path):
     from examples import refined_mf6 as mf
 
     case = mf.ex.layout(method)
@@ -305,8 +362,7 @@ def test_changing_mf6(method, pinned_mf6, solver_device, tmp_path):
     assert np.all(error < np.array([1.0e-8, 1.0e-8, 1.0e-7]))
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_pulse_mf6(method, pinned_mf6, solver_device, tmp_path):
+def _check_pulse_mf6(method, pinned_mf6, solver_device, tmp_path):
     from examples import refined_mf6 as mf
 
     case, init, result = pulse_case(method, solver_device)
@@ -315,10 +371,15 @@ def test_pulse_mf6(method, pinned_mf6, solver_device, tmp_path):
     np.testing.assert_allclose(t[0], result[0][1], atol=1.0e-9, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", METHODS)
-@pytest.mark.parametrize("layout", ["csr", "hybrid"])
-@pytest.mark.parametrize("advection", ["upwind", "muscl"])
-def test_resident(method, layout, solver_device, advection):
+def test_resident(subtests, solver_device):
+    for advection in ["upwind", "muscl"]:
+        for layout in ["csr", "hybrid"]:
+            for method in METHODS:
+                with subtests.test(advection=advection, layout=layout, method=method):
+                    _check_resident(method, layout, solver_device, advection)
+
+
+def _check_resident(method, layout, solver_device, advection):
     from examples.refined_transport import CONCENTRATION, TEMPERATURE
     from examples.refined_transport import layout as build
 
@@ -357,8 +418,7 @@ def test_resident(method, layout, solver_device, advection):
                 assert b.final_mass == pytest.approx(ref.final_mass, rel=1.0e-9)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_rotated_diffusion_and_series(method, solver_device):
+def _check_rotated_diffusion_and_series(method, solver_device):
     from DARCY_WARP_PACKAGE.validation.refined_cases import anisotropic
 
     _x, _y, _exact, fields, errors, series, steady = anisotropic(method, solver_device)
@@ -367,8 +427,36 @@ def test_rotated_diffusion_and_series(method, solver_device):
     np.testing.assert_allclose(series, steady, atol=0.01, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_reach_transport_mf6(method, pinned_mf6, solver_device, tmp_path):
+def test_native_stream_and_well_exchange(
+    subtests, pinned_mf6, solver_device, tmp_path_factory
+):
+    for method in METHODS:
+        with subtests.test("reach_transport_mf6", method=method):
+            _check_reach_transport_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+    for method in METHODS:
+        with subtests.test("multiwell_mf6", method=method):
+            _check_multiwell_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+    for method in METHODS:
+        with subtests.test("mixed_reaches_mf6", method=method):
+            _check_mixed_reaches_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+
+
+def _check_reach_transport_mf6(method, pinned_mf6, solver_device, tmp_path):
     from examples import refined_mf6 as mf
 
     case, package, values = mf.routed(method, solver_device)
@@ -377,8 +465,7 @@ def test_reach_transport_mf6(method, pinned_mf6, solver_device, tmp_path):
         np.testing.assert_allclose(dw, ref, atol=1.0e-8, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_multiwell_mf6(method, pinned_mf6, solver_device, tmp_path):
+def _check_multiwell_mf6(method, pinned_mf6, solver_device, tmp_path):
     from functools import partial
 
     from DARCY_WARP_PACKAGE.validation.refined_cases import regional
@@ -394,8 +481,7 @@ def test_multiwell_mf6(method, pinned_mf6, solver_device, tmp_path):
     assert result["energy_error"] < 1.0e-6
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_seepage_dispersion(method, solver_device):
+def _check_seepage_dispersion(method, solver_device):
     _grid, _x, _y, w = corridor(method, solver_device, 1.0)
     options = {"device": solver_device, "time_unit_seconds": DAY, "advection": "muscl"}
     a = DarcyTransport(w, 0.3, 0.0, dispersivities_m=(1.0, 0.25), **options)
@@ -410,8 +496,18 @@ def test_seepage_dispersion(method, solver_device):
     np.testing.assert_allclose(a.concentration, b.concentration, atol=1.0e-11, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_recharge_mf6(method, pinned_mf6, solver_device, tmp_path):
+def test_recharge_mf6(subtests, pinned_mf6, solver_device, tmp_path_factory):
+    for method in METHODS:
+        with subtests.test(method=method):
+            _check_recharge_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+
+
+def _check_recharge_mf6(method, pinned_mf6, solver_device, tmp_path):
     from examples.refined_mf6 import recharge_reference
 
     reference = recharge_reference(method, 10.0, 8, tmp_path, pinned_mf6)
@@ -419,8 +515,7 @@ def test_recharge_mf6(method, pinned_mf6, solver_device, tmp_path):
     np.testing.assert_allclose(values, reference, atol=1.0e-8, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", METHODS)
-def test_mixed_reaches_mf6(method, pinned_mf6, solver_device, tmp_path):
+def _check_mixed_reaches_mf6(method, pinned_mf6, solver_device, tmp_path):
     from examples import refined_mf6 as mf
 
     case, package, dw = mf.routed(method, solver_device, mixed=True)

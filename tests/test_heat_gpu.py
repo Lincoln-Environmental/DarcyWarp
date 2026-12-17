@@ -55,9 +55,14 @@ def history(scheme, device, method, graph):
     return model, np.stack(results)
 
 
-@pytest.mark.parametrize("scheme", ["upwind", "tvd", "mf6_tvd"])
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_resident_eager_and_graph_match_reference(scheme, device):
+def test_resident_eager_and_graph_match_reference(subtests):
+    for device in ["cpu", "cuda"]:
+        for scheme in ["upwind", "tvd", "mf6_tvd"]:
+            with subtests.test(device=device, scheme=scheme):
+                _check_resident_eager_and_graph_match_reference(scheme, device)
+
+
+def _check_resident_eager_and_graph_match_reference(scheme, device):
     if device == "cuda" and not wp.is_cuda_available():
         pytest.skip("CUDA unavailable")
     cpu, expected = history(scheme, "cpu", "auto", False)
@@ -73,7 +78,14 @@ def test_resident_eager_and_graph_match_reference(scheme, device):
         np.testing.assert_allclose(actual, expected, atol=1.0e-8, rtol=0)
 
 
-def test_iteration_limit_rollback_and_replay():
+def test_solver_failure_and_masked_cells(subtests):
+    with subtests.test("iteration_limit_rollback_and_replay"):
+        _check_iteration_limit_rollback_and_replay()
+    with subtests.test("one_cell_breakdown_and_masked_scalar_rates"):
+        _check_one_cell_breakdown_and_masked_scalar_rates()
+
+
+def _check_iteration_limit_rollback_and_replay():
     grid = StructuredGrid3D(13, 1, 1, x_faces=np.arange(14))
     properties = HeatProperties(0.3)
     with pytest.raises(ValueError, match="linear_solver"):
@@ -95,7 +107,7 @@ def test_iteration_limit_rollback_and_replay():
     np.testing.assert_array_equal(model.temperature, expected)
 
 
-def test_one_cell_breakdown_and_masked_scalar_rates():
+def _check_one_cell_breakdown_and_masked_scalar_rates():
     grid = StructuredGrid3D(1, 1, 1)
     props = HeatProperties(0.3)
     model = HeatSolver(grid, props, 0.0, linear_solver="resident")

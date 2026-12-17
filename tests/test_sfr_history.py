@@ -31,10 +31,49 @@ def build_history_model(*, solver_device, package, initial):
     return model
 
 
-@pytest.mark.parametrize('transient', [False, True])
-@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
-@pytest.mark.parametrize('initial_head', [10.5, 8.0])
-def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mode, initial_head):
+def test_connected_and_floating_streams(subtests, solver_device):
+    for initial_head in [10.5, 8.0]:
+        for acceptance_mode in ["device", "independent"]:
+            for transient in [False, True]:
+                with subtests.test(
+                    "stream_can_ground_an_aquifer",
+                    initial_head=initial_head,
+                    acceptance_mode=acceptance_mode,
+                    transient=transient,
+                ):
+                    _check_stream_can_ground_an_aquifer(
+                        solver_device=solver_device,
+                        transient=transient,
+                        acceptance_mode=acceptance_mode,
+                        initial_head=initial_head,
+                    )
+    for guess in [8.01, 8.03, 8.05]:
+        for acceptance_mode in ["device", "independent"]:
+            with subtests.test(
+                "internal_stream_recirculation_does_not_ground_cell",
+                guess=guess,
+                acceptance_mode=acceptance_mode,
+            ):
+                _check_internal_stream_recirculation_does_not_ground_cell(
+                    solver_device=solver_device,
+                    acceptance_mode=acceptance_mode,
+                    guess=guess,
+                )
+    for acceptance_mode in ["device", "independent"]:
+        with subtests.test(
+            "streams_share_one_floating_groundwater_datum",
+            acceptance_mode=acceptance_mode,
+        ):
+            _check_streams_share_one_floating_groundwater_datum(
+                solver_device=solver_device, acceptance_mode=acceptance_mode
+            )
+    with subtests.test("routed_restraint_resolves_weak_external_exchange"):
+        _check_routed_restraint_resolves_weak_external_exchange(
+            solver_device=solver_device
+        )
+
+
+def _check_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mode, initial_head):
     """Balance a groundwater source through the only physical outlet, an SFR reach.
 
     :param solver_device: Warp backend identifier.
@@ -72,9 +111,7 @@ def test_stream_can_ground_an_aquifer(*, solver_device, transient, acceptance_mo
     assert solved.outflow[0] == pytest.approx(inflow + source, abs=1.e-9)
 
 
-@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
-@pytest.mark.parametrize('guess', [8.01, 8.03, 8.05])
-def test_internal_stream_recirculation_does_not_ground_cell(*, solver_device, acceptance_mode, guess):
+def _check_internal_stream_recirculation_does_not_ground_cell(*, solver_device, acceptance_mode, guess):
     """Preserve the groundwater datum when all stream discharge returns to its source cell.
 
     :param solver_device: Warp execution backend.
@@ -108,8 +145,7 @@ def test_internal_stream_recirculation_does_not_ground_cell(*, solver_device, ac
     np.testing.assert_array_equal(stream.outlet, [0., 0.])
 
 
-@pytest.mark.parametrize("acceptance_mode", ["device", "independent"])
-def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptance_mode):
+def _check_streams_share_one_floating_groundwater_datum(*, solver_device, acceptance_mode):
     """Two opposing stream routes exchange groundwater without fixing its mean head."""
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
@@ -150,7 +186,7 @@ def test_streams_share_one_floating_groundwater_datum(*, solver_device, acceptan
     assert not incompatible["independent_accepted"]
 
 
-def test_routed_restraint_resolves_weak_external_exchange(*, solver_device):
+def _check_routed_restraint_resolves_weak_external_exchange(*, solver_device):
     """Resolve an absolute SFR datum even when the bed has very low conductance."""
     from DARCY_WARP_PACKAGE.physics.sfr import sfr_routed_restraint
 
@@ -167,9 +203,22 @@ def test_routed_restraint_resolves_weak_external_exchange(*, solver_device):
     np.testing.assert_allclose(result.component_exchange_response, [[6e-13]], rtol=1e-10, atol=0.)
 
 
-@pytest.mark.parametrize('use_graph', [True, False])
-@pytest.mark.parametrize('native_reference', [False, True])
-def test_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):
+def test_sfr_resident_history_and_restart(
+    subtests, solver_device, request, tmp_path_factory
+):
+    for native_reference in [False, True]:
+        for use_graph in [True, False]:
+            with subtests.test(native_reference=native_reference, use_graph=use_graph):
+                _check_sfr_resident_history_and_restart(
+                    solver_device=solver_device,
+                    use_graph=use_graph,
+                    native_reference=native_reference,
+                    request=request,
+                    tmp_path=tmp_path_factory.mktemp("model"),
+                )
+
+
+def _check_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):
     """Compare individual, contiguous, split and restarted resident histories.
 
     :param solver_device: Warp backend identifier.
@@ -286,7 +335,23 @@ def compare_native_history(*, executable, directory, package, durations, setting
             np.testing.assert_allclose(getattr(routed, name), sign * comparison['q'], atol=1.e-7, rtol=0.)
 
 
-def test_sfr_restart_and_rejected_timestep(*, solver_device):
+def test_resident_restart_and_rollback(subtests, solver_device, monkeypatch):
+    with subtests.test("sfr_restart_and_rejected_timestep"):
+        _check_sfr_restart_and_rejected_timestep(solver_device=solver_device)
+    with subtests.test("sfr_failed_resident_step_retains_previous_network_state"):
+        _check_sfr_failed_resident_step_retains_previous_network_state(
+            solver_device=solver_device
+        )
+    with (
+        subtests.test("periodic_sfr_verification_failure_rolls_back"),
+        monkeypatch.context() as patch,
+    ):
+        _check_periodic_sfr_verification_failure_rolls_back(
+            solver_device=solver_device, monkeypatch=patch
+        )
+
+
+def _check_sfr_restart_and_rejected_timestep(*, solver_device):
     """Restore accepted endpoint state and repeat a previously accepted step.
 
     :param solver_device: Warp CPU or CUDA fixture device.
@@ -341,8 +406,24 @@ def test_sfr_restart_and_rejected_timestep(*, solver_device):
                                    accepted['sfr_results'][0].outflow, atol=1.e-12, rtol=0.)
 
 
-@pytest.mark.parametrize('mode', ['device', 'independent', 'periodic'])
-def test_exact_dry_stream_accepts_zero_absolute_tolerance(*, solver_device, mode):
+def test_dry_stream_and_acceptance_modes(subtests, solver_device, monkeypatch):
+    for mode in ["device", "independent", "periodic"]:
+        with subtests.test(
+            "exact_dry_stream_accepts_zero_absolute_tolerance", mode=mode
+        ):
+            _check_exact_dry_stream_accepts_zero_absolute_tolerance(
+                solver_device=solver_device, mode=mode
+            )
+    with subtests.test("sfr_acceptance_modes"):
+        _check_sfr_acceptance_modes(solver_device=solver_device)
+    with (
+        subtests.test("confined_storage_skips_setup_physical_reference"),
+        monkeypatch.context() as patch,
+    ):
+        _check_confined_storage_skips_setup_physical_reference(monkeypatch=patch)
+
+
+def _check_exact_dry_stream_accepts_zero_absolute_tolerance(*, solver_device, mode):
     """Accept exactly balanced zero-flow stream and groundwater equations.
 
     :param solver_device: Warp execution backend.
@@ -360,7 +441,7 @@ def test_exact_dry_stream_accepts_zero_absolute_tolerance(*, solver_device, mode
     assert info['physical_acceptance']['sfr_physical_acceptance'][0]['continuity_scaled_rms'] == 0.
 
 
-def test_sfr_failed_resident_step_retains_previous_network_state(*, solver_device):
+def _check_sfr_failed_resident_step_retains_previous_network_state(*, solver_device):
     """Reject a resident reach failure and preserve accepted network identity.
 
     :param solver_device: Warp CPU or CUDA backend fixture.
@@ -390,7 +471,7 @@ def test_sfr_failed_resident_step_retains_previous_network_state(*, solver_devic
         np.testing.assert_array_equal(model.sfr_state()[0].downstream, original.initial_state().downstream)
 
 
-def test_sfr_acceptance_modes(*, solver_device):
+def _check_sfr_acceptance_modes(*, solver_device):
     """Verify periodic and independent histories against the default device history.
 
     :param solver_device: Warp CPU or CUDA fixture.
@@ -422,7 +503,7 @@ def test_sfr_acceptance_modes(*, solver_device):
                 np.testing.assert_array_equal(heads, expected)
 
 
-def test_confined_storage_skips_setup_physical_reference(*, monkeypatch):
+def _check_confined_storage_skips_setup_physical_reference(*, monkeypatch):
     """Avoid a duplicate complete CPU residual on a storage-grounded timestep.
 
     :param monkeypatch: Patches the independent evaluator to detect attempted calls.
@@ -446,7 +527,7 @@ def test_confined_storage_skips_setup_physical_reference(*, monkeypatch):
     assert info['converged'] and not info['independent_audit_performed']
 
 
-def test_periodic_sfr_verification_failure_rolls_back(*, solver_device, monkeypatch):
+def _check_periodic_sfr_verification_failure_rolls_back(*, solver_device, monkeypatch):
     """Prevent a failed scheduled verification from advancing either physical state.
 
     :param solver_device: Warp CPU or CUDA fixture.
@@ -482,8 +563,17 @@ def test_periodic_sfr_verification_failure_rolls_back(*, solver_device, monkeypa
                                      info['periods'][0]['sfr_results'][0].outflow)
 
 
-@pytest.mark.parametrize('field', ['exchange', 'storage', 'courant', 'connection', 'groundwater'])
-def test_corrupted_device_stream_endpoint_is_rejected(*, solver_device, field, monkeypatch):
+def test_corrupted_device_stream_endpoint_is_rejected(
+    subtests, solver_device, monkeypatch
+):
+    for field in ["exchange", "storage", "courant", "connection", "groundwater"]:
+        with subtests.test(field=field), monkeypatch.context() as patch:
+            _check_corrupted_device_stream_endpoint_is_rejected(
+                solver_device=solver_device, field=field, monkeypatch=patch
+            )
+
+
+def _check_corrupted_device_stream_endpoint_is_rejected(*, solver_device, field, monkeypatch):
     """Reject corrupted device outputs during production physical acceptance.
 
     :param solver_device: Warp CPU or CUDA fixture.
@@ -529,7 +619,24 @@ def test_corrupted_device_stream_endpoint_is_rejected(*, solver_device, field, m
         assert model._sfr_states == {}
 
 
-def test_tabular_depth_dry_start_fallback():
+def test_tabular_rating_inversion(subtests, solver_device):
+    with subtests.test("tabular_depth_dry_start_fallback"):
+        _check_tabular_depth_dry_start_fallback()
+    for iterations in [2, 100]:
+        for acceptance_mode in ["device", "independent"]:
+            with subtests.test(
+                "public_tabular_inversion_convergence",
+                iterations=iterations,
+                acceptance_mode=acceptance_mode,
+            ):
+                _check_public_tabular_inversion_convergence(
+                    solver_device=solver_device,
+                    acceptance_mode=acceptance_mode,
+                    iterations=iterations,
+                )
+
+
+def _check_tabular_depth_dry_start_fallback():
     """Check native Manning continuity when the dry-start derivative vanishes.
 
     :return: None.
@@ -543,9 +650,7 @@ def test_tabular_depth_dry_start_fallback():
     np.testing.assert_allclose(manning_flow(depth=depth, reach=reach), target, atol=1.e-9, rtol=0.)
 
 
-@pytest.mark.parametrize('acceptance_mode', ['device', 'independent'])
-@pytest.mark.parametrize('iterations', [2, 100])
-def test_public_tabular_inversion_convergence(*, solver_device, acceptance_mode, iterations):
+def _check_public_tabular_inversion_convergence(*, solver_device, acceptance_mode, iterations):
     """Require Manning continuity through the public coupled solver.
 
     :param solver_device: Warp execution device.
@@ -568,8 +673,23 @@ def test_public_tabular_inversion_convergence(*, solver_device, acceptance_mode,
         assert manning_flow(depth=depth, reach=reach) == pytest.approx(2.5, abs=1.e-9)
 
 
-@pytest.mark.parametrize('iteration_options', [(1, 100), (100, 1)])
-def test_sfr_transient_rejects_iteration_exhaustion(*, iteration_options):
+def test_transient_continuity_and_courant_limits(subtests):
+    for iteration_options in [(1, 100), (100, 1)]:
+        with subtests.test(
+            "sfr_transient_rejects_iteration_exhaustion",
+            iteration_options=iteration_options,
+        ):
+            _check_sfr_transient_rejects_iteration_exhaustion(
+                iteration_options=iteration_options
+            )
+    with subtests.test("zero_outflow_cannot_hide_transient_continuity_residual"):
+        _check_zero_outflow_cannot_hide_transient_continuity_residual()
+    for dt in [0.5, 40.0]:
+        with subtests.test("storage_release_both_courant_branches", dt=dt):
+            _check_storage_release_both_courant_branches(dt=dt)
+
+
+def _check_sfr_transient_rejects_iteration_exhaustion(*, iteration_options):
     """Reject independent exhaustion of the discharge and exchange iterations.
 
     :param iteration_options: Native discharge and exchange iteration limits.
@@ -584,7 +704,7 @@ def test_sfr_transient_rejects_iteration_exhaustion(*, iteration_options):
             depth_tolerance=1.e-10, max_iterations=max_iterations, max_picard=max_picard)
 
 
-def test_zero_outflow_cannot_hide_transient_continuity_residual():
+def _check_zero_outflow_cannot_hide_transient_continuity_residual():
     """Reject a dry step whose discrete storage demand exceeds its supply.
 
     :return: None.
@@ -597,8 +717,7 @@ def test_zero_outflow_cannot_hide_transient_continuity_residual():
             depth_tolerance=1.e-10, max_iterations=100, max_picard=100)
 
 
-@pytest.mark.parametrize('dt', [0.5, 40.])
-def test_storage_release_both_courant_branches(*, dt):
+def _check_storage_release_both_courant_branches(*, dt):
     """Verify numerical storage release independently under both temporal schemes.
 
     :param dt: Small or large step for the same hydraulic geometry.
@@ -624,8 +743,23 @@ def test_storage_release_both_courant_branches(*, dt):
     assert flow_difference == pytest.approx(release, abs=1.e-10)
 
 
-@pytest.mark.parametrize('rates', [(0., 0.), (2., 3.), (2., 8.)])
-def test_diversion_only_routes_conserve_external_outflow(*, solver_device, rates):
+def test_diversions_supply_and_shared_cells(subtests, solver_device):
+    for rates in [(0.0, 0.0), (2.0, 3.0), (2.0, 8.0)]:
+        with subtests.test(
+            "diversion_only_routes_conserve_external_outflow", rates=rates
+        ):
+            _check_diversion_only_routes_conserve_external_outflow(
+                solver_device=solver_device, rates=rates
+            )
+    with subtests.test("surface_water_sinks_follow_native_supply_order"):
+        _check_surface_water_sinks_follow_native_supply_order(
+            solver_device=solver_device
+        )
+    with subtests.test("sparse_exchange_shared_cells_status_change_and_remap"):
+        _check_sparse_exchange_shared_cells_status_change_and_remap(solver_device)
+
+
+def _check_diversion_only_routes_conserve_external_outflow(*, solver_device, rates):
     """Conserve the released flow when a source has only diversion edges.
 
     :param solver_device: Warp CPU or CUDA backend fixture.
@@ -675,7 +809,7 @@ def test_native_sfr2_trailing_wave_initialization(*, solver_device):
     np.testing.assert_array_equal(flags[0], [[0, 1], [3, 0], [0, 0], [0, 0]])
 
 
-def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
+def _check_surface_water_sinks_follow_native_supply_order(*, solver_device):
     """Check runoff priority, fully limited evaporation and a dry endpoint.
 
     :param solver_device: Warp CPU or CUDA backend fixture.
@@ -700,7 +834,7 @@ def test_surface_water_sinks_follow_native_supply_order(*, solver_device):
     assert audit['accepted']
 
 
-def test_sparse_exchange_shared_cells_status_change_and_remap(solver_device):
+def _check_sparse_exchange_shared_cells_status_change_and_remap(solver_device):
     """Keep signed and gross rates across coincident packages and network replacement."""
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 

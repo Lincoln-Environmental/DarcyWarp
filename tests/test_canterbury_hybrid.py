@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from benchmark_results.canterbury_hybrid.explore import novel
 from benchmark_results.canterbury_hybrid.fields import Cells, Pilots, split
@@ -11,7 +10,17 @@ from benchmark_results.canterbury_hybrid.hydraulics import case_data, study
 from benchmark_results.canterbury_hybrid.optimise import adaptive_weight, aggregate
 
 
-def test_spatial_holdout():
+def test_spatial_projection_and_interpolation(subtests):
+    with subtests.test("spatial_holdout"):
+        _check_spatial_holdout()
+    with subtests.test("graph_and_projection"):
+        _check_graph_and_projection()
+    for kind in ["original", "fine", "cells"]:
+        with subtests.test("interpolation_transpose", kind=kind):
+            _check_interpolation_transpose(kind)
+
+
+def _check_spatial_holdout():
     c = case_data()
     _, xy, _, _, test = split(c)
     assert (test.sum(), len(test)) == (365, 1826)
@@ -20,7 +29,7 @@ def test_spatial_holdout():
     np.testing.assert_array_equal(split(c)[-1], test)
 
 
-def test_graph_and_projection():
+def _check_graph_and_projection():
     m = Pilots(case_data(), "fine")
     assert m.n == 1012
     x = m.start("tilt")
@@ -40,8 +49,7 @@ def test_graph_and_projection():
     np.testing.assert_allclose(g @ x, 2 * value)
 
 
-@pytest.mark.parametrize("kind", ["original", "fine", "cells"])
-def test_interpolation_transpose(kind):
+def _check_interpolation_transpose(kind):
     c = SimpleNamespace(active=np.ones((64, 96), int))
     c.active[:20, :20] = 0
     m = Cells(c) if kind == "cells" else Pilots(c, kind)
@@ -56,7 +64,16 @@ def test_interpolation_transpose(kind):
     np.testing.assert_allclose(fd, right, rtol=1.0e-6)
 
 
-def test_prediction_distribution():
+def test_prediction_and_draw_budget(subtests):
+    with subtests.test("prediction_distribution"):
+        _check_prediction_distribution()
+    with subtests.test("probe_uses_original_cost_and_charges_budget"):
+        _check_probe_uses_original_cost_and_charges_budget()
+    with subtests.test("saved_budgets_and_paired_draws"):
+        _check_saved_budgets_and_paired_draws()
+
+
+def _check_prediction_distribution():
     from benchmark_results.canterbury_hybrid.score import forecast
 
     x = np.ones((16, 5))
@@ -66,7 +83,7 @@ def test_prediction_distribution():
     assert s["latent_crps"] == 0 and s["coverage"] == 1
 
 
-def test_probe_uses_original_cost_and_charges_budget():
+def _check_probe_uses_original_cost_and_charges_budget():
     from benchmark_results.canterbury_hybrid.explore import probe
     from benchmark_results.canterbury_hybrid.optimise import Limits, Run
 
@@ -96,7 +113,7 @@ def test_probe_uses_original_cost_and_charges_budget():
     np.testing.assert_allclose(z, [3.0, 3.0], atol=1.0e-10, rtol=0.0)
 
 
-def test_saved_budgets_and_paired_draws():
+def _check_saved_budgets_and_paired_draws():
     import pandas as pd
 
     from benchmark_results.canterbury_hybrid.hydraulics import ROOT

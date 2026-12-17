@@ -14,7 +14,23 @@ from DARCY_WARP_PACKAGE.physics.sfr2_eight_point import (
 )
 
 
-def test_native_sfr2_column_wave_interactions(*, solver_device, tmp_path):
+def test_unsaturated_wave_storage(subtests, solver_device, tmp_path_factory):
+    with subtests.test("native_sfr2_column_wave_interactions"):
+        _check_native_sfr2_column_wave_interactions(
+            solver_device=solver_device,
+            tmp_path=tmp_path_factory.mktemp("model"),
+        )
+    with subtests.test("sfr2_rising_water_table_releases_stored_water"):
+        _check_sfr2_rising_water_table_releases_stored_water(
+            solver_device=solver_device
+        )
+    with subtests.test("sfr2_tabulated_section_allocates_legacy_infiltration"):
+        _check_sfr2_tabulated_section_allocates_legacy_infiltration(
+            solver_device=solver_device
+        )
+
+
+def _check_native_sfr2_column_wave_interactions(*, solver_device, tmp_path):
     """Use the NWT UZFLOW oracle across wetting, recession and wave merging."""
     receipt_path = (Path(__file__).resolve().parents[1] / "benchmark_results/sfr_mf662_audit"
                     / "sfr2_native_wave_columns.json")
@@ -42,7 +58,7 @@ def test_native_sfr2_column_wave_interactions(*, solver_device, tmp_path):
         previous = trial
 
 
-def test_sfr2_rising_water_table_releases_stored_water(*, solver_device):
+def _check_sfr2_rising_water_table_releases_stored_water(*, solver_device):
     """Confirm the moving-water-table term with an initially uniform wet profile."""
     settings = dict(residual=.1, saturated=.3, conductivity=.015625, exponent=3.5, trailing=10, area=2.)
     previous = initialize_wave_columns(depth=[1.], residual=.1, capacity=40)
@@ -56,7 +72,7 @@ def test_sfr2_rising_water_table_releases_stored_water(*, solver_device):
     np.testing.assert_array_equal(connected.storage, [0.])
 
 
-def test_sfr2_tabulated_section_allocates_legacy_infiltration(*, solver_device):
+def _check_sfr2_tabulated_section_allocates_legacy_infiltration(*, solver_device):
     """Use the Sfr2weltab cross section and unchanged native compartment routines."""
     widths = eight_point_compartments(stations=[0., 2., 4., 6., 8., 10., 12., 14.],
         elevations=[6., 4.5, 3.5, 0., .3, 3.5, 4.5, 6.], compartments=5, device=solver_device)

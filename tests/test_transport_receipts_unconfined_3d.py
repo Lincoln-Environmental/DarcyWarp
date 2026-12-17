@@ -6,7 +6,21 @@ import pytest
 from test_transport_receipts import model_3d
 
 
-def test_npf_receipt_uses_accepted_upstream_saturation_and_not_saturated_faces():
+def test_saturation_and_storage_laws(subtests):
+    with subtests.test(
+        "npf_receipt_uses_accepted_upstream_saturation_and_not_saturated_faces"
+    ):
+        _check_npf_receipt_uses_accepted_upstream_saturation_and_not_saturated_faces()
+    with subtests.test("npf_variable_column_geometry_and_nonlinear_storage_history"):
+        _check_npf_variable_column_geometry_and_nonlinear_storage_history()
+    for mode in ["secant_sy", "phreatic_sy", "confined_volume"]:
+        with subtests.test(
+            "legacy_unconfined_receipt_preserves_the_selected_storage_law", mode=mode
+        ):
+            _check_legacy_unconfined_receipt_preserves_the_selected_storage_law(mode)
+
+
+def _check_npf_receipt_uses_accepted_upstream_saturation_and_not_saturated_faces():
     shape = (1, 1, 3)
     fixed = np.array([[[1, 0, 1]]], dtype=np.int32)
     initial = np.array([[[0.8, 0.5, 0.2]]])
@@ -30,7 +44,7 @@ def test_npf_receipt_uses_accepted_upstream_saturation_and_not_saturated_faces()
         )
 
 
-def test_npf_variable_column_geometry_and_nonlinear_storage_history():
+def _check_npf_variable_column_geometry_and_nonlinear_storage_history():
     interfaces = np.array([[[2.1, 2.0, 1.8]], [[1.0, 0.8, 0.7]], [[0.0, -0.2, -0.3]]])
     shape = (2, 1, 3)
     fixed = np.zeros(shape, dtype=np.int32)
@@ -71,7 +85,18 @@ def test_npf_variable_column_geometry_and_nonlinear_storage_history():
             np.testing.assert_array_equal(receipt.storage_uptake_rate[fixed != 0], 0.0)
 
 
-def test_pass_through_connection_is_recorded_once_and_keeps_its_endpoints():
+def test_vertical_connections_and_activation(subtests):
+    with subtests.test(
+        "pass_through_connection_is_recorded_once_and_keeps_its_endpoints"
+    ):
+        _check_pass_through_connection_is_recorded_once_and_keeps_its_endpoints()
+    with subtests.test(
+        "npf_dry_activation_and_changed_chd_keep_physical_start_geometry"
+    ):
+        _check_npf_dry_activation_and_changed_chd_keep_physical_start_geometry()
+
+
+def _check_pass_through_connection_is_recorded_once_and_keeps_its_endpoints():
     shape = (3, 1, 1)
     interfaces = np.array([3.0, 2.0, 1.0, 0.0])[:, None, None]
     active = np.array([1, 0, 1], dtype=np.int32).reshape(shape)
@@ -102,8 +127,7 @@ def test_pass_through_connection_is_recorded_once_and_keeps_its_endpoints():
         np.testing.assert_array_equal(receipt.cell_residual_rate, 0.0)
 
 
-@pytest.mark.parametrize("mode", ["secant_sy", "phreatic_sy", "confined_volume"])
-def test_legacy_unconfined_receipt_preserves_the_selected_storage_law(mode):
+def _check_legacy_unconfined_receipt_preserves_the_selected_storage_law(mode):
     shape = (1, 2, 3)
     initial = np.full(shape, 0.3)
     storage = (
@@ -143,7 +167,16 @@ def test_legacy_unconfined_receipt_preserves_the_selected_storage_law(mode):
         np.testing.assert_allclose(receipt.saturated_thickness_end, head, atol=0.0)
 
 
-def test_reduced_pump_evt_drain_and_river_use_applied_entry_rates():
+def test_applied_rates_and_stream_history(subtests):
+    with subtests.test("reduced_pump_evt_drain_and_river_use_applied_entry_rates"):
+        _check_reduced_pump_evt_drain_and_river_use_applied_entry_rates()
+    with subtests.test("sfr_preserves_opposing_reaches_and_channel_capture_metadata"):
+        _check_sfr_preserves_opposing_reaches_and_channel_capture_metadata()
+    with subtests.test("sfr_history_receipts_keep_each_periods_applied_reach_exchange"):
+        _check_sfr_history_receipts_keep_each_periods_applied_reach_exchange()
+
+
+def _check_reduced_pump_evt_drain_and_river_use_applied_entry_rates():
     cell = (0, 0, 0)
     interfaces = np.array([1.0, 0.0])[:, None, None]
     with model_3d(
@@ -172,7 +205,7 @@ def test_reduced_pump_evt_drain_and_river_use_applied_entry_rates():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=2e-9)
 
 
-def test_sfr_preserves_opposing_reaches_and_channel_capture_metadata():
+def _check_sfr_preserves_opposing_reaches_and_channel_capture_metadata():
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
 
     reaches = tuple(
@@ -218,7 +251,7 @@ def test_sfr_preserves_opposing_reaches_and_channel_capture_metadata():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=2e-9)
 
 
-def test_npf_dry_activation_and_changed_chd_keep_physical_start_geometry():
+def _check_npf_dry_activation_and_changed_chd_keep_physical_start_geometry():
     shape = (1, 1, 2)
     fixed = np.array([[[1, 0]]], dtype=np.int32)
     initial = np.zeros(shape)
@@ -247,7 +280,7 @@ def test_npf_dry_activation_and_changed_chd_keep_physical_start_geometry():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=2e-8)
 
 
-def test_sfr_history_receipts_keep_each_periods_applied_reach_exchange():
+def _check_sfr_history_receipts_keep_each_periods_applied_reach_exchange():
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
 
     reach = Reach(

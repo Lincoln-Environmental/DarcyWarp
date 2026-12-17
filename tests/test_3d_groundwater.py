@@ -165,8 +165,17 @@ def test_npf_sparse_recovery_uses_solve_device(*, solver_device, monkeypatch, cu
         assert reason in attempts[0]['linear_fallback_reason']
 
 
-@pytest.mark.parametrize("axis", [0, 1, 2], ids=["vertical", "north-south", "east-west"])
-def test_directional_series_faces_and_flux(solver_device, axis):
+def test_intercell_conductance(subtests, solver_device):
+    for axis in [0, 1, 2]:
+        with subtests.test("directional_series_faces_and_flux", axis=axis):
+            _check_directional_series_faces_and_flux(solver_device, axis)
+    with subtests.test("layered_vertical_resistance_uses_both_half_thicknesses"):
+        _check_layered_vertical_resistance_uses_both_half_thicknesses(solver_device)
+    with subtests.test("confined_faces_survive_formulation_changes"):
+        _check_confined_faces_survive_formulation_changes(solver_device)
+
+
+def _check_directional_series_faces_and_flux(solver_device, axis):
     shape = [1, 1, 1]
     shape[axis] = 3
     shape = tuple(shape)
@@ -190,7 +199,7 @@ def test_directional_series_faces_and_flux(solver_device, axis):
         assert info["budget"]["chd_outflow"] == pytest.approx(flow, rel=1e-8)
 
 
-def test_layered_vertical_resistance_uses_both_half_thicknesses(solver_device):
+def _check_layered_vertical_resistance_uses_both_half_thicknesses(solver_device):
     shape = (3, 1, 1)
     interfaces = np.array([12., 10., 7., 1.]).reshape(4, 1, 1)
     kz = np.array([1., 3., 2.]).reshape(shape)
@@ -206,7 +215,22 @@ def test_layered_vertical_resistance_uses_both_half_thicknesses(solver_device):
         assert info["chd_budget"]["chd_outflow"] == pytest.approx(flow, rel=1e-8)
 
 
-def test_surface_recharge_uses_highest_eligible_column_and_area_once(solver_device):
+def test_well_and_recharge_rates(subtests, solver_device):
+    with subtests.test("surface_recharge_uses_highest_eligible_column_and_area_once"):
+        _check_surface_recharge_uses_highest_eligible_column_and_area_once(
+            solver_device
+        )
+    with subtests.test("well_replacement_preserves_raw_rates_on_nonunit_cells"):
+        _check_well_replacement_preserves_raw_rates_on_nonunit_cells(solver_device)
+    with subtests.test(
+        "opposing_wells_do_not_relax_head_acceptance_or_disappear_from_budgets"
+    ):
+        _check_opposing_wells_do_not_relax_head_acceptance_or_disappear_from_budgets(
+            solver_device
+        )
+
+
+def _check_surface_recharge_uses_highest_eligible_column_and_area_once(solver_device):
     shape = (2, 1, 5)
     active = np.array([[[1, 0, 0, 0, 1]], [[0, 0, 1, 0, 1]]])
     fixed = np.zeros(shape, dtype=int)
@@ -223,7 +247,7 @@ def test_surface_recharge_uses_highest_eligible_column_and_area_once(solver_devi
         assert info["source_budgets"]["recharge"] == {"inflow": 1.5, "outflow": 3., "net": -1.5}
 
 
-def test_well_replacement_preserves_raw_rates_on_nonunit_cells(solver_device):
+def _check_well_replacement_preserves_raw_rates_on_nonunit_cells(solver_device):
     shape = (1, 1, 2)
     raw = np.array([[[0., 4.]]])
     # Cx = K*dy*dz/dx = 6. Pumping is volumetric and is never scaled by this face area.
@@ -239,7 +263,7 @@ def test_well_replacement_preserves_raw_rates_on_nonunit_cells(solver_device):
             assert info["source_budgets"]["wel"]["net"] == rate
 
 
-def test_opposing_wells_do_not_relax_head_acceptance_or_disappear_from_budgets(solver_device):
+def _check_opposing_wells_do_not_relax_head_acceptance_or_disappear_from_budgets(solver_device):
     # The well rates cancel in this cell's equation. Its only active boundary
     # is a weak GHB at 5 m, so an initial 6 m head must be corrected.
     rates = [-1.e9, 1.e9]
@@ -253,11 +277,30 @@ def test_opposing_wells_do_not_relax_head_acceptance_or_disappear_from_budgets(s
         np.testing.assert_array_equal(model.accepted_wel_rates(head=head, info=info), rates)
 
 
-@pytest.mark.parametrize(("package", "external_head", "expected_head", "expected_outflow"), [
-    ("drn", 0., 0., 0.), ("drn", 7., 3., 4.),
-    ("riv", -4., 0., -4.), ("riv", 6., 4., 2.),
-], ids=["drain-closed", "drain-open", "river-below-bed", "river-gaining"])
-def test_package_piecewise_roots(solver_device, package, external_head, expected_head, expected_outflow):
+def test_river_and_drain_fluxes(subtests, solver_device):
+    for package, external_head, expected_head, expected_outflow in [
+        ("drn", 0.0, 0.0, 0.0),
+        ("drn", 7.0, 3.0, 4.0),
+        ("riv", -4.0, 0.0, -4.0),
+        ("riv", 6.0, 4.0, 2.0),
+    ]:
+        with subtests.test(
+            "package_piecewise_roots",
+            package=package,
+            external_head=external_head,
+            expected_head=expected_head,
+            expected_outflow=expected_outflow,
+        ):
+            _check_package_piecewise_roots(
+                solver_device, package, external_head, expected_head, expected_outflow
+            )
+    with subtests.test("opposing_river_reaches_retain_individual_exchange"):
+        _check_opposing_river_reaches_retain_individual_exchange(solver_device)
+    with subtests.test("dry_face_cannot_share_a_strong_boundary_restraint"):
+        _check_dry_face_cannot_share_a_strong_boundary_restraint(solver_device)
+
+
+def _check_package_piecewise_roots(solver_device, package, external_head, expected_head, expected_outflow):
     # GHB C=1, DRN C=2 and elevation=1, or RIV C=2, stage=3, bottom=1.
     fields = {"drn_entries": [(CELL, 2., 1.)]} if package == "drn" else {"riv_entries": [(CELL, 2., 3., 1.)]}
     with groundwater_model(solver_device, ghb_conductance=1., ghb_head=external_head, **fields) as model:
@@ -269,7 +312,7 @@ def test_package_piecewise_roots(solver_device, package, external_head, expected
         assert info[f"{package}_budget"]["net"] == pytest.approx(-expected_outflow, abs=1e-8)
 
 
-def test_opposing_river_reaches_retain_individual_exchange(solver_device):
+def _check_opposing_river_reaches_retain_individual_exchange(solver_device):
     with groundwater_model(solver_device, riv_entries=[(CELL, 2., 2., 0.), (CELL, 2., 4., 0.)]) as model:
         head, info = model.solve()
         assert info["converged"]
@@ -279,7 +322,7 @@ def test_opposing_river_reaches_retain_individual_exchange(solver_device):
         assert info["riv_budget"] == pytest.approx(dict(inflow=2., outflow=2., net=0.), abs=1e-8)
 
 
-def test_dry_face_cannot_share_a_strong_boundary_restraint(solver_device):
+def _check_dry_face_cannot_share_a_strong_boundary_restraint(solver_device):
     shape = (1, 1, 3)
     start = np.array([[[10., 9., 30.]]])
     k = np.full(shape, 100.)
@@ -308,7 +351,23 @@ def strip_problem(shape=(2, 12, 20)):
     return shape, fields, exact
 
 
-def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
+def test_multilevel_convergence(subtests, solver_device, record_property):
+    with subtests.test("saturated_fp64_fgmres_executes_multilevel_kcycle"):
+        _check_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device)
+    with subtests.test("mixed_kcycle_on_irregular_strips"):
+        _check_mixed_kcycle_on_irregular_strips(solver_device)
+    for graphs in (True, False):
+        with subtests.test(
+            "current_fp32_fgmres_executes_qualified_five_level_profile", graphs=graphs
+        ):
+            _check_current_fp32_fgmres_executes_qualified_five_level_profile(
+                solver_device, record_property, graphs
+            )
+    with subtests.test("direct_cartesian_fgmres_reaches_the_linear_strip_solution"):
+        _check_direct_cartesian_fgmres_reaches_the_linear_strip_solution(solver_device)
+
+
+def _check_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
     shape, fields, exact = strip_problem()
     controls = NPF662KCycleControls(levels=3, cached_line_factors=True,
         coefficient_state="saturated", preconditioner_precision="float64", cycle_kind="k")
@@ -326,7 +385,7 @@ def test_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
-def test_confined_faces_survive_formulation_changes(solver_device):
+def _check_confined_faces_survive_formulation_changes(solver_device):
     """A convertible trial must never overwrite the saturated face field."""
     shape, fields, exact = strip_problem(shape=(2, 3, 9))
     interfaces = np.broadcast_to(np.array([10., 2., 0.])[:, None, None], (3, 3, 9)).copy()
@@ -341,7 +400,7 @@ def test_confined_faces_survive_formulation_changes(solver_device):
                 np.testing.assert_allclose(head, exact, rtol=0., atol=1.e-6)
 
 
-def test_mixed_kcycle_on_irregular_strips(solver_device):
+def _check_mixed_kcycle_on_irregular_strips(solver_device):
     """Insulating cuts parallel to flow retain the exact linear head on every active strip."""
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 
@@ -360,8 +419,7 @@ def test_mixed_kcycle_on_irregular_strips(solver_device):
         np.testing.assert_allclose(head[active], exact[active], rtol=0., atol=1.e-6)
 
 
-@pytest.mark.parametrize("graphs", (True, False))
-def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
+def _check_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device, record_property, graphs):
     from working_tests.qualify_package_kcycle import options_for
 
     profile_path = Path(__file__).resolve().parents[1]/"working_tests"/"npf_ghb_five_level_controls.json"
@@ -413,7 +471,7 @@ def test_current_fp32_fgmres_executes_qualified_five_level_profile(solver_device
         record_property("maximum_head_error_m", float(np.max(np.abs(head-exact))))
 
 
-def test_direct_cartesian_fgmres_reaches_the_linear_strip_solution(solver_device):
+def _check_direct_cartesian_fgmres_reaches_the_linear_strip_solution(solver_device):
     shape, fields, exact = strip_problem()
     controls = NPF662KCycleControls(levels=3, cached_line_factors=True)
     with groundwater_model(solver_device, shape, formulation="legacy", **fields) as model:
@@ -424,7 +482,23 @@ def test_direct_cartesian_fgmres_reaches_the_linear_strip_solution(solver_device
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-7)
 
 
-def test_resident_history_conserves_scheduled_wells_recharge_and_storage(solver_device):
+def test_scheduled_boundary_history(subtests, solver_device):
+    with subtests.test(
+        "resident_history_conserves_scheduled_wells_recharge_and_storage"
+    ):
+        _check_resident_history_conserves_scheduled_wells_recharge_and_storage(
+            solver_device
+        )
+    with subtests.test("resident_drain_switches_on_and_off_after_the_well_changes"):
+        _check_resident_drain_switches_on_and_off_after_the_well_changes(solver_device)
+    for mode in ["device", "independent", "periodic"]:
+        with subtests.test("resident_history_preserves_floating_datum", mode=mode):
+            _check_resident_history_preserves_floating_datum(
+                solver_device=solver_device, mode=mode
+            )
+
+
+def _check_resident_history_conserves_scheduled_wells_recharge_and_storage(solver_device):
     # Cell volume=24 and Ss=0.125, so three cubic metres change head by one metre.
     with groundwater_model(solver_device, spacing=(2., 3., 4.), rhs=np.ones((1, 1, 1)),
             R_field=0.5, wel_entries=[(CELL, -4.)]) as model:
@@ -442,7 +516,7 @@ def test_resident_history_conserves_scheduled_wells_recharge_and_storage(solver_
         assert model.wel_budget()["net"] == -4.
 
 
-def test_resident_drain_switches_on_and_off_after_the_well_changes(solver_device):
+def _check_resident_drain_switches_on_and_off_after_the_well_changes(solver_device):
     with groundwater_model(solver_device, drn_entries=[(CELL, 2., 1.)]) as model:
         heads, info = model.solve_transient_npf(head_prev=np.zeros((1, 1, 1)), dt=[1., 1.],
             ss=1., sy=0., wel_rates=[[(CELL, 4.)], [(CELL, -2.)]])
@@ -455,8 +529,32 @@ def test_resident_drain_switches_on_and_off_after_the_well_changes(solver_device
         assert info["accepted_exchange_volume_totals"]["drn"]["outflow"] == pytest.approx(2.)
 
 
-@pytest.mark.parametrize("bad_package", ["river", "well"])
-def test_invalid_update_leaves_the_original_equation_intact(solver_device, bad_package):
+def test_sparse_boundary_ownership(subtests, solver_device, tmp_path_factory):
+    for bad_package in ["river", "well"]:
+        with subtests.test(
+            "invalid_update_leaves_the_original_equation_intact",
+            bad_package=bad_package,
+        ):
+            _check_invalid_update_leaves_the_original_equation_intact(
+                solver_device, bad_package
+            )
+    with subtests.test("build_consumes_sparse_boundary_records_exactly_once"):
+        _check_build_consumes_sparse_boundary_records_exactly_once(solver_device)
+    with subtests.test(
+        "inspecting_a_copy_of_the_token_keeps_the_original_equation_alive"
+    ):
+        _check_inspecting_a_copy_of_the_token_keeps_the_original_equation_alive(
+            solver_device
+        )
+    with subtests.test(
+        "canonical_archive_restores_cell_and_threshold_of_each_sparse_reach"
+    ):
+        _check_canonical_archive_restores_cell_and_threshold_of_each_sparse_reach(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_invalid_update_leaves_the_original_equation_intact(solver_device, bad_package):
     with groundwater_model(solver_device, ghb_head=3., ghb_conductance=1.,
             wel_entries=[(CELL, -1.)], riv_entries=[(CELL, 1., 4., 0.)]) as model:
         if bad_package == "river":
@@ -471,7 +569,7 @@ def test_invalid_update_leaves_the_original_equation_intact(solver_device, bad_p
         assert info["riv_budget"]["net"] == pytest.approx(1.)
 
 
-def test_build_consumes_sparse_boundary_records_exactly_once(solver_device):
+def _check_build_consumes_sparse_boundary_records_exactly_once(solver_device):
     shape = (1, 1, 2)
     entries = iter([((0, 0, 1), 1., 0.)])
     with groundwater_model(solver_device, shape, bc_mask=np.array([[[1, 0]]]),
@@ -483,7 +581,7 @@ def test_build_consumes_sparse_boundary_records_exactly_once(solver_device):
         np.testing.assert_allclose(rates, [5.], rtol=0., atol=1e-8)
 
 
-def test_inspecting_a_copy_of_the_token_keeps_the_original_equation_alive(solver_device):
+def _check_inspecting_a_copy_of_the_token_keeps_the_original_equation_alive(solver_device):
     with groundwater_model(solver_device, ghb_head=3., ghb_conductance=1.,
             drn_entries=[(CELL, 1., 1.)]) as model:
         head, info = model.solve()
@@ -495,7 +593,7 @@ def test_inspecting_a_copy_of_the_token_keeps_the_original_equation_alive(solver
         np.testing.assert_allclose(rates, [1.], rtol=0., atol=1e-8)
 
 
-def test_canonical_archive_restores_cell_and_threshold_of_each_sparse_reach(tmp_path):
+def _check_canonical_archive_restores_cell_and_threshold_of_each_sparse_reach(tmp_path):
     shape = (1, 2, 2)
     ones = np.ones(shape)
     zeros = np.zeros(shape)
@@ -509,7 +607,20 @@ def test_canonical_archive_restores_cell_and_threshold_of_each_sparse_reach(tmp_
     assert sorted(recovered.riv_entries) == sorted(entries)
 
 
-def test_trial_correction_accounts_for_newly_active_drain(solver_device):
+def test_wetting_and_activation(subtests, solver_device):
+    with subtests.test("trial_correction_accounts_for_newly_active_drain"):
+        _check_trial_correction_accounts_for_newly_active_drain(solver_device)
+    with subtests.test("wetting_trial_balances_both_cells_on_a_face"):
+        _check_wetting_trial_balances_both_cells_on_a_face(solver_device)
+    with subtests.test(
+        "closed_component_with_inactive_drain_opens_only_at_its_threshold"
+    ):
+        _check_closed_component_with_inactive_drain_opens_only_at_its_threshold(
+            solver_device
+        )
+
+
+def _check_trial_correction_accounts_for_newly_active_drain(solver_device):
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model, independent_reference
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
 
@@ -538,7 +649,7 @@ def test_trial_correction_accounts_for_newly_active_drain(solver_device):
             workspace.close()
 
 
-def test_wetting_trial_balances_both_cells_on_a_face(solver_device):
+def _check_wetting_trial_balances_both_cells_on_a_face(solver_device):
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model, independent_reference
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
 
@@ -571,7 +682,7 @@ def test_wetting_trial_balances_both_cells_on_a_face(solver_device):
             workspace.close()
 
 
-def test_closed_component_with_inactive_drain_opens_only_at_its_threshold(solver_device):
+def _check_closed_component_with_inactive_drain_opens_only_at_its_threshold(solver_device):
     shape = (1, 1, 5)
     active = np.array([[[1, 0, 1, 0, 1]]], dtype=np.int32)
     wells = [((0, 0, 0), 5.), ((0, 0, 2), 5.), ((0, 0, 4), 5.)]
@@ -627,8 +738,23 @@ def test_cuda_transient_activation_seeds_only_when_needed(*, solver_device, monk
         assert calls == [] and info['active_set_seeds'] == []
 
 
-@pytest.mark.parametrize('precision', ['float64', 'float32'])
-def test_npf_line_preconditioner_solves_pass_through_column(*, solver_device, precision):
+def test_npf_physical_rows_and_connectivity(subtests, solver_device):
+    for precision in ["float64", "float32"]:
+        with subtests.test(
+            "npf_line_preconditioner_solves_pass_through_column", precision=precision
+        ):
+            _check_npf_line_preconditioner_solves_pass_through_column(
+                solver_device=solver_device, precision=precision
+            )
+    with subtests.test("sparse_npf_physical_rows_include_fixed_and_boundary_flows"):
+        _check_sparse_npf_physical_rows_include_fixed_and_boundary_flows(
+            solver_device=solver_device
+        )
+    with subtests.test("device_hydraulic_components_follow_wet_graph"):
+        _check_device_hydraulic_components_follow_wet_graph(solver_device=solver_device)
+
+
+def _check_npf_line_preconditioner_solves_pass_through_column(*, solver_device, precision):
     """Match the two free equations in a column with two skipped layers.
 
     :param solver_device: Warp test device.
@@ -667,7 +793,7 @@ def test_npf_line_preconditioner_solves_pass_through_column(*, solver_device, pr
         workspace.close()
 
 
-def test_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_device):
+def _check_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_device):
     """Match the analytic budget when most grid locations are inactive.
 
     :param solver_device: Warp test device.
@@ -700,7 +826,7 @@ def test_sparse_npf_physical_rows_include_fixed_and_boundary_flows(*, solver_dev
     assert info['device_final_metrics']['chd_inflow'] == pytest.approx(1. - expected_head, abs=1.e-10)
 
 
-def test_device_hydraulic_components_follow_wet_graph(*, solver_device):
+def _check_device_hydraulic_components_follow_wet_graph(*, solver_device):
     """Match the CPU partition and its CHD weights after a wet face closes."""
     import warp as wp
 
@@ -747,7 +873,24 @@ def test_device_hydraulic_components_follow_wet_graph(*, solver_device):
         refresh()
 
 
-def test_fgmres_true_residual_stagnation_stops_before_budget():
+def test_krylov_retries(subtests, solver_device, monkeypatch):
+    with subtests.test("fgmres_true_residual_stagnation_stops_before_budget"):
+        _check_fgmres_true_residual_stagnation_stops_before_budget()
+    with (
+        subtests.test("stalled_current_preconditioner_retries_same_jacobian"),
+        monkeypatch.context() as patch,
+    ):
+        _check_stalled_current_preconditioner_retries_same_jacobian(
+            solver_device, patch
+        )
+    with (
+        subtests.test("continuation_retry_preserves_physical_endpoint"),
+        monkeypatch.context() as patch,
+    ):
+        _check_continuation_retry_preserves_physical_endpoint(solver_device, patch)
+
+
+def _check_fgmres_true_residual_stagnation_stops_before_budget():
     """Restart-2 GMRES on a cyclic permutation has no decreasing residual."""
     import warp as wp
     from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
@@ -789,7 +932,7 @@ def test_fgmres_true_residual_stagnation_stops_before_budget():
         solver.close()
 
 
-def test_stalled_current_preconditioner_retries_same_jacobian(solver_device, monkeypatch):
+def _check_stalled_current_preconditioner_retries_same_jacobian(solver_device, monkeypatch):
     """The nonlinear driver must reject a stalled direction and recover."""
     from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
@@ -826,7 +969,7 @@ def test_stalled_current_preconditioner_retries_same_jacobian(solver_device, mon
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
 
 
-def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypatch):
+def _check_continuation_retry_preserves_physical_endpoint(solver_device, monkeypatch):
     """A numerical shift helps a forced stall and is absent from final balance."""
     from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
@@ -861,8 +1004,7 @@ def test_continuation_retry_preserves_physical_endpoint(solver_device, monkeypat
         assert retry["trigger"] == "inadequate_linear_progress"
         assert retry["correction_shift"] == pytest.approx(.5)
         np.testing.assert_allclose(head, exact, rtol=0., atol=1e-6)
-@pytest.mark.parametrize('mode', ['device', 'independent', 'periodic'])
-def test_resident_history_preserves_floating_datum(*, solver_device, mode):
+def _check_resident_history_preserves_floating_datum(*, solver_device, mode):
     """Preserve the previous physical mean in a sourced closed aquifer.
 
     :param solver_device: Warp execution backend.

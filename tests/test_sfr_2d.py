@@ -11,9 +11,20 @@ from DARCY_WARP_PACKAGE.warped_darcy import WarpDarcySolver
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
 
-@pytest.mark.parametrize("routing_backend", ["device", "cpu"])
-@pytest.mark.parametrize("acceptance_mode", ["device", "independent"])
-def test_steady_2d_streams_exchange_volumetric_rates(*, solver_device, routing_backend, acceptance_mode):
+def test_steady_2d_streams_exchange_volumetric_rates(subtests, solver_device):
+    for acceptance_mode in ["device", "independent"]:
+        for routing_backend in ["device", "cpu"]:
+            with subtests.test(
+                acceptance_mode=acceptance_mode, routing_backend=routing_backend
+            ):
+                _check_steady_2d_streams_exchange_volumetric_rates(
+                    solver_device=solver_device,
+                    routing_backend=routing_backend,
+                    acceptance_mode=acceptance_mode,
+                )
+
+
+def _check_steady_2d_streams_exchange_volumetric_rates(*, solver_device, routing_backend, acceptance_mode):
     """Apply one gaining reach and one supply-limited losing reach to one cell."""
     shape = (1, 2)
     gain = Reach(length=10., width=3., bed_top=7.9, bed_thickness=.5, bed_k=.01,

@@ -102,13 +102,20 @@ def steady_2d(pinned_mf6, solver_device, tmp_path_factory):
     return head, info, entries, reference[0, 0], cbc
 
 
-def test_confined_2d_drawdown_field_matches_native(steady_2d):
+def test_steady_heads_and_budgets(subtests, steady_2d):
+    with subtests.test("confined_2d_drawdown_field_matches_native"):
+        _check_confined_2d_drawdown_field_matches_native(steady_2d)
+    with subtests.test("2d_duplicate_well_and_areal_recharge_budgets_match_native"):
+        _check_2d_duplicate_well_and_areal_recharge_budgets_match_native(steady_2d)
+
+
+def _check_confined_2d_drawdown_field_matches_native(steady_2d):
     head, _, _, native, _ = steady_2d
     assert native[3, 2] < native[3, 0] - 1.
     np.testing.assert_allclose(head, native, atol=1.e-6, rtol=0.)
 
 
-def test_2d_duplicate_well_and_areal_recharge_budgets_match_native(steady_2d):
+def _check_2d_duplicate_well_and_areal_recharge_budgets_match_native(steady_2d):
     _, info, entries, _, cbc = steady_2d
     np.testing.assert_array_equal(entries, cbc["WEL"][0])
     assert_budget(info["source_budgets"]["wel"], cbc["WEL"][0])
@@ -150,13 +157,22 @@ def water_table_history(pinned_mf6, solver_device, tmp_path_factory):
     return heads, reference[:, 0], cbc
 
 
-def test_2d_water_table_rise_then_decline_matches_mf6(water_table_history):
+def test_water_table_and_specific_yield(subtests, water_table_history):
+    with subtests.test("2d_water_table_rise_then_decline_matches_mf6"):
+        _check_2d_water_table_rise_then_decline_matches_mf6(water_table_history)
+    with subtests.test("2d_unconfined_storage_release_matches_native_specific_yield"):
+        _check_2d_unconfined_storage_release_matches_native_specific_yield(
+            water_table_history
+        )
+
+
+def _check_2d_water_table_rise_then_decline_matches_mf6(water_table_history):
     heads, native, _ = water_table_history
     np.testing.assert_allclose(native[:, 0, 0], [5.025, 4.96], rtol=0, atol=1.e-9)
     np.testing.assert_allclose(heads, native, rtol=0., atol=1.e-8)
 
 
-def test_2d_unconfined_storage_release_matches_native_specific_yield(water_table_history):
+def _check_2d_unconfined_storage_release_matches_native_specific_yield(water_table_history):
     heads, _, cbc = water_table_history
     previous = np.full((6, 6), 5.)
     for head, release in zip(heads, cbc["STO-SY"], strict=True):
@@ -208,20 +224,35 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory, request):
     return heads, info, rates, reference, cbc, active != 0, fixed != 0, dt
 
 
-def test_layered_history_heads_match_native_at_each_physical_time(layered_history):
+def test_layered_history_and_volumes(subtests, layered_history):
+    with subtests.test("layered_history_heads_match_native_at_each_physical_time"):
+        _check_layered_history_heads_match_native_at_each_physical_time(layered_history)
+    with subtests.test("scheduled_native_wells_and_lower_layer_recharge"):
+        _check_scheduled_native_wells_and_lower_layer_recharge(layered_history)
+    with subtests.test("three_dimensional_storage_uses_actual_volume_and_duration"):
+        _check_three_dimensional_storage_uses_actual_volume_and_duration(
+            layered_history
+        )
+    with subtests.test("accepted_history_gross_volumes_match_native_time_integration"):
+        _check_accepted_history_gross_volumes_match_native_time_integration(
+            layered_history
+        )
+
+
+def _check_layered_history_heads_match_native_at_each_physical_time(layered_history):
     heads, info, _, native, _, active, _, dt = layered_history
     assert [row["dt"] for row in info["periods"]] == dt
     np.testing.assert_allclose(heads[:, active], native[:, active], rtol=0., atol=1.e-8)
 
 
-def test_scheduled_native_wells_and_lower_layer_recharge(layered_history):
+def _check_scheduled_native_wells_and_lower_layer_recharge(layered_history):
     _, info, rates, _, cbc, _, _, _ = layered_history
     for i, period in enumerate(info["periods"]):
         np.testing.assert_array_equal(rates[i], cbc["WEL"][i])
         assert_budget(period["source_budgets"]["recharge"], cbc["RCH"][i])
 
 
-def test_three_dimensional_storage_uses_actual_volume_and_duration(layered_history):
+def _check_three_dimensional_storage_uses_actual_volume_and_duration(layered_history):
     heads, _, _, _, cbc, active, fixed, dt = layered_history
     previous = np.full(active.shape, 8.)
     for i, head in enumerate(heads):
@@ -231,7 +262,7 @@ def test_three_dimensional_storage_uses_actual_volume_and_duration(layered_histo
         previous = head
 
 
-def test_accepted_history_gross_volumes_match_native_time_integration(layered_history):
+def _check_accepted_history_gross_volumes_match_native_time_integration(layered_history):
     _, info, _, _, cbc, _, _, dt = layered_history
     for source, name in (("wel", "WEL"), ("recharge", "RCH")):
         volumes = []
@@ -290,7 +321,18 @@ def switching(pinned_mf6, solver_device, tmp_path_factory):
     return np.array(heads)[:, *cell], infos, entries, ref[:, *cell], cbc
 
 
-def test_buried_cell_switching_heads_match_four_independent_roots(switching):
+def test_switching_river_and_drain_exchange(subtests, switching):
+    with subtests.test("buried_cell_switching_heads_match_four_independent_roots"):
+        _check_buried_cell_switching_heads_match_four_independent_roots(switching)
+    with subtests.test("historical_river_entry_outputs_match_native_after_replacement"):
+        _check_historical_river_entry_outputs_match_native_after_replacement(switching)
+    with subtests.test("drains_shut_off_and_reopen_and_rivers_retain_gross_directions"):
+        _check_drains_shut_off_and_reopen_and_rivers_retain_gross_directions(switching)
+    with subtests.test("three_dimensional_reservoir_exchange_matches_native"):
+        _check_three_dimensional_reservoir_exchange_matches_native(switching)
+
+
+def _check_buried_cell_switching_heads_match_four_independent_roots(switching):
     heads, _, _, native, _ = switching
     # In period 2 all rivers supply constant leakage and the drain is closed.
     analytical = [79.5 / 9.7, 69.5 / 9.7, 9.1 / 4., 81.7 / 9.7]
@@ -298,14 +340,14 @@ def test_buried_cell_switching_heads_match_four_independent_roots(switching):
     np.testing.assert_allclose(heads, analytical, atol=2.e-12, rtol=0.)
 
 
-def test_historical_river_entry_outputs_match_native_after_replacement(switching):
+def _check_historical_river_entry_outputs_match_native_after_replacement(switching):
     _, _, entry_rates, _, cbc = switching
     assert [len(rates) for rates in entry_rates] == [2, 2, 3, 2]
     for outflow, inflow in zip(entry_rates, cbc["RIV"], strict=True):
         np.testing.assert_allclose(outflow, -inflow, atol=2.e-10, rtol=0.)
 
 
-def test_drains_shut_off_and_reopen_and_rivers_retain_gross_directions(switching):
+def _check_drains_shut_off_and_reopen_and_rivers_retain_gross_directions(switching):
     _, infos, _, _, cbc = switching
     assert cbc["DRN"][2][0] == 0. and cbc["DRN"][3][0] < 0.
     assert np.min(cbc["RIV"][3]) < 0. < np.max(cbc["RIV"][3])
@@ -314,7 +356,7 @@ def test_drains_shut_off_and_reopen_and_rivers_retain_gross_directions(switching
         assert_budget(info["riv_budget"], cbc["RIV"][i])
 
 
-def test_three_dimensional_reservoir_exchange_matches_native(switching):
+def _check_three_dimensional_reservoir_exchange_matches_native(switching):
     _, infos, _, _, cbc = switching
     for i, info in enumerate(infos):
         for name in ("GHB", "CHD"):
@@ -347,13 +389,20 @@ def convertible(pinned_mf6, solver_device, tmp_path_factory):
     return head.ravel(), info, native.ravel(), cbc["CHD"][0]
 
 
-def test_convertible_well_drawdown_matches_mf6_newton(convertible):
+def test_convertible_drawdown_and_face_flows(subtests, convertible):
+    with subtests.test("convertible_well_drawdown_matches_mf6_newton"):
+        _check_convertible_well_drawdown_matches_mf6_newton(convertible)
+    with subtests.test("convertible_upstream_face_flows_balance_well_withdrawal"):
+        _check_convertible_upstream_face_flows_balance_well_withdrawal(convertible)
+
+
+def _check_convertible_well_drawdown_matches_mf6_newton(convertible):
     head, _, native, _ = convertible
     np.testing.assert_allclose(head, native, atol=2.e-8, rtol=0.)
     assert 4. < head[1] < 9.
 
 
-def test_convertible_upstream_face_flows_balance_well_withdrawal(convertible):
+def _check_convertible_upstream_face_flows_balance_well_withdrawal(convertible):
     h, info, _, q = convertible
     # Saturated thickness on each horizontal connection belongs to its upstream cell.
     # All three cells are within the linear interior of the MF6 Newton saturation

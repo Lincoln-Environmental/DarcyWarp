@@ -21,32 +21,12 @@ flow problem and demonstrates the API, outputs and units.
 Numerical test coverage
 -----------------------
 
-The maintained suite is a consolidated 100-case selection. It replaces the
-previous generated regression matrix and retains the original parity tests and
-their reference data.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 80 20
-
-   * - Group
-     - Cases
-   * - 2D groundwater equations and solver pathways
-     - 23
-   * - 3D groundwater equations and solver pathways
-     - 24
-   * - Model inputs and spatial preparation
-     - 8
-   * - Live MF6 parity
-     - 14
-   * - Independent reference equations
-     - 10
-   * - Qualification evidence
-     - 6
-   * - Original comparisons and retained regional references
-     - 15
-   * - Total
-     - 100
+The suite groups related model runs by the behaviour under test.
+Pytest 9 reports the individual scenarios as named subtests. For example,
+one test compares a dry channel on three grids with rectangular and
+eight-point cross sections. A failure identifies the grid and rating.
+Use ``python -m pytest --collect-only -q`` for the current test count.
+The regional comparisons have their own high-memory CI job.
 
 The selection emphasises independent analytical solutions, physical
 conservation, matched MF6 comparisons, mathematical invariance and execution

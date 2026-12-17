@@ -6,7 +6,16 @@ import pytest
 from examples import heat_analytical as analytical
 
 
-def test_sine_mode_and_layer_resistances():
+def test_heat_reference_equations(subtests):
+    with subtests.test("sine_mode_and_layer_resistances"):
+        _check_sine_mode_and_layer_resistances()
+    with subtests.test("accumulating_and_fixed_inventory"):
+        _check_accumulating_and_fixed_inventory()
+    with subtests.test("gaussian_transport_moments"):
+        _check_gaussian_transport_moments()
+
+
+def _check_sine_mode_and_layer_resistances():
     coarse = analytical.spatial(6)
     fine = analytical.spatial(12)
     assert analytical.rates([coarse, fine])[0] > 1.9
@@ -16,7 +25,7 @@ def test_sine_mode_and_layer_resistances():
     assert result["face_flux_error_W_m2"] < 1.0e-9
 
 
-def test_accumulating_and_fixed_inventory():
+def _check_accumulating_and_fixed_inventory():
     for run in (analytical.wetting, analytical.temporal):
         coarse = run(10)
         fine = run(20)
@@ -24,7 +33,7 @@ def test_accumulating_and_fixed_inventory():
         assert fine["independent_energy_J"] < 1.0e-5
 
 
-def test_gaussian_transport_moments():
+def _check_gaussian_transport_moments():
     pulse = analytical.plume(80)
     assert pulse["relative_energy_change"] < 1.0e-7
     assert pulse["centroid_error_m"] < 1.0e-6

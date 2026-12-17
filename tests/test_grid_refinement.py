@@ -12,7 +12,14 @@ from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase, NP
 from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference
 
 
-def test_invalid_and_constant_axes():
+def test_axes_features_and_remapping(subtests):
+    with subtests.test("invalid_and_constant_axes"):
+        _check_invalid_and_constant_axes()
+    with subtests.test("feature_envelope_and_conservative_remap"):
+        _check_feature_envelope_and_conservative_remap()
+
+
+def _check_invalid_and_constant_axes():
     for value in ([1.0, 2.0], [1.0, 0.0, 2.0], [1.0, np.nan, 4.0], [[1.0, 3.0, 5.0]], -1.0):
         with pytest.raises(ValueError):
             spacing(value, 3, "dx")
@@ -27,7 +34,7 @@ def test_invalid_and_constant_axes():
         WarpDarcySolver3D(**grid.solver_kwargs, nz=1, device="cpu", formulation="legacy")
 
 
-def test_feature_envelope_and_conservative_remap():
+def _check_feature_envelope_and_conservative_remap():
     sh = pytest.importorskip("shapely")
     origin = dict(x_origin=1500000.0, y_origin=5100000.0)
     old = RectilinearGrid.uniform(nx=50, ny=40, dx=100.0, **origin)
@@ -64,7 +71,14 @@ def test_feature_envelope_and_conservative_remap():
         builder.build(max_cells=10)
 
 
-def test_stream_reentry_corners_and_boundary_ties():
+def test_line_and_particle_coordinates(subtests):
+    with subtests.test("stream_reentry_corners_and_boundary_ties"):
+        _check_stream_reentry_corners_and_boundary_ties()
+    with subtests.test("heat_and_particle_geometry_preserve_row_order"):
+        _check_heat_and_particle_geometry_preserve_row_order()
+
+
+def _check_stream_reentry_corners_and_boundary_ties():
     g = RectilinearGrid(delr=[2.0, 3.0, 1.0], delc=[1.0, 3.0, 2.0])
     assert g.world_to_cell(2.0, 5.0) == (1, 1)
     assert g.well_entries([(2.0, 5.0, 0, -3.0), (2.0, 5.0, 0, 1.0)]) == [
@@ -93,15 +107,20 @@ def test_stream_reentry_corners_and_boundary_ties():
     np.testing.assert_allclose([r.bed_top for r in channel.reaches], [19.8, 19.55, 19.35])
 
 
-@pytest.mark.parametrize(
-    "dx,dy",
-    [
+def test_face_flux_and_conductivity_updates(subtests, solver_device):
+    for dx, dy in [
         (np.array([3.0, 1.0, 4.0]), 2.0),
         (3.0, np.array([4.0, 1.0])),
         (np.array([3.0, 1.0, 4.0]), np.array([4.0, 1.0])),
-    ],
-)
-def test_heterogeneous_face_resistances(dx, dy):
+    ]:
+        with subtests.test("heterogeneous_face_resistances", dx=dx, dy=dy):
+            _check_heterogeneous_face_resistances(dx, dy)
+    for layout in ["dense", "packed"]:
+        with subtests.test("linear_field_with_k_update", layout=layout):
+            _check_linear_field_with_k_update(solver_device, layout)
+
+
+def _check_heterogeneous_face_resistances(dx, dy):
     shape = (2, 2, 3)
     dxv = np.broadcast_to(dx, 3)
     dyv = np.broadcast_to(dy, 2)
@@ -149,8 +168,7 @@ def test_heterogeneous_face_resistances(dx, dy):
             assert faces[2 * p][cell] == faces[2 * p + 1][other]
 
 
-@pytest.mark.parametrize("layout", ["dense", "packed"])
-def test_linear_field_with_k_update(solver_device, layout):
+def _check_linear_field_with_k_update(solver_device, layout):
     g = RectilinearGrid(delr=[20.0, 10.0, 3.0, 1.0, 2.0, 8.0, 12.0], delc=[2.0, 6.0, 5.0, 3.0])
     shape = (2, g.ny, g.nx)
     one = np.ones(shape)
@@ -234,7 +252,7 @@ def test_theis_refinement(solver_device):
     assert errors[1] < 0.01 and errors[1] < errors[0]
 
 
-def test_heat_and_particle_geometry_preserve_row_order():
+def _check_heat_and_particle_geometry_preserve_row_order():
     from DARCY_WARP_PACKAGE.heat import DarcyHeat, HeatProperties
     from test_transport_receipts import model_3d
 

@@ -123,7 +123,16 @@ def _horizontal():
     )
 
 
-def test_3d_coordinate_signs_units_and_physical_tensor_components():
+def test_transport_geometry_and_units(subtests):
+    with subtests.test("3d_coordinate_signs_units_and_physical_tensor_components"):
+        _check_3d_coordinate_signs_units_and_physical_tensor_components()
+    with subtests.test(
+        "2d_mobile_volume_uses_real_thickness_and_heterogeneous_porosity"
+    ):
+        _check_2d_mobile_volume_uses_real_thickness_and_heterogeneous_porosity()
+
+
+def _check_3d_coordinate_signs_units_and_physical_tensor_components():
     receipt = _three_dimensional()
     porosity = np.arange(1, 9, dtype=float).reshape(2, 2, 2) / 10
     grid = darcywarp_transport_grid(
@@ -174,7 +183,7 @@ def test_3d_coordinate_signs_units_and_physical_tensor_components():
     assert transport.prepare(grid).water_balance_error < 1e-16
 
 
-def test_2d_mobile_volume_uses_real_thickness_and_heterogeneous_porosity():
+def _check_2d_mobile_volume_uses_real_thickness_and_heterogeneous_porosity():
     receipt = _horizontal()
     grid = darcywarp_transport_grid(receipt)
     porosity = np.array([[0.2, 0.4]])
@@ -290,7 +299,16 @@ def test_gross_packages_evaporation_steady_rwpt_and_elastic_storage_rejection():
         darcywarp_transport_interval(grid, transient, **transient_options)
 
 
-def test_native_receipt_geometry_mask_and_version_validation():
+def test_receipt_versions_and_identity(subtests):
+    with subtests.test("native_receipt_geometry_mask_and_version_validation"):
+        _check_native_receipt_geometry_mask_and_version_validation()
+    with subtests.test(
+        "v2_moving_geometry_pass_through_mapping_and_package_capture_identity"
+    ):
+        _check_v2_moving_geometry_pass_through_mapping_and_package_capture_identity()
+
+
+def _check_native_receipt_geometry_mask_and_version_validation():
     receipt = _three_dimensional()
     grid = darcywarp_transport_grid(receipt)
     with pytest.raises(ValueError, match="version"):
@@ -335,7 +353,7 @@ def test_native_receipt_geometry_mask_and_version_validation():
         )
 
 
-def test_v2_moving_geometry_pass_through_mapping_and_package_capture_identity():
+def _check_v2_moving_geometry_pass_through_mapping_and_package_capture_identity():
     shape = (3, 1, 2)
     interfaces = np.broadcast_to(
         np.array([6.0, 4.0, 2.0, 0.0])[:, None, None], (4, 1, 2)

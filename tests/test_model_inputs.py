@@ -10,7 +10,24 @@ from DARCY_WARP_PACKAGE.canterbury_case_study.canterbury_data_prep import (
 )
 
 
-def test_archived_missing_north_stages_preserve_zero_head_ghb_and_nztm_locations():
+def test_boundary_map_and_grid_coordinates(subtests, tmp_path_factory):
+    with subtests.test(
+        "archived_missing_north_stages_preserve_zero_head_ghb_and_nztm_locations"
+    ):
+        _check_archived_missing_north_stages_preserve_zero_head_ghb_and_nztm_locations()
+    with subtests.test(
+        "sea_and_south_precedence_remain_physical_when_input_order_reverses"
+    ):
+        _check_sea_and_south_precedence_remain_physical_when_input_order_reverses()
+    with subtests.test(
+        "exported_ascii_grid_places_north_row_above_south_and_preserves_zero"
+    ):
+        _check_exported_ascii_grid_places_north_row_above_south_and_preserves_zero(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_archived_missing_north_stages_preserve_zero_head_ghb_and_nztm_locations():
     case = load_case_inputs(grid_size=100, boundary_policy="sea_precedence")
     missing = case.boundary_audit["missing_stages"]
     expected = {(58, 834), (59, 841), (59, 842), (59, 843), (60, 852)}
@@ -28,7 +45,7 @@ def test_archived_missing_north_stages_preserve_zero_head_ghb_and_nztm_locations
     assert case.bc_values[625, 455] == pytest.approx(0.1)
 
 
-def test_sea_and_south_precedence_remain_physical_when_input_order_reverses():
+def _check_sea_and_south_precedence_remain_physical_when_input_order_reverses():
     active = np.array([[True, True, False]])
     north = np.array([[8., 9., 10.]])
     south = np.array([[3., 4., 5.]])
@@ -45,7 +62,7 @@ def test_sea_and_south_precedence_remain_physical_when_input_order_reverses():
     assert selections == {0: "sea", 1: "south"}
 
 
-def test_exported_ascii_grid_places_north_row_above_south_and_preserves_zero(tmp_path):
+def _check_exported_ascii_grid_places_north_row_above_south_and_preserves_zero(tmp_path):
     destination = tmp_path/"heads.asc"
     write_ascii_grid(destination, np.array([[8., np.nan, 0.], [2., 4., 6.]]),
         x_min=1550000., y_min=5140000., cellsize=100.)
@@ -63,7 +80,30 @@ def test_exported_ascii_grid_places_north_row_above_south_and_preserves_zero(tmp
     np.testing.assert_array_equal(rows, [[8., header["nodata_value"], 0.], [2., 4., 6.]])
 
 
-def test_2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact(solver_device):
+def test_hydraulic_input_validation(subtests, solver_device):
+    with subtests.test(
+        "2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact"
+    ):
+        _check_2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact(
+            solver_device
+        )
+    for supply_faces in [False, True]:
+        with subtests.test(
+            "model3dinputs_preserves_material_geometry_and_independent_source_units",
+            supply_faces=supply_faces,
+        ):
+            _check_model3dinputs_preserves_material_geometry_and_independent_source_units(
+                solver_device, supply_faces
+            )
+    with subtests.test(
+        "sparse_river_bed_marker_is_rejected_before_replacing_valid_reach"
+    ):
+        _check_sparse_river_bed_marker_is_rejected_before_replacing_valid_reach(
+            solver_device
+        )
+
+
+def _check_2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact(solver_device):
     shape = (4, 4)
     active = np.zeros(shape, dtype=int)
     active[1, 1:3] = 1
@@ -90,8 +130,7 @@ def test_2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact(s
         np.testing.assert_allclose(final_head[active != 0], [10., 5.], rtol=0., atol=1e-7)
 
 
-@pytest.mark.parametrize("supply_faces", [False, True], ids=["cell-conductivity", "supplied-faces"])
-def test_model3dinputs_preserves_material_geometry_and_independent_source_units(solver_device, supply_faces):
+def _check_model3dinputs_preserves_material_geometry_and_independent_source_units(solver_device, supply_faces):
     shape = (1, 1, 2)
     k = np.full(shape, 2.)
     fixed = np.array([[[1, 0]]])
@@ -115,7 +154,7 @@ def test_model3dinputs_preserves_material_geometry_and_independent_source_units(
         assert info["source_budgets"]["recharge"]["net"] == 6.
 
 
-def test_sparse_river_bed_marker_is_rejected_before_replacing_valid_reach(solver_device):
+def _check_sparse_river_bed_marker_is_rejected_before_replacing_valid_reach(solver_device):
     shape = (1, 1, 1)
     ones = np.ones(shape)
     with create_solver(dim=3, nx=1, ny=1, nz=1, dx=1., dz=1., device=solver_device,

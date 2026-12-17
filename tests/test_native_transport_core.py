@@ -90,7 +90,22 @@ def _assert_budget(result, *, absolute=2.0e-11):
     assert abs(budget.mass_error) < absolute
 
 
-def test_single_cell_sources_extraction_and_loading_match_implicit_solution():
+def test_implicit_sources_and_dry_residue(subtests):
+    with subtests.test(
+        "single_cell_sources_extraction_and_loading_match_implicit_solution"
+    ):
+        _check_single_cell_sources_extraction_and_loading_match_implicit_solution()
+    for backend in ["numpy", "warp"]:
+        with subtests.test(
+            "evaporation_to_dry_preserves_residue_loading_and_redissolution",
+            backend=backend,
+        ):
+            _check_evaporation_to_dry_preserves_residue_loading_and_redissolution(
+                backend
+            )
+
+
+def _check_single_cell_sources_extraction_and_loading_match_implicit_solution():
     grid = StructuredGrid3D(1, 1, 1)
     problem = TransportProblem(
         grid,
@@ -114,7 +129,18 @@ def test_single_cell_sources_extraction_and_loading_match_implicit_solution():
     _assert_budget(result)
 
 
-def test_one_dimensional_advection_dispersion_matches_gaussian_solution():
+def test_analytical_gaussian_transport(subtests):
+    with subtests.test(
+        "one_dimensional_advection_dispersion_matches_gaussian_solution"
+    ):
+        _check_one_dimensional_advection_dispersion_matches_gaussian_solution()
+    with subtests.test(
+        "three_dimensional_full_tensor_preserves_gaussian_covariance_orientation"
+    ):
+        _check_three_dimensional_full_tensor_preserves_gaussian_covariance_orientation()
+
+
+def _check_one_dimensional_advection_dispersion_matches_gaussian_solution():
     grid = StructuredGrid3D(96, 1, 1, x_faces=np.linspace(0.0, 4.0, 97))
     velocity = (0.35, 0.0, 0.0)
     diffusivity = 0.03
@@ -143,7 +169,7 @@ def test_one_dimensional_advection_dispersion_matches_gaussian_solution():
     _assert_budget(result)
 
 
-def test_three_dimensional_full_tensor_preserves_gaussian_covariance_orientation():
+def _check_three_dimensional_full_tensor_preserves_gaussian_covariance_orientation():
     faces = np.linspace(-2.1, 2.1, 22)
     grid = StructuredGrid3D(21, 21, 21, x_faces=faces, y_faces=faces, z_faces=faces)
     coordinates = _coordinates(grid)
@@ -223,8 +249,7 @@ def _assert_snapshot_equal(actual, expected):
         np.testing.assert_array_equal(actual[name], expected[name], err_msg=name)
 
 
-@pytest.mark.parametrize("backend", ["numpy", "warp"])
-def test_evaporation_to_dry_preserves_residue_loading_and_redissolution(backend):
+def _check_evaporation_to_dry_preserves_residue_loading_and_redissolution(backend):
     if backend == "warp":
         pytest.importorskip("warp")
     grid = StructuredGrid3D(1, 1, 1)
@@ -248,9 +273,14 @@ def test_evaporation_to_dry_preserves_residue_loading_and_redissolution(backend)
     _budget_closes(result.budget)
 
 
-@pytest.mark.parametrize("method", ["ssprk2", "backward_euler"])
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_three_dimensional_transient_cpu_warp_parity(method, device):
+def test_three_dimensional_transient_cpu_warp_parity(subtests):
+    for device in ["cpu", "cuda"]:
+        for method in ["ssprk2", "backward_euler"]:
+            with subtests.test(device=device, method=method):
+                _check_three_dimensional_transient_cpu_warp_parity(method, device)
+
+
+def _check_three_dimensional_transient_cpu_warp_parity(method, device):
     wp = pytest.importorskip("warp")
     if device == "cuda" and not wp.is_cuda_available():
         pytest.skip("Actual CUDA hardware is unavailable")
@@ -376,7 +406,16 @@ class ForeignTransportObject:
         return self.payload
 
 
-def test_versioned_native_exchange_conserves_one_diluted_donor_mass():
+def test_exchange_identity_and_inventory(subtests):
+    with subtests.test("versioned_native_exchange_conserves_one_diluted_donor_mass"):
+        _check_versioned_native_exchange_conserves_one_diluted_donor_mass()
+    with subtests.test(
+        "interchange_owns_arrays_and_keeps_version_and_physical_rejection_gates"
+    ):
+        _check_interchange_owns_arrays_and_keeps_version_and_physical_rejection_gates()
+
+
+def _check_versioned_native_exchange_conserves_one_diluted_donor_mass():
     surface = StructuredGrid3D(1, 1, 1)
     soil = StructuredGrid3D(1, 1, 1)
     solver = CoupledTransportSolver(
@@ -404,7 +443,7 @@ def test_versioned_native_exchange_conserves_one_diluted_donor_mass():
     _budget_closes(report.budget)
 
 
-def test_interchange_owns_arrays_and_keeps_version_and_physical_rejection_gates():
+def _check_interchange_owns_arrays_and_keeps_version_and_physical_rejection_gates():
     grid = StructuredGrid3D(1, 1, 1)
     packet = _packet(grid, 0.0, 1.0, 1.0, 2.0, injection_volume=1.0)
     payload = packet.transport_payload()

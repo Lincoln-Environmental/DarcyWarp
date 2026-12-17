@@ -6,7 +6,14 @@ from DARCY_WARP_PACKAGE.heat import HeatProperties, HeatSolver
 from DARCY_WARP_PACKAGE.transport import StructuredGrid3D
 
 
-def test_dry_solid_and_nonuniform_resistance_in_steady_state():
+def test_steady_heat_flux_and_sources(subtests):
+    with subtests.test("dry_solid_and_nonuniform_resistance_in_steady_state"):
+        _check_dry_solid_and_nonuniform_resistance_in_steady_state()
+    with subtests.test("geothermal_flux_and_separate_signed_source"):
+        _check_geothermal_flux_and_separate_signed_source()
+
+
+def _check_dry_solid_and_nonuniform_resistance_in_steady_state():
     grid = StructuredGrid3D(3, 1, 1, x_faces=[0.0, 1.0, 3.0, 4.0])
     # Resistances of the three cells are 1, 1, 1 K/W, including dry rock.
     props = HeatProperties(0.3, dry_conductivity=[1.0, 2.0, 1.0])
@@ -21,7 +28,7 @@ def test_dry_solid_and_nonuniform_resistance_in_steady_state():
     assert budget.error_j is None and solver.time_s == 0.0
 
 
-def test_geothermal_flux_and_separate_signed_source():
+def _check_geothermal_flux_and_separate_signed_source():
     grid = StructuredGrid3D(1, 1, 1, x_faces=[0.0, 2.0], y_faces=[0.0, 3.0])
     props = HeatProperties(0.4, solid_capacity=2.0e6)
     solver = HeatSolver(grid, props, 0.0)
@@ -34,7 +41,16 @@ def test_geothermal_flux_and_separate_signed_source():
     assert abs(budget.error_j) < 1.0e-9
 
 
-def test_drying_rewetting_and_thermal_inventory_are_conservative():
+def test_water_and_heat_inventory(subtests):
+    with subtests.test("drying_rewetting_and_thermal_inventory_are_conservative"):
+        _check_drying_rewetting_and_thermal_inventory_are_conservative()
+    with subtests.test("gross_simultaneous_injection_withdrawal_and_failed_replay"):
+        _check_gross_simultaneous_injection_withdrawal_and_failed_replay()
+    with subtests.test("coincident_inflows_are_mixed_before_extraction"):
+        _check_coincident_inflows_are_mixed_before_extraction()
+
+
+def _check_drying_rewetting_and_thermal_inventory_are_conservative():
     solver = HeatSolver(StructuredGrid3D(1, 1, 1), HeatProperties(0.25), 12.0)
     solver.advance(100.0, water_end=0.0, extraction=0.0025)
     assert solver.temperature.item() == pytest.approx(12.0)
@@ -45,7 +61,14 @@ def test_drying_rewetting_and_thermal_inventory_are_conservative():
     assert abs(solver.last_budget.error_j) < 1.0e-7
 
 
-def test_isolated_component_and_invalid_inputs_fail_without_commit():
+def test_failed_heat_step_rollback(subtests):
+    with subtests.test("isolated_component_and_invalid_inputs_fail_without_commit"):
+        _check_isolated_component_and_invalid_inputs_fail_without_commit()
+    with subtests.test("unconverged_solve_does_not_rotate_temperature"):
+        _check_unconverged_solve_does_not_rotate_temperature()
+
+
+def _check_isolated_component_and_invalid_inputs_fail_without_commit():
     grid = StructuredGrid3D(3, 1, 1, active=[[[True, False, True]]])
     solver = HeatSolver(grid, HeatProperties(0.25), 9.0)
     with pytest.raises(ValueError, match="component"):
@@ -66,7 +89,7 @@ def test_isolated_component_and_invalid_inputs_fail_without_commit():
     np.testing.assert_array_equal(solver.temperature, [[[9.0, 0.0, 9.0]]])
 
 
-def test_gross_simultaneous_injection_withdrawal_and_failed_replay():
+def _check_gross_simultaneous_injection_withdrawal_and_failed_replay():
     solver = HeatSolver(StructuredGrid3D(1, 1, 1), HeatProperties(0.3), -1.0)
     saved = solver.checkpoint()
     report = solver.advance(
@@ -89,7 +112,14 @@ def test_gross_simultaneous_injection_withdrawal_and_failed_replay():
     )
 
 
-def test_fourier_mode_with_bulk_storage_and_dispersion():
+def test_analytical_heat_transport(subtests):
+    with subtests.test("fourier_mode_with_bulk_storage_and_dispersion"):
+        _check_fourier_mode_with_bulk_storage_and_dispersion()
+    with subtests.test("advected_gaussian_travels_at_thermal_velocity"):
+        _check_advected_gaussian_travels_at_thermal_velocity()
+
+
+def _check_fourier_mode_with_bulk_storage_and_dispersion():
     grid = StructuredGrid3D(64, 1, 1)
     x = grid.x_centres
     props = HeatProperties(0.25, dispersion_m2_s=5.0e-7)
@@ -101,7 +131,7 @@ def test_fourier_mode_with_bulk_storage_and_dispersion():
     np.testing.assert_allclose(solver.temperature.ravel(), exact, atol=1.3e-4, rtol=0)
 
 
-def test_advected_gaussian_travels_at_thermal_velocity():
+def _check_advected_gaussian_travels_at_thermal_velocity():
     grid = StructuredGrid3D(160, 1, 1, x_faces=np.linspace(-4, 4, 161))
     x = grid.x_centres
     width, q = 0.5, 2.0e-6
@@ -118,7 +148,7 @@ def test_advected_gaussian_travels_at_thermal_velocity():
     assert np.max(np.abs(result - exact)) < 0.012
 
 
-def test_unconverged_solve_does_not_rotate_temperature():
+def _check_unconverged_solve_does_not_rotate_temperature():
     solver = HeatSolver(
         StructuredGrid3D(12, 1, 1), HeatProperties(0.3), 10.0, maximum_iterations=1
     )
@@ -128,7 +158,18 @@ def test_unconverged_solve_does_not_rotate_temperature():
     assert solver.time_s == 0.0 and solver.last_budget is None
 
 
-def test_native_npf_steady_and_elastic_transient():
+def test_groundwater_heat_exchange(subtests):
+    with subtests.test("native_npf_steady_and_elastic_transient"):
+        _check_native_npf_steady_and_elastic_transient()
+    with subtests.test("native_2d_changing_saturation_and_opposing_river_exchange"):
+        _check_native_2d_changing_saturation_and_opposing_river_exchange()
+    with subtests.test(
+        "convertible_npf_changes_storage_and_saturation_on_fixed_thermal_grid"
+    ):
+        _check_convertible_npf_changes_storage_and_saturation_on_fixed_thermal_grid()
+
+
+def _check_native_npf_steady_and_elastic_transient():
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
     from test_transport_receipts import model_3d
 
@@ -167,7 +208,7 @@ def test_native_npf_steady_and_elastic_transient():
             bridge.advance(transient, injection_temperature=12.0)
 
 
-def test_native_2d_changing_saturation_and_opposing_river_exchange():
+def _check_native_2d_changing_saturation_and_opposing_river_exchange():
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
     from test_transport_receipts_2d import _model, _options
 
@@ -203,7 +244,7 @@ def test_native_2d_changing_saturation_and_opposing_river_exchange():
     assert bridge.advance(receipt, injection_temperature=20.0) == budget
 
 
-def test_coincident_inflows_are_mixed_before_extraction():
+def _check_coincident_inflows_are_mixed_before_extraction():
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
     from test_transport_receipts import model_3d
 
@@ -227,7 +268,7 @@ def test_coincident_inflows_are_mixed_before_extraction():
     np.testing.assert_allclose(bridge.heat.temperature, 12.0, atol=1.0e-8)
 
 
-def test_convertible_npf_changes_storage_and_saturation_on_fixed_thermal_grid():
+def _check_convertible_npf_changes_storage_and_saturation_on_fixed_thermal_grid():
     from DARCY_WARP_PACKAGE.heat import DarcyHeat
     from test_transport_receipts import model_3d
 

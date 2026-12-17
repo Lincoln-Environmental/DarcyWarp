@@ -83,12 +83,21 @@ def _head_metrics(heads_warp, heads_truth, active) -> dict[str, float]:
 _TRUTH_FIXTURES = _discover_truth_fixtures()
 
 
-@pytest.mark.parametrize(
-    ("nx", "fixture_path"),
-    _TRUTH_FIXTURES,
-    ids=[f"{n}x{n}" for n, _ in _TRUTH_FIXTURES],
-)
-def test_unconfined_warp_matches_mf6_truth_all_grids(nx: int, fixture_path: Path) -> None:
+def test_unconfined_steady_grids(subtests):
+    for nx, path in _TRUTH_FIXTURES:
+        if nx < 1000:
+            with subtests.test(size=nx):
+                _check_steady_grid(nx, path)
+
+
+def test_unconfined_regional_grids(subtests):
+    for nx, path in _TRUTH_FIXTURES:
+        if nx >= 1000:
+            with subtests.test(size=nx):
+                _check_steady_grid(nx, path)
+
+
+def _check_steady_grid(nx: int, fixture_path: Path) -> None:
     if not fixture_path.exists():
         pytest.skip(f"truth fixture not present: {fixture_path}")
 

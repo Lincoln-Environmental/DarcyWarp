@@ -63,8 +63,15 @@ def tracer(advection, eps=0.0):
     return op, d
 
 
-@pytest.mark.parametrize("advection", ["upwind", "muscl", "implicit"])
-def test_native_transport(advection):
+def test_advection_and_limiter_gradients(subtests):
+    for advection in ["upwind", "muscl", "implicit"]:
+        with subtests.test("native_transport", advection=advection):
+            _check_native_transport(advection)
+    with subtests.test("muscl_donor_limiter"):
+        _check_muscl_donor_limiter()
+
+
+def _check_native_transport(advection):
     op, directions = tracer(advection)
     rng = np.random.default_rng(502)
     weights = {k: rng.normal(size=v.shape) for k, v in op.outputs.items()}
@@ -154,7 +161,7 @@ def limited(eps=0.0):
     return op, dict(mass=dm, start_water_flow=dq, end_water_flow=dq)
 
 
-def test_muscl_donor_limiter():
+def _check_muscl_donor_limiter():
     op, d = limited()
     assert op.metrics["limited_faces"] > 0
     tangent = op.jvp(d)["mass"].numpy()

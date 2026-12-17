@@ -10,8 +10,18 @@ from examples.refined_mf6 import reference as _reference
 pytest.importorskip("shapely")
 
 
-@pytest.mark.parametrize("method", ex.METHODS)
-def test_transport_heat_mf6(method, solver_device, pinned_mf6, tmp_path):
+def test_transport_heat_mf6(subtests, solver_device, pinned_mf6, tmp_path_factory):
+    for method in ex.METHODS:
+        with subtests.test(method=method):
+            _check_transport_heat_mf6(
+                method,
+                solver_device,
+                pinned_mf6,
+                tmp_path_factory.mktemp("model"),
+            )
+
+
+def _check_transport_heat_mf6(method, solver_device, pinned_mf6, tmp_path):
     case = ex.layout(method)
     steps = 6
     water, c, t, budgets = ex.run(case, steps=steps, device=solver_device)
@@ -30,8 +40,19 @@ def test_transport_heat_mf6(method, solver_device, pinned_mf6, tmp_path):
     assert max(abs(e.error_w) for _, e in budgets) < 1.0e-6
 
 
-@pytest.mark.parametrize("method", ex.METHODS)
-def test_cosine_decay(method, solver_device):
+def test_analytical_heat_and_solute_profiles(subtests, solver_device):
+    for method in ex.METHODS:
+        with subtests.test("cosine_decay", method=method):
+            _check_cosine_decay(method, solver_device)
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("steady_heat_and_fixed_scalar_gradient", method=method):
+            _check_steady_heat_and_fixed_scalar_gradient(method, solver_device)
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("flushing_time_convergence", method=method):
+            _check_flushing_time_convergence(method, solver_device)
+
+
+def _check_cosine_decay(method, solver_device):
     """No-flow boundaries. Equal thermal diffusivity and solute dispersion give the same eigenmode."""
     from dataclasses import replace
 
@@ -87,8 +108,17 @@ def test_cosine_decay(method, solver_device):
     np.testing.assert_allclose((solute.concentration * volume).sum(), volume.sum(), rtol=1.0e-10)
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_local_storage_and_replay(method, solver_device):
+def test_storage_and_replay(subtests, solver_device):
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("local_storage_and_replay", method=method):
+            _check_local_storage_and_replay(method, solver_device)
+    with subtests.test("dis_existing_transport_interval"):
+        _check_dis_existing_transport_interval(solver_device)
+    with subtests.test("changing_flow_direction_and_cached_matrix"):
+        _check_changing_flow_direction_and_cached_matrix(solver_device)
+
+
+def _check_local_storage_and_replay(method, solver_device):
     """Uniform recharge into an elastic aquifer with a changing water inventory."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 
@@ -134,7 +164,7 @@ def test_local_storage_and_replay(method, solver_device):
     np.testing.assert_array_equal(solute.concentration, 0.1)
 
 
-def test_dis_existing_transport_interval(solver_device):
+def _check_dis_existing_transport_interval(solver_device):
     """Cross-check the established structured transport interface on stretched axes."""
     from DARCY_WARP_PACKAGE.transport import (
         TransientTransportSolver,
@@ -183,8 +213,7 @@ def test_dis_existing_transport_interval(solver_device):
     np.testing.assert_allclose(state, c[0], atol=1.0e-8, rtol=0.0)
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_steady_heat_and_fixed_scalar_gradient(method, solver_device):
+def _check_steady_heat_and_fixed_scalar_gradient(method, solver_device):
     """Unit x gradient across coarse/fine interfaces and a prescribed heat flux."""
     from dataclasses import replace
 
@@ -222,8 +251,15 @@ def test_steady_heat_and_fixed_scalar_gradient(method, solver_device):
     assert mass.boundary_out == pytest.approx(mass.boundary_in)
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_stream_exchange_and_gross_well_rates(method, solver_device):
+def test_vertical_and_package_exchange(subtests, solver_device):
+    for method in ["blocks", "quadtree"]:
+        with subtests.test("stream_exchange_and_gross_well_rates", method=method):
+            _check_stream_exchange_and_gross_well_rates(method, solver_device)
+    with subtests.test("vertical_pass_through_and_rollback"):
+        _check_vertical_pass_through_and_rollback(solver_device)
+
+
+def _check_stream_exchange_and_gross_well_rates(method, solver_device):
     """Replaying SFR and simultaneous pumping/injection preserves a uniform tracer."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
     from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
@@ -277,8 +313,7 @@ def test_stream_exchange_and_gross_well_rates(method, solver_device):
         assert abs(mass.mass_error) < 1.0e-10 and abs(energy.error_w) < 1.0e-7
 
 
-@pytest.mark.parametrize("method", ["blocks", "quadtree"])
-def test_flushing_time_convergence(method, solver_device):
+def _check_flushing_time_convergence(method, solver_device):
     """Constant throughput per area. Inventory times the decay rate equals withdrawal."""
     from DARCY_WARP_PACKAGE.local_refinement import LocalConfinedSolver
 
@@ -319,7 +354,7 @@ def test_flushing_time_convergence(method, solver_device):
     assert np.all(errors[-1] < 0.0025)
 
 
-def test_vertical_pass_through_and_rollback(solver_device):
+def _check_vertical_pass_through_and_rollback(solver_device):
     """A skipped layer adds distance but has no thermal or solute inventory."""
     from dataclasses import replace
 
@@ -360,7 +395,7 @@ def test_vertical_pass_through_and_rollback(solver_device):
     np.testing.assert_array_equal(solute.concentration, before)
 
 
-def test_changing_flow_direction_and_cached_matrix(solver_device):
+def _check_changing_flow_direction_and_cached_matrix(solver_device):
     """The graph stays valid if a new flow reverses all upstream choices."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 

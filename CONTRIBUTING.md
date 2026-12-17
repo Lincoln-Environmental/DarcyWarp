@@ -48,12 +48,13 @@ physical checks. The [capability guide](source/capabilities.rst) lists supported
 solver combinations. Record the device alongside pass, failure and skip counts.
 The native parity suite uses FloPy and the pinned MODFLOW 6.6.2 executable.
 
-The maintained numerical suite is the consolidated 100-case selection: 23 2D
-groundwater cases, 24 3D groundwater cases, 8 model-input cases, 14 live MF6
-parity cases, 10 independent-reference cases, 6 qualification-evidence cases
-and 15 retained original/regional comparisons. Preserve the original parity
-tests and their reference data. Add a focused case only for a distinct
-behaviour or regression; do not recreate a generated regression matrix.
+Keep the repository below 200 collected tests. Use pytest 9 or newer and
+group related physical cases with `subtests.test`. Give each scenario its
+own model state and scratch directory. Preserve the original reference
+data and cover every relevant grid, package and backend. A failed subtest
+must fail the run. Check the total with `python -m pytest --collect-only -q`.
+The CPU job runs `-m "not regional_parity"` and the high-memory job runs
+`-m regional_parity`.
 
 For dimensional solver runs and JUnit XML reports, use these commands.
 

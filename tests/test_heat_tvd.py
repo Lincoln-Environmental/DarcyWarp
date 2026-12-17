@@ -9,7 +9,16 @@ from DARCY_WARP_PACKAGE.transport import StructuredGrid3D
 from examples.verify_heat_tvd import oblique, square
 
 
-def test_directional_tvd_converges_on_oblique_flow():
+def test_limiter_convergence_and_bounds(subtests):
+    with subtests.test("directional_tvd_converges_on_oblique_flow"):
+        _check_directional_tvd_converges_on_oblique_flow()
+    with subtests.test("sharp_reversing_pulse_preserves_bounds_and_energy"):
+        _check_sharp_reversing_pulse_preserves_bounds_and_energy()
+    with subtests.test("nonuniform_masked_fluxes_with_changing_storage"):
+        _check_nonuniform_masked_fluxes_with_changing_storage()
+
+
+def _check_directional_tvd_converges_on_oblique_flow():
     coarse = oblique(5, "tvd")
     fine = oblique(10, "tvd")
     assert fine["rms_K"] < 0.27 * coarse["rms_K"]
@@ -17,14 +26,14 @@ def test_directional_tvd_converges_on_oblique_flow():
     assert fine["budget_W"] < 1.0e-7
 
 
-def test_sharp_reversing_pulse_preserves_bounds_and_energy():
+def _check_sharp_reversing_pulse_preserves_bounds_and_energy():
     result = square(courant=1.5)
     assert result["overshoot_K"] < 1.0e-8
     assert result["max_tv_increase_K"] < 1.0e-8
     assert result["energy_J"] < 0.01
 
 
-def test_nonuniform_masked_fluxes_with_changing_storage():
+def _check_nonuniform_masked_fluxes_with_changing_storage():
     # Independent finite-volume reconstruction from the accepted temperature.
     widths = np.array([0.4, 0.8, 1.3, 0.2, 0.6, 1.0, 0.5])
     active = np.array([False, True, True, True, True, True, False])

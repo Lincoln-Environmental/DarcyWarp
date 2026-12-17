@@ -31,7 +31,18 @@ def _native():
     return native
 
 
-def test_actual_3d_darcywarp_paths_transient_storage_and_random_walk(tmp_path):
+def test_paths_and_transient_mobile_water(subtests, tmp_path_factory):
+    with subtests.test("actual_3d_darcywarp_paths_transient_storage_and_random_walk"):
+        _check_actual_3d_darcywarp_paths_transient_storage_and_random_walk(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test("actual_transient_eulerian_solute_uses_accepted_mobile_water"):
+        _check_actual_transient_eulerian_solute_uses_accepted_mobile_water(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_actual_3d_darcywarp_paths_transient_storage_and_random_walk(tmp_path):
     _native()
     from examples.run_native_darcywarp_particles import run
 
@@ -57,7 +68,7 @@ def test_actual_3d_darcywarp_paths_transient_storage_and_random_walk(tmp_path):
     assert abs(statistics["mass_error_kg"]) < 1e-12
 
 
-def test_actual_transient_eulerian_solute_uses_accepted_mobile_water(tmp_path):
+def _check_actual_transient_eulerian_solute_uses_accepted_mobile_water(tmp_path):
     _native()
     from examples.run_native_solute_transport import run
 
@@ -73,7 +84,16 @@ def test_actual_transient_eulerian_solute_uses_accepted_mobile_water(tmp_path):
         assert abs(budget["mass_error"]) < 1e-12
 
 
-def test_actual_2d_confined_paths_gross_wells_and_storage():
+def test_two_dimensional_paths_and_reversal(subtests):
+    with subtests.test("actual_2d_confined_paths_gross_wells_and_storage"):
+        _check_actual_2d_confined_paths_gross_wells_and_storage()
+    with subtests.test(
+        "actual_2d_unconfined_substep_history_keeps_mobile_water_and_reversibility"
+    ):
+        _check_actual_2d_unconfined_substep_history_keeps_mobile_water_and_reversibility()
+
+
+def _check_actual_2d_confined_paths_gross_wells_and_storage():
     native = _native()
     shape = (2, 5)
     exact_head = np.broadcast_to(np.linspace(2.0, 1.0, 5), shape).copy()
@@ -256,7 +276,22 @@ def test_actual_2d_confined_paths_gross_wells_and_storage():
         )
 
 
-def test_actual_layered_random_walk_with_independent_storage_and_moving_geometry(
+def test_layered_paths_and_pass_through(subtests, tmp_path_factory):
+    with subtests.test(
+        "actual_layered_random_walk_with_independent_storage_and_moving_geometry"
+    ):
+        _check_actual_layered_random_walk_with_independent_storage_and_moving_geometry(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test(
+        "actual_unconfined_layered_pass_through_and_applied_package_paths"
+    ):
+        _check_actual_unconfined_layered_pass_through_and_applied_package_paths(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_actual_layered_random_walk_with_independent_storage_and_moving_geometry(
     tmp_path,
 ):
     _native()
@@ -281,7 +316,7 @@ def test_actual_layered_random_walk_with_independent_storage_and_moving_geometry
         assert abs(budget["mass_error"]) < 1e-12
 
 
-def test_actual_unconfined_layered_pass_through_and_applied_package_paths(tmp_path):
+def _check_actual_unconfined_layered_pass_through_and_applied_package_paths(tmp_path):
     _native()
     from examples.run_native_darcywarp_layered_particles import run
 
@@ -304,7 +339,7 @@ def test_actual_unconfined_layered_pass_through_and_applied_package_paths(tmp_pa
     assert -0.03 < summary["reducing_well_applied_rates_m3_per_day"][0] < 0
 
 
-def test_actual_2d_unconfined_substep_history_keeps_mobile_water_and_reversibility():
+def _check_actual_2d_unconfined_substep_history_keeps_mobile_water_and_reversibility():
     native = _native()
     shape = (4, 5)
     initial = np.broadcast_to(np.linspace(4.5, 4.0, shape[1]), shape).copy()

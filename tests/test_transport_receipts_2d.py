@@ -40,7 +40,22 @@ def _options(head):
     }
 
 
-def test_newton_receipt_has_physical_geometry_exact_storage_and_owned_river_exchange():
+def test_mobile_geometry_and_transmissivity(subtests):
+    with subtests.test(
+        "newton_receipt_has_physical_geometry_exact_storage_and_owned_river_exchange"
+    ):
+        _check_newton_receipt_has_physical_geometry_exact_storage_and_owned_river_exchange()
+    with subtests.test(
+        "dry_geometry_does_not_use_positive_flow_regularisation_as_mobile_water"
+    ):
+        _check_dry_geometry_does_not_use_positive_flow_regularisation_as_mobile_water()
+    with subtests.test(
+        "unconfined_receipt_uses_accepted_transmissivity_for_face_transfers"
+    ):
+        _check_unconfined_receipt_uses_accepted_transmissivity_for_face_transfers()
+
+
+def _check_newton_receipt_has_physical_geometry_exact_storage_and_owned_river_exchange():
     shape = (4, 5)
     boundaries = {
         "riv_mask": np.ones(shape, dtype=np.int32),
@@ -77,7 +92,7 @@ def test_newton_receipt_has_physical_geometry_exact_storage_and_owned_river_exch
         assert not retained.saturated_thickness_end.flags.writeable
 
 
-def test_dry_geometry_does_not_use_positive_flow_regularisation_as_mobile_water():
+def _check_dry_geometry_does_not_use_positive_flow_regularisation_as_mobile_water():
     model, initial = _model(initial=-1.0, fixed=True)
     with model:
         options = _options(initial)
@@ -90,7 +105,7 @@ def test_dry_geometry_does_not_use_positive_flow_regularisation_as_mobile_water(
         assert receipt.cell_top is None
 
 
-def test_unconfined_receipt_uses_accepted_transmissivity_for_face_transfers():
+def _check_unconfined_receipt_uses_accepted_transmissivity_for_face_transfers():
     shape = (4, 5)
     expected = np.broadcast_to(np.linspace(4.0, 2.0, shape[1]), shape).copy()
     fixed = np.zeros(shape, dtype=np.int32)
@@ -119,8 +134,29 @@ def test_unconfined_receipt_uses_accepted_transmissivity_for_face_transfers():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=1e-9)
 
 
-@pytest.mark.parametrize("storage_reference", ["current_picard", "previous_period"])
-def test_picard_receipt_retains_its_selected_storage_equation(storage_reference):
+def test_substep_storage_and_rollback(subtests):
+    for storage_reference in ["current_picard", "previous_period"]:
+        with subtests.test(
+            "picard_receipt_retains_its_selected_storage_equation",
+            storage_reference=storage_reference,
+        ):
+            _check_picard_receipt_retains_its_selected_storage_equation(
+                storage_reference
+            )
+    for mode in ["picard", "adaptive_picard", "newton", "fas"]:
+        with subtests.test(
+            "history_receipts_follow_accepted_substeps_and_scheduled_sources", mode=mode
+        ):
+            _check_history_receipts_follow_accepted_substeps_and_scheduled_sources(mode)
+    for device_history in [False, True]:
+        with subtests.test(
+            "rejected_picard_period_has_no_particle_receipt",
+            device_history=device_history,
+        ):
+            _check_rejected_picard_period_has_no_particle_receipt(device_history)
+
+
+def _check_picard_receipt_retains_its_selected_storage_equation(storage_reference):
     model, initial = _model(recharge=0.025)
     with model:
         options = _options(initial)
@@ -149,8 +185,7 @@ def test_picard_receipt_retains_its_selected_storage_equation(storage_reference)
             assert np.all(head < 5.1)
 
 
-@pytest.mark.parametrize("mode", ["picard", "adaptive_picard", "newton", "fas"])
-def test_history_receipts_follow_accepted_substeps_and_scheduled_sources(mode):
+def _check_history_receipts_follow_accepted_substeps_and_scheduled_sources(mode):
     model, initial = _model(initial=4.0)
     with model:
         controls = {
@@ -217,8 +252,22 @@ def test_history_receipts_follow_accepted_substeps_and_scheduled_sources(mode):
         np.testing.assert_allclose(heads[-1], 4.1, atol=2e-8)
 
 
-@pytest.mark.parametrize("unconfined", [False, True])
-def test_changing_prescribed_head_retains_previous_physical_geometry(unconfined):
+def test_prescribed_and_stream_exchange(subtests):
+    for unconfined in [False, True]:
+        with subtests.test(
+            "changing_prescribed_head_retains_previous_physical_geometry",
+            unconfined=unconfined,
+        ):
+            _check_changing_prescribed_head_retains_previous_physical_geometry(
+                unconfined
+            )
+    with subtests.test(
+        "sfr_receipt_retains_opposed_reaches_in_the_same_groundwater_cell"
+    ):
+        _check_sfr_receipt_retains_opposed_reaches_in_the_same_groundwater_cell()
+
+
+def _check_changing_prescribed_head_retains_previous_physical_geometry(unconfined):
     model, initial = _model(initial=4.0, fixed=True)
     with model:
         changed = np.full(initial.shape, 6.0)
@@ -250,8 +299,7 @@ def test_changing_prescribed_head_retains_previous_physical_geometry(unconfined)
         np.testing.assert_array_equal(receipt.storage_uptake_rate, 0.0)
 
 
-@pytest.mark.parametrize("device_history", [False, True])
-def test_rejected_picard_period_has_no_particle_receipt(device_history):
+def _check_rejected_picard_period_has_no_particle_receipt(device_history):
     model, initial = _model(initial=4.0)
     with model:
         heads, info = model.solve_transient_2d_unconfined(
@@ -289,7 +337,7 @@ def test_rejected_picard_period_has_no_particle_receipt(device_history):
             model.accepted_water_receipt(head=heads[1], info=info["period_infos"][1])
 
 
-def test_sfr_receipt_retains_opposed_reaches_in_the_same_groundwater_cell():
+def _check_sfr_receipt_retains_opposed_reaches_in_the_same_groundwater_cell():
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
 
     reaches = [

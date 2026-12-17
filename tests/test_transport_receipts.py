@@ -48,8 +48,24 @@ def model_3d(
     return model
 
 
-@pytest.mark.parametrize("formulation", ["legacy", NPF])
-def test_3d_steady_and_transient_receipts_follow_the_actual_equation(formulation):
+def test_three_dimensional_storage_and_interfaces(subtests):
+    for formulation in ["legacy", NPF]:
+        with subtests.test(
+            "3d_steady_and_transient_receipts_follow_the_actual_equation",
+            formulation=formulation,
+        ):
+            _check_3d_steady_and_transient_receipts_follow_the_actual_equation(
+                formulation
+            )
+    with subtests.test("horizontal_layer_interfaces_and_downward_flux_are_retained"):
+        _check_horizontal_layer_interfaces_and_downward_flux_are_retained()
+    with subtests.test(
+        "recording_includes_convertible_geometry_without_changing_the_solver"
+    ):
+        _check_recording_includes_convertible_geometry_without_changing_the_solver()
+
+
+def _check_3d_steady_and_transient_receipts_follow_the_actual_equation(formulation):
     shape = (2, 2, 5)
     initial = np.broadcast_to(np.linspace(2.0, 1.0, 5), shape).copy()
     fixed = np.zeros(shape, dtype=np.int32)
@@ -92,7 +108,20 @@ def test_3d_steady_and_transient_receipts_follow_the_actual_equation(formulation
         )
 
 
-def test_3d_receipt_keeps_gross_sources_at_fixed_heads_and_owns_its_arrays():
+def test_gross_boundary_entries(subtests):
+    with subtests.test(
+        "3d_receipt_keeps_gross_sources_at_fixed_heads_and_owns_its_arrays"
+    ):
+        _check_3d_receipt_keeps_gross_sources_at_fixed_heads_and_owns_its_arrays()
+    with subtests.test(
+        "2d_transient_and_gross_coincident_wells_are_distinct_from_storage"
+    ):
+        _check_2d_transient_and_gross_coincident_wells_are_distinct_from_storage()
+    with subtests.test("npf_sparse_rivers_preserve_opposing_entry_throughput"):
+        _check_npf_sparse_rivers_preserve_opposing_entry_throughput()
+
+
+def _check_3d_receipt_keeps_gross_sources_at_fixed_heads_and_owns_its_arrays():
     shape = (1, 1, 3)
     fixed = np.array([[[1, 0, 1]]], dtype=np.int32)
     raw = np.array([[[2.0, 0.0, 0.0]]])
@@ -126,7 +155,7 @@ def test_3d_receipt_keeps_gross_sources_at_fixed_heads_and_owns_its_arrays():
             unrelated.accepted_water_receipt(head=head, info=info)
 
 
-def test_2d_transient_and_gross_coincident_wells_are_distinct_from_storage():
+def _check_2d_transient_and_gross_coincident_wells_are_distinct_from_storage():
     shape = (2, 5)
     initial = np.broadcast_to(np.linspace(2.0, 1.0, 5), shape).copy()
     fixed = np.zeros(shape, dtype=np.int32)
@@ -173,7 +202,16 @@ def test_2d_transient_and_gross_coincident_wells_are_distinct_from_storage():
         np.testing.assert_allclose(transient.cell_residual_rate, 0.0, atol=1e-8)
 
 
-def test_npf_history_records_scheduled_sources_before_restoring_the_model():
+def test_accepted_and_rejected_histories(subtests):
+    with subtests.test(
+        "npf_history_records_scheduled_sources_before_restoring_the_model"
+    ):
+        _check_npf_history_records_scheduled_sources_before_restoring_the_model()
+    with subtests.test("rejected_history_candidate_does_not_get_a_water_receipt"):
+        _check_rejected_history_candidate_does_not_get_a_water_receipt()
+
+
+def _check_npf_history_records_scheduled_sources_before_restoring_the_model():
     with model_3d(
         dx=2.0,
         dy=3.0,
@@ -207,7 +245,7 @@ def test_npf_history_records_scheduled_sources_before_restoring_the_model():
         assert model.wel_budget()["net"] == -4.0
 
 
-def test_npf_sparse_rivers_preserve_opposing_entry_throughput():
+def _check_npf_sparse_rivers_preserve_opposing_entry_throughput():
     with model_3d(
         riv_entries=[((0, 0, 0), 1.0, 4.0, -2.0), ((0, 0, 0), 1.0, 0.0, -2.0)]
     ) as model:
@@ -223,7 +261,7 @@ def test_npf_sparse_rivers_preserve_opposing_entry_throughput():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=2e-8)
 
 
-def test_horizontal_layer_interfaces_and_downward_flux_are_retained():
+def _check_horizontal_layer_interfaces_and_downward_flux_are_retained():
     interfaces = np.array([10.0, 8.0, 4.0, 0.0])[:, None, None]
     fixed = np.array([1, 0, 1])[:, None, None]
     expected = np.array([3.0, 15.0 / 7.0, 1.0])[:, None, None]
@@ -241,7 +279,7 @@ def test_horizontal_layer_interfaces_and_downward_flux_are_retained():
         np.testing.assert_allclose(receipt.cell_residual_rate, 0.0, atol=1e-10)
 
 
-def test_recording_includes_convertible_geometry_without_changing_the_solver():
+def _check_recording_includes_convertible_geometry_without_changing_the_solver():
     with model_3d(ghb_conductance=1.0, ghb_head=0.5) as model:
         head, info = model.solve(unconfined=True, top_elevation=1.0)
         receipt = model.accepted_water_receipt(head=head, info=info)
@@ -250,7 +288,7 @@ def test_recording_includes_convertible_geometry_without_changing_the_solver():
         np.testing.assert_array_equal(receipt.cell_type, 1)
 
 
-def test_rejected_history_candidate_does_not_get_a_water_receipt():
+def _check_rejected_history_candidate_does_not_get_a_water_receipt():
     with model_3d(rhs=np.ones((1, 1, 1))) as model:
         heads, info = model.solve_transient_npf(
             head_prev=np.zeros((1, 1, 1)),

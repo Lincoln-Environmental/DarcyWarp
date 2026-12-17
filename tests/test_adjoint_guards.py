@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Lifecycle and numerical safeguards for the borrowed NPF step."""
 
+from contextlib import contextmanager
+
 import numpy as np
 import pytest
 import warp as wp
@@ -9,8 +11,8 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 from working_tests.validate_npf662_confined import make_case, make_gpu_model
 
 
-@pytest.fixture(params=["dense", "packed"])
-def solved(request):
+@contextmanager
+def _solved(layout):
     case = make_case(
         shape=(3, 9, 17),
         spacing=(2.0, 3.0, 1.0),
@@ -25,7 +27,7 @@ def solved(request):
         opts = {
             "acceptance_mode": "independent",
             "npf_preconditioner": "kcycle",
-            "npf_layout": request.param,
+            "npf_layout": layout,
         }
         _, info = model.solve(**opts)
         assert info["converged"]
@@ -36,7 +38,28 @@ def solved(request):
             op.close()
 
 
-def test_stale_after_same_iteration_count(solved):
+def test_checkpoint_validity(subtests):
+    for layout in ("dense", "packed"):
+        with (
+            subtests.test("stale_after_same_iteration_count", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_stale_after_same_iteration_count(solved)
+        with (
+            subtests.test("conductivity_change", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_conductivity_change(solved)
+        with subtests.test("source_revision", layout=layout), _solved(layout) as solved:
+            _check_source_revision(solved)
+        with (
+            subtests.test("cell_type_change", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_cell_type_change(solved)
+
+
+def _check_stale_after_same_iteration_count(solved):
     model, op, opts, case = solved
     state = op.checkpoint()
     old = op.vjp(case.source, fields=["source"])["source"]
@@ -54,7 +77,7 @@ def test_stale_after_same_iteration_count(solved):
         op.jvp({"source": case.source})
 
 
-def test_conductivity_change(solved):
+def _check_conductivity_change(solved):
     model, op, opts, case = solved
     state = op.checkpoint()
     model.update_K_fields(kx_field=1.1 * case.kx, ky_field=case.ky, kz_field=case.kz)
@@ -72,7 +95,7 @@ def test_conductivity_change(solved):
     assert np.isfinite(op.jvp({"source": case.source})).all()
 
 
-def test_source_revision(solved):
+def _check_source_revision(solved):
     model, op, opts, case = solved
     state = op.checkpoint()
     model.update_rhs(0.9 * case.source)
@@ -88,7 +111,7 @@ def test_source_revision(solved):
     assert np.isfinite(op.vjp(case.source, fields=["source"])["source"]).all()
 
 
-def test_cell_type_change(solved):
+def _check_cell_type_change(solved):
     model, op, opts, case = solved
     state = op.checkpoint()
     types = np.zeros_like(case.source, dtype=np.int32)
@@ -103,7 +126,18 @@ def test_cell_type_change(solved):
     assert np.isfinite(op.jvp({"source": case.source})).all()
 
 
-def test_rejected_step(solved):
+def test_rejected_or_unrelated_solve(subtests):
+    for layout in ("dense", "packed"):
+        with subtests.test("rejected_step", layout=layout), _solved(layout) as solved:
+            _check_rejected_step(solved)
+        with (
+            subtests.test("two_solves_with_equal_counters", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_two_solves_with_equal_counters(solved)
+
+
+def _check_rejected_step(solved):
     model, op, opts, _case = solved
     _, info = model.solve(**opts, max_outer=0)
     assert not info["converged"]
@@ -113,7 +147,32 @@ def test_rejected_step(solved):
         NPFLinearization(model)
 
 
-def test_zero_and_nonfinite(solved):
+def test_gradient_validation(subtests):
+    for layout in ("dense", "packed"):
+        with (
+            subtests.test("zero_and_nonfinite", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_zero_and_nonfinite(solved)
+        with (
+            subtests.test("masked_device_nan", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_masked_device_nan(solved)
+        for cutoff in [None, 2.0]:
+            with (
+                subtests.test("weighted_vjp", layout=layout, cutoff=cutoff),
+                _solved(layout) as solved,
+            ):
+                _check_weighted_vjp(solved, cutoff)
+        with (
+            subtests.test("bad_derivative_controls", layout=layout),
+            _solved(layout) as solved,
+        ):
+            _check_bad_derivative_controls(solved)
+
+
+def _check_zero_and_nonfinite(solved):
     _model, op, _opts, case = solved
     r = case.source
     value, g = op.objective_gradient(r, 2.0, fields=["source"])
@@ -132,7 +191,7 @@ def test_zero_and_nonfinite(solved):
         op.objective_gradient(bad, 1.0)
 
 
-def test_two_solves_with_equal_counters(solved):
+def _check_two_solves_with_equal_counters(solved):
     model, op, opts, case = solved
     _, info = model.solve(**opts)
     assert info["converged"]
@@ -146,7 +205,7 @@ def test_two_solves_with_equal_counters(solved):
         second.close()
 
 
-def test_masked_device_nan(solved):
+def _check_masked_device_nan(solved):
     _, op, _, case = solved
     bad = case.source.copy().ravel()
     bad[np.flatnonzero(~op.free.numpy().astype(bool))[0]] = np.nan
@@ -155,8 +214,7 @@ def test_masked_device_nan(solved):
     assert np.isfinite(op.jvp({"source": case.source})).all()
 
 
-@pytest.mark.parametrize("cutoff", [None, 2.0])
-def test_weighted_vjp(solved, cutoff):
+def _check_weighted_vjp(solved, cutoff):
     _, op, _, case = solved
     rng = np.random.default_rng(643)
     r = rng.normal(size=case.source.shape)
@@ -190,7 +248,7 @@ def test_weighted_vjp(solved, cutoff):
             op.objective_gradient(r, w, cutoff=bad)
 
 
-def test_bad_derivative_controls(solved):
+def _check_bad_derivative_controls(solved):
     model = solved[0]
     for controls in [
         {"max_iterations": 1.1},

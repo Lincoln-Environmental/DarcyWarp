@@ -29,7 +29,16 @@ def layered_column():
     )
 
 
-def test_exact_dry_zero_row_checks_the_unmodified_equation():
+def test_inactive_and_floating_components(subtests):
+    with subtests.test("exact_dry_zero_row_checks_the_unmodified_equation"):
+        _check_exact_dry_zero_row_checks_the_unmodified_equation()
+    with subtests.test("balanced_ungrounded_component_uses_initial_mean_as_head_datum"):
+        _check_balanced_ungrounded_component_uses_initial_mean_as_head_datum()
+    with subtests.test("an_inactive_gap_has_no_vertical_bypass"):
+        _check_an_inactive_gap_has_no_vertical_bypass()
+
+
+def _check_exact_dry_zero_row_checks_the_unmodified_equation():
     """A dry isolated zero row can coexist with wet, grounded cells."""
     shape = (1, 1, 3)
     ones = np.ones(shape)
@@ -92,7 +101,7 @@ def test_exact_dry_zero_row_checks_the_unmodified_equation():
         assert records[0]['applied_shift_m'] == 0.5
 
 
-def test_balanced_ungrounded_component_uses_initial_mean_as_head_datum():
+def _check_balanced_ungrounded_component_uses_initial_mean_as_head_datum():
     case = layered_column()
     case.fixed[:] = 0
     case.initial[:] = 10.
@@ -144,7 +153,16 @@ def test_balanced_ungrounded_component_uses_initial_mean_as_head_datum():
     assert checks['storage_accumulation_m3_day'] != 0.
 
 
-def test_legacy_archives_replay_the_confined_gradient_and_reservoir_exchange():
+def test_physical_equation_and_local_residuals(subtests):
+    with subtests.test(
+        "legacy_archives_replay_the_confined_gradient_and_reservoir_exchange"
+    ):
+        _check_legacy_archives_replay_the_confined_gradient_and_reservoir_exchange()
+    with subtests.test("matrix_free_audit_detects_equal_and_opposite_local_residuals"):
+        _check_matrix_free_audit_detects_equal_and_opposite_local_residuals()
+
+
+def _check_legacy_archives_replay_the_confined_gradient_and_reservoir_exchange():
     archived = Path(__file__).parent / 'fixtures' / 'npf662'
     implicit = load_npf662_case(path=archived / 'experiments_v1.npz')
     explicit = load_npf662_case(path=archived / 'final_experiments_v1.npz')
@@ -162,7 +180,7 @@ def test_legacy_archives_replay_the_confined_gradient_and_reservoir_exchange():
     np.testing.assert_allclose(reservoir[:, :, -1], 1., rtol=0., atol=1e-10)
 
 
-def test_matrix_free_audit_detects_equal_and_opposite_local_residuals():
+def _check_matrix_free_audit_detects_equal_and_opposite_local_residuals():
     case = layered_column()
     case.fixed[:] = 0
     case.ghb_conductance = np.ones_like(case.source)
@@ -173,7 +191,16 @@ def test_matrix_free_audit_detects_equal_and_opposite_local_residuals():
     assert not checks['independent_accepted']
 
 
-def test_matrix_free_river_has_constant_flow_below_bed():
+def test_river_and_upstream_derivatives(subtests):
+    with subtests.test("matrix_free_river_has_constant_flow_below_bed"):
+        _check_matrix_free_river_has_constant_flow_below_bed()
+    with subtests.test(
+        "newton_jacobian_differentiates_donor_saturation_and_river_slope"
+    ):
+        _check_newton_jacobian_differentiates_donor_saturation_and_river_slope()
+
+
+def _check_matrix_free_river_has_constant_flow_below_bed():
     case = layered_column()
     cell = (1, 0, 0)
     case.riv_entries = [(cell, 2., 9., 8.)]
@@ -184,7 +211,7 @@ def test_matrix_free_river_has_constant_flow_below_bed():
     assert fields['principal_diagonal'][cell] == pytest.approx(3.)
 
 
-def test_newton_jacobian_differentiates_donor_saturation_and_river_slope():
+def _check_newton_jacobian_differentiates_donor_saturation_and_river_slope():
     shape = (1, 1, 2)
     ones = np.ones(shape)
     case = NPF662LayeredCase(
@@ -206,7 +233,14 @@ def test_newton_jacobian_differentiates_donor_saturation_and_river_slope():
     assert jacobian_column[1] == pytest.approx(derivative[0, 0, 1], rel=1e-8)
 
 
-def test_confined_storage_uses_volume_and_ignores_specific_yield():
+def test_confined_and_convertible_storage(subtests):
+    with subtests.test("confined_storage_uses_volume_and_ignores_specific_yield"):
+        _check_confined_storage_uses_volume_and_ignores_specific_yield()
+    with subtests.test("convertible_gravity_storage_stops_at_layer_top"):
+        _check_convertible_gravity_storage_stops_at_layer_top()
+
+
+def _check_confined_storage_uses_volume_and_ignores_specific_yield():
     case = layered_column()
     audit = NPF662TransientReference(case=case, previous=case.initial, dt=4., ss=.01, sy=.3)
     storage, tangent = audit.storage(head=case.initial + 2.)
@@ -215,7 +249,7 @@ def test_confined_storage_uses_volume_and_ignores_specific_yield():
     assert tangent[1, 0, 0] == pytest.approx(.06)
 
 
-def test_convertible_gravity_storage_stops_at_layer_top():
+def _check_convertible_gravity_storage_stops_at_layer_top():
     case = layered_column()
     case.cell_type = 1
     previous = np.array([10., 5.]).reshape(case.active.shape)
@@ -226,7 +260,20 @@ def test_convertible_gravity_storage_stops_at_layer_top():
     assert tangent[1, 0, 0] == 0.
 
 
-def test_sparse_archive_restores_individual_drains_and_their_fluxes(tmp_path):
+def test_archive_boundary_ownership(subtests, tmp_path_factory):
+    with subtests.test("sparse_archive_restores_individual_drains_and_their_fluxes"):
+        _check_sparse_archive_restores_individual_drains_and_their_fluxes(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test("disabling_the_last_drain_can_be_serialized_and_replayed"):
+        _check_disabling_the_last_drain_can_be_serialized_and_replayed(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test("revalidating_owned_entries_cannot_move_a_fractional_cell"):
+        _check_revalidating_owned_entries_cannot_move_a_fractional_cell()
+
+
+def _check_sparse_archive_restores_individual_drains_and_their_fluxes(tmp_path):
     case = layered_column()
     case.drn_entries = [((1, 0, 0), 2., 6.), ((1, 0, 0), 5., 11.)]
     path = tmp_path / 'drains.npz'
@@ -238,7 +285,7 @@ def test_sparse_archive_restores_individual_drains_and_their_fluxes(tmp_path):
     assert terms[0][1, 0, 0] == 8.
 
 
-def test_disabling_the_last_drain_can_be_serialized_and_replayed(tmp_path):
+def _check_disabling_the_last_drain_can_be_serialized_and_replayed(tmp_path):
     case = layered_column()
     case.drn_entries = []
     case.validate()
@@ -250,7 +297,7 @@ def test_disabling_the_last_drain_can_be_serialized_and_replayed(tmp_path):
     assert replay.digest() == case.digest()
 
 
-def test_revalidating_owned_entries_cannot_move_a_fractional_cell():
+def _check_revalidating_owned_entries_cannot_move_a_fractional_cell():
     case = layered_column()
     entries = validate_boundary_entries(entries=[((1, 0, 0), 1., 6.)], package='DRN',
         shape=case.active.shape, active=case.active, fixed=case.fixed)
@@ -260,7 +307,7 @@ def test_revalidating_owned_entries_cannot_move_a_fractional_cell():
         case.validate()
 
 
-def test_an_inactive_gap_has_no_vertical_bypass():
+def _check_an_inactive_gap_has_no_vertical_bypass():
     case = layered_column()
     shape = (3, 1, 1)
     ones = np.ones(shape)

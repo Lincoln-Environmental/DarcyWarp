@@ -96,7 +96,14 @@ def well_run(request, solver_device):
     return pumping.run(request.param, solver_device)
 
 
-def test_image_well_and_stream_depletion(well_run):
+def test_well_drawdown_and_convergence(subtests, well_run, solver_device):
+    with subtests.test("image_well_and_stream_depletion"):
+        _check_image_well_and_stream_depletion(well_run)
+    with subtests.test("smaller_well_cells_reduce_drawdown_error"):
+        _check_smaller_well_cells_reduce_drawdown_error(well_run, solver_device)
+
+
+def _check_image_well_and_stream_depletion(well_run):
     drawdown, exact, target = well_run.analytical()
     # Ignore the near-zero early depletion when measuring relative error.
     # The absolute test covers the full history, including arrival time.
@@ -113,7 +120,7 @@ def test_image_well_and_stream_depletion(well_run):
     assert well_run.residual.max() < 1.0e-7
 
 
-def test_smaller_well_cells_reduce_drawdown_error(well_run, solver_device):
+def _check_smaller_well_cells_reduce_drawdown_error(well_run, solver_device):
     """Compare the same four offsets from each discretised source centre."""
     method = getattr(well_run.grid, "method", "rectilinear")
     coarse = pumping.run(method, solver_device, well_size=25.0)
@@ -218,8 +225,28 @@ def _cell_rates(budget, name, shape):
     return np.array(steps)
 
 
-@pytest.mark.parametrize("method", pumping.METHODS)
-def test_layered_stream_well_mf6(method, pinned_mf6, solver_device, tmp_path):
+def test_layered_flow_and_vertical_resistance(
+    subtests, pinned_mf6, solver_device, tmp_path_factory
+):
+    for method in pumping.METHODS:
+        with subtests.test("layered_stream_well_mf6", method=method):
+            _check_layered_stream_well_mf6(
+                method,
+                pinned_mf6,
+                solver_device,
+                tmp_path_factory.mktemp("model"),
+            )
+    for method in pumping.METHODS:
+        with subtests.test("vertical_series_resistance", method=method):
+            _check_vertical_series_resistance(
+                method,
+                pinned_mf6,
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+            )
+
+
+def _check_layered_stream_well_mf6(method, pinned_mf6, solver_device, tmp_path):
     """Steady then two transient steps with changing pumping and channel storage."""
     import flopy
 
@@ -391,8 +418,7 @@ def test_layered_stream_well_mf6(method, pinned_mf6, solver_device, tmp_path):
                 )
 
 
-@pytest.mark.parametrize("method", pumping.METHODS)
-def test_vertical_series_resistance(method, pinned_mf6, tmp_path, solver_device):
+def _check_vertical_series_resistance(method, pinned_mf6, tmp_path, solver_device):
     """A finite-thickness pass-through and two unequal resistance paths in series."""
     builder = GridBuilder(extent=(0.0, 0.0, 8.0, 6.0), base_size=1.0)
     builder.refine_points([(2.7, 1.7)], radius=0.5, cell_size=0.5)

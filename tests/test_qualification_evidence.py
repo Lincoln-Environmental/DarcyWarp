@@ -46,7 +46,24 @@ def write_history(directory, *, numerical_heads=None, endpoint_dts=(1., 9.),
                 head_gate=1e-6, rate_gate=.01, history=True)
 
 
-def test_entry_signs_and_unequal_period_lengths_agree_with_the_driver_ledger(tmp_path):
+def test_entry_rates_and_integrated_volume(subtests, tmp_path_factory):
+    with subtests.test(
+        "entry_signs_and_unequal_period_lengths_agree_with_the_driver_ledger"
+    ):
+        _check_entry_signs_and_unequal_period_lengths_agree_with_the_driver_ledger(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test("missing_entry_output_leaves_an_incomplete_receipt"):
+        _check_missing_entry_output_leaves_an_incomplete_receipt(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test("integrated_volume_gate_tracks_the_entry_count_in_each_period"):
+        _check_integrated_volume_gate_tracks_the_entry_count_in_each_period(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_entry_signs_and_unequal_period_lengths_agree_with_the_driver_ledger(tmp_path):
     result = compare_outputs(**write_history(tmp_path))
     assert result['passed']
     assert result['periods'][0]['entry_rates']['DRN']['gross_outflow'] == 3.
@@ -54,7 +71,7 @@ def test_entry_signs_and_unequal_period_lengths_agree_with_the_driver_ledger(tmp
     assert result['accepted_boundary_volume_totals']['DRN']['native'] == drain_budget(12.)
 
 
-def test_missing_entry_output_leaves_an_incomplete_receipt(tmp_path):
+def _check_missing_entry_output_leaves_an_incomplete_receipt(tmp_path):
     inputs = write_history(tmp_path, omit_second_rates=True)
     with pytest.raises((AssertionError, KeyError)):
         compare_outputs(**inputs)
@@ -64,14 +81,33 @@ def test_missing_entry_output_leaves_an_incomplete_receipt(tmp_path):
     assert 'drn_1' in receipt['error']
 
 
-def test_a_single_head_column_cannot_qualify_a_three_column_domain(tmp_path):
+def test_reject_incomplete_or_mismatched_comparisons(subtests, tmp_path_factory):
+    with subtests.test("a_single_head_column_cannot_qualify_a_three_column_domain"):
+        _check_a_single_head_column_cannot_qualify_a_three_column_domain(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test(
+        "wrong_gross_drain_exchange_fails_despite_exact_net_heads_and_entries"
+    ):
+        _check_wrong_gross_drain_exchange_fails_despite_exact_net_heads_and_entries(
+            tmp_path_factory.mktemp("model")
+        )
+    with subtests.test(
+        "different_accepted_timestep_grid_fails_despite_equal_final_time"
+    ):
+        _check_different_accepted_timestep_grid_fails_despite_equal_final_time(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_a_single_head_column_cannot_qualify_a_three_column_domain(tmp_path):
     # NumPy can broadcast the one returned column against every expected column.
     inputs = write_history(tmp_path, numerical_heads=np.full((2, 1, 1, 1), 4.))
     with pytest.raises((AssertionError, ValueError)):
         compare_outputs(**inputs)
 
 
-def test_wrong_gross_drain_exchange_fails_despite_exact_net_heads_and_entries(tmp_path):
+def _check_wrong_gross_drain_exchange_fails_despite_exact_net_heads_and_entries(tmp_path):
     wrong = dict(inflow=100., outflow=101., net=-1.)
     inputs = write_history(tmp_path, second_budget=wrong)
     with pytest.raises(AssertionError):
@@ -82,14 +118,14 @@ def test_wrong_gross_drain_exchange_fails_despite_exact_net_heads_and_entries(tm
     assert row['passed'] is False
 
 
-def test_different_accepted_timestep_grid_fails_despite_equal_final_time(tmp_path):
+def _check_different_accepted_timestep_grid_fails_despite_equal_final_time(tmp_path):
     inputs = write_history(tmp_path, endpoint_dts=(5., 5.))
     with pytest.raises((AssertionError, ValueError)):
         compare_outputs(**inputs)
     assert json.loads(inputs['output'].read_text())['status'] == 'failed'
 
 
-def test_integrated_volume_gate_tracks_the_entry_count_in_each_period(tmp_path):
+def _check_integrated_volume_gate_tracks_the_entry_count_in_each_period(tmp_path):
     # Allowed volume error is 0.01 * (3 entries * 1 day + 1 entry * 9 days)
     # = 0.12 m³. Reusing the first count throughout permits an erroneous 0.30.
     inputs = write_history(tmp_path, accepted_volume=12.2)

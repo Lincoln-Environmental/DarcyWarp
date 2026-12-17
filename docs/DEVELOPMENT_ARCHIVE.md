@@ -40,8 +40,7 @@ qualification receipts remain in the working tree.
 - Keep generated profiler outputs, scratch runs, duplicate source snapshots
   and large intermediate experiment arrays outside the tracked source tree.
 - Preserve meaningful reference data and compact qualification evidence.
-- Keep the 100-case maintained numerical suite; do not restore historical
-  generated regression matrices.
+- Group related numerical checks as described in [Contributing](../CONTRIBUTING.md).
 
 ## SHANZ compatibility
 

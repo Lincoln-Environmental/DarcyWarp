@@ -57,7 +57,21 @@ def make_simulation(workspace, *, xt3d=False, nonuniform=False, convertible=Fals
     return sim
 
 
-def test_timestep_sequence():
+def test_time_and_outer_iteration_controls(subtests, tmp_path_factory, solver_device):
+    with subtests.test("timestep_sequence"):
+        _check_timestep_sequence()
+    with subtests.test("mxiter_after_ims_keeps_archived_inputs"):
+        _check_mxiter_after_ims_keeps_archived_inputs(tmp_path_factory.mktemp("model"))
+    for override in [None, 0.1]:
+        with subtests.test("authored_outer_closure_prepared", override=override):
+            _check_authored_outer_closure_prepared(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                override,
+            )
+
+
+def _check_timestep_sequence():
     """TDIS geometric timesteps preserve duration and ratio."""
     np.testing.assert_allclose(timestep_lengths(7, 3, 2), [1, 2, 4])
     np.testing.assert_allclose(timestep_lengths(7, 3, 0.5), [4, 2, 1])
@@ -66,7 +80,14 @@ def test_timestep_sequence():
         timestep_lengths(1, 0, 1)
 
 
-def test_reducing_well_cubic_and_jacobian(solver_device):
+def test_well_and_evapotranspiration_equations(subtests, solver_device):
+    with subtests.test("reducing_well_cubic_and_jacobian"):
+        _check_reducing_well_cubic_and_jacobian(solver_device)
+    with subtests.test("evt_linear_and_segmented_extinction"):
+        _check_evt_linear_and_segmented_extinction()
+
+
+def _check_reducing_well_cubic_and_jacobian(solver_device):
     """Check the MF6 cubic branches, independent entries and device tangent."""
     import warp as wp
 
@@ -102,7 +123,34 @@ def test_reducing_well_cubic_and_jacobian(solver_device):
     np.testing.assert_allclose(totals.numpy(), [72., 22.5], atol=1e-14)
 
 
-def test_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_mf6):
+def test_native_transient_well_and_evapotranspiration(
+    subtests, tmp_path_factory, solver_device, pinned_mf6
+):
+    with subtests.test("transient_reducing_well_matches_mf6"):
+        _check_transient_reducing_well_matches_mf6(
+            tmp_path_factory.mktemp("model"),
+            solver_device,
+            pinned_mf6,
+        )
+    for nonuniform in [False, True]:
+        with subtests.test(
+            "transient_evt_and_evta_match_native_mf6", nonuniform=nonuniform
+        ):
+            _check_transient_evt_and_evta_match_native_mf6(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                pinned_mf6,
+                nonuniform,
+            )
+    with subtests.test("native_array_aux_multiplier_period_reset"):
+        _check_native_array_aux_multiplier_period_reset(
+            tmp_path=tmp_path_factory.mktemp("model"),
+            solver_device=solver_device,
+            pinned_mf6=pinned_mf6,
+        )
+
+
+def _check_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_mf6):
     """Match drawdown and recovery with simultaneous reducing and fixed wells."""
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
     from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
@@ -174,7 +222,7 @@ def test_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_mf6
             previous = head
 
 
-def test_evt_linear_and_segmented_extinction():
+def _check_evt_linear_and_segmented_extinction():
     """Check EVT at the surface, knots and extinction, including zero depth."""
     from DARCY_WARP_PACKAGE.physics.evt_3d import evt_entry_terms, validate_evt_entries
 
@@ -192,8 +240,7 @@ def test_evt_linear_and_segmented_extinction():
     assert terms.discharge[0, 0, 7] == 9.
 
 
-@pytest.mark.parametrize("nonuniform", [False, True])
-def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned_mf6, nonuniform):
+def _check_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned_mf6, nonuniform):
     """Match mixed EVT inputs with wells, recharge, drains, rivers and GHB."""
     archive = tmp_path / 'mf6'
     sim = make_simulation(workspace=archive, convertible=True, nonuniform=nonuniform)
@@ -227,7 +274,7 @@ def test_transient_evt_and_evta_match_native_mf6(tmp_path, solver_device, pinned
             assert step['evt']['outflow'] == pytest.approx(rates, abs=1e-6)
 
 
-def test_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, pinned_mf6):
+def _check_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, pinned_mf6):
     """Match RCHA/EVTA multiplier resets and inheritance in native MF6 6.6.2.
 
     :param tmp_path: Independent workspaces for both solvers.
@@ -273,9 +320,36 @@ def test_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, pi
         np.testing.assert_allclose(rates, [.06, 0., 0., .06, .06], atol=1.e-12, rtol=0.)
 
 
-@pytest.mark.parametrize('convertible', [False, True])
-@pytest.mark.parametrize("stretched", [False, True])
-def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible, stretched):
+def test_native_barriers_and_vertical_pass_through(
+    subtests, tmp_path_factory, solver_device, pinned_mf6
+):
+    for stretched in [False, True]:
+        for convertible in [False, True]:
+            with subtests.test(
+                "native_hfb_conductance_and_replacement",
+                stretched=stretched,
+                convertible=convertible,
+            ):
+                _check_native_hfb_conductance_and_replacement(
+                    tmp_path=tmp_path_factory.mktemp("model"),
+                    solver_device=solver_device,
+                    pinned_mf6=pinned_mf6,
+                    convertible=convertible,
+                    stretched=stretched,
+                )
+    for stretched in [False, True]:
+        with subtests.test(
+            "native_vertical_pass_through_between_owning_layers", stretched=stretched
+        ):
+            _check_native_vertical_pass_through_between_owning_layers(
+                tmp_path=tmp_path_factory.mktemp("model"),
+                solver_device=solver_device,
+                pinned_mf6=pinned_mf6,
+                stretched=stretched,
+            )
+
+
+def _check_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinned_mf6, convertible, stretched):
     """Match native barrier resistance, multipliers, closure, inheritance and removal.
 
     :param tmp_path: Isolated original-input and DarcyWarp workspaces.
@@ -323,8 +397,7 @@ def test_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pinn
             assert step['final_metrics']['chd_outflow'] == pytest.approx(-rates[rates < 0.].sum(), abs=1.e-6)
 
 
-@pytest.mark.parametrize("stretched", [False, True])
-def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_device, pinned_mf6, stretched):
+def _check_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_device, pinned_mf6, stretched):
     """Compare skipped-cell flux, transient storage and recharge ownership with MF6.
 
     :param tmp_path: Independent native and DarcyWarp files.
@@ -374,8 +447,18 @@ def test_native_vertical_pass_through_between_owning_layers(*, tmp_path, solver_
             np.testing.assert_allclose(recharge, [0.9, 3.6] if stretched else [0.6, 1.8], atol=1.e-12, rtol=0.)
 
 
-@pytest.mark.parametrize('invalid', [None, 'nan', 'missing', 'dry', 'extra_wet'])
-def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, invalid):
+def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(
+    subtests, tmp_path_factory
+):
+    for invalid in [None, "nan", "missing", "dry", "extra_wet"]:
+        with subtests.test(invalid=invalid):
+            _check_sfr_benchmark_heads_detect_bad_output_and_datum_drift(
+                tmp_path=tmp_path_factory.mktemp("model"),
+                invalid=invalid,
+            )
+
+
+def _check_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, invalid):
     """Use native-format records to detect drifting datum and invalid calculated heads.
 
     :param tmp_path: Isolated output directory.
@@ -425,7 +508,7 @@ def test_sfr_benchmark_heads_detect_bad_output_and_datum_drift(*, tmp_path, inva
         assert not gate['head']['wetting_agrees']
 
 
-def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):
+def _check_mxiter_after_ims_keeps_archived_inputs(tmp_path):
     """FloPy can load a native-valid trailing MXITER without editing input."""
     workspace = tmp_path / "archive"
     original = make_simulation(workspace=workspace)
@@ -444,7 +527,17 @@ def test_mxiter_after_ims_keeps_archived_inputs(tmp_path):
     np.testing.assert_array_equal(loaded.kx[loaded.active], 2.)
 
 
-def test_import_translation(tmp_path):
+def test_translation_and_unsupported_inputs(subtests, tmp_path_factory):
+    with subtests.test("import_translation"):
+        _check_import_translation(tmp_path_factory.mktemp("model"))
+    for options in [{"xt3d": True}, {"xt3d": True, "nonuniform": True}]:
+        with subtests.test("unsupported_options", options=options):
+            _check_unsupported_options(tmp_path_factory.mktemp("model"), options)
+    with subtests.test("unknown_external_series_with_digits"):
+        _check_unknown_external_series_with_digits(tmp_path_factory.mktemp("model"))
+
+
+def _check_import_translation(tmp_path):
     """Read actual MF6 files, with inherited and explicitly cleared lists."""
     make_simulation(tmp_path)
     sim = flopy.mf6.MFSimulation.load(sim_ws=str(tmp_path), verbosity_level=0)
@@ -469,15 +562,32 @@ def test_import_translation(tmp_path):
     assert second["rhs"].sum() == third["rhs"].sum() == pytest.approx(4.8)
 
 
-@pytest.mark.parametrize("options", [{"xt3d": True}, {"xt3d": True, "nonuniform": True}])
-def test_unsupported_options(tmp_path, options):
+def _check_unsupported_options(tmp_path, options):
     """Reject unsupported physics and geometry before solving."""
     sim = make_simulation(tmp_path, **options)
     with pytest.raises(UnsupportedMF6Model):
         import_simulation(sim)
 
 
-def test_sfr_steady_to_transient_workspace(tmp_path, monkeypatch):
+def test_steady_to_transient_initialisation(
+    subtests, tmp_path_factory, monkeypatch, solver_device
+):
+    with (
+        subtests.test("sfr_steady_to_transient_workspace"),
+        monkeypatch.context() as patch,
+    ):
+        _check_sfr_steady_to_transient_workspace(
+            tmp_path_factory.mktemp("model"), patch
+        )
+    with subtests.test(
+        "convertible_mixed_import_uses_continuation_only_during_steady_steps"
+    ):
+        _check_convertible_mixed_import_uses_continuation_only_during_steady_steps(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_sfr_steady_to_transient_workspace(tmp_path, monkeypatch):
     """Release the steady operator before the first STO solve on the same SFR grid."""
     import weakref
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -514,7 +624,14 @@ def test_sfr_steady_to_transient_workspace(tmp_path, monkeypatch):
         assert step["sfr_physical_acceptance"] and step["converged"]
 
 
-def test_import_run(tmp_path, solver_device):
+def test_benchmark_profile_and_run(subtests, tmp_path_factory, solver_device):
+    with subtests.test("import_run"):
+        _check_import_run(tmp_path_factory.mktemp("model"), solver_device)
+    with subtests.test("import_benchmark_profile_and_overrides"):
+        _check_import_benchmark_profile_and_overrides(tmp_path_factory.mktemp("model"))
+
+
+def _check_import_run(tmp_path, solver_device):
     """Execute the imported model and read every accepted binary HEAD record."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
@@ -537,8 +654,46 @@ def test_import_run(tmp_path, solver_device):
         heads.close()
 
 
-@pytest.mark.parametrize("nonuniform", [False, True])
-def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, monkeypatch, nonuniform):
+def test_prepared_replay_and_restart(
+    subtests, tmp_path_factory, solver_device, monkeypatch
+):
+    for nonuniform in [False, True]:
+        with (
+            subtests.test(
+                "prepared_setup_replays_without_mf6_files", nonuniform=nonuniform
+            ),
+            monkeypatch.context() as patch,
+        ):
+            _check_prepared_setup_replays_without_mf6_files(
+                tmp_path=tmp_path_factory.mktemp("model"),
+                solver_device=solver_device,
+                monkeypatch=patch,
+                nonuniform=nonuniform,
+            )
+    for resident, prepared in (
+        (False, False),
+        (True, False),
+        (False, True),
+        (True, True),
+    ):
+        with (
+            subtests.test(
+                "resume_import_keeps_groundwater_and_channel_state",
+                resident=resident,
+                prepared=prepared,
+            ),
+            monkeypatch.context() as patch,
+        ):
+            _check_resume_import_keeps_groundwater_and_channel_state(
+                tmp_path=tmp_path_factory.mktemp("model"),
+                solver_device=solver_device,
+                monkeypatch=patch,
+                resident=resident,
+                prepared=prepared,
+            )
+
+
+def _check_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, monkeypatch, nonuniform):
     """Preserve native forcing, outputs and reference comparison in a portable setup.
 
     :param tmp_path: Independent source, setup and run locations.
@@ -590,8 +745,7 @@ def test_prepared_setup_replays_without_mf6_files(*, tmp_path, solver_device, mo
         step['outer_iterations'] for step in baseline['steps']]
 
 
-@pytest.mark.parametrize("resident, prepared", ((False, False), (True, False), (False, True), (True, True)))
-def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident, prepared):
+def _check_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_device, monkeypatch, resident, prepared):
     """Continue inside a transient period after interrupting an output commit.
 
     :param tmp_path: Independent input and output locations.
@@ -668,7 +822,7 @@ def test_resume_import_keeps_groundwater_and_channel_state(*, tmp_path, solver_d
                                            rtol=0., atol=1e-8)
 
 
-def test_convertible_mixed_import_uses_continuation_only_during_steady_steps(tmp_path, solver_device):
+def _check_convertible_mixed_import_uses_continuation_only_during_steady_steps(tmp_path, solver_device):
     """The leading steady equation needs the ordinary steady continuation."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace, convertible=True)
@@ -677,7 +831,27 @@ def test_convertible_mixed_import_uses_continuation_only_during_steady_steps(tmp
     assert all(step["steady_continuation_shift"] == 0. for step in report["steps"][1:])
 
 
-def test_transient_audit_distinguishes_representable_wetting():
+def test_transient_acceptance_and_line_search(subtests, solver_device):
+    with subtests.test("transient_audit_distinguishes_representable_wetting"):
+        _check_transient_audit_distinguishes_representable_wetting()
+    with subtests.test("transient_line_search_recovers_with_physical_flow_descent"):
+        _check_transient_line_search_recovers_with_physical_flow_descent(solver_device)
+    for first_imbalance, trials in [(0.1, 2), (0.01, 1)]:
+        with subtests.test(
+            "routed_transient_search_uses_stronger_checked_flow_descent",
+            first_imbalance=first_imbalance,
+            trials=trials,
+        ):
+            _check_routed_transient_search_uses_stronger_checked_flow_descent(
+                solver_device=solver_device,
+                first_imbalance=first_imbalance,
+                trials=trials,
+            )
+    with subtests.test("short_uphill_fallback_preserves_accepted_state"):
+        _check_short_uphill_fallback_preserves_accepted_state(solver_device)
+
+
+def _check_transient_audit_distinguishes_representable_wetting():
     """Report bottom-roundoff signs and still reject a resolvable dry/wet mismatch."""
     from types import SimpleNamespace
     from working_tests.benchmark_transient_mf6 import head_step_metrics
@@ -698,7 +872,7 @@ def test_transient_audit_distinguishes_representable_wetting():
     assert not metrics["passed"]
 
 
-def test_transient_line_search_recovers_with_physical_flow_descent(solver_device):
+def _check_transient_line_search_recovers_with_physical_flow_descent(solver_device):
     """A wetting step may lower flow error while head normalization rises."""
     from types import SimpleNamespace
     import warp as wp
@@ -723,8 +897,7 @@ def test_transient_line_search_recovers_with_physical_flow_descent(solver_device
     assert search["metrics"]["physical_rms"] == .25
 
 
-@pytest.mark.parametrize('first_imbalance,trials', [(.1, 2), (.01, 1)])
-def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_device, first_imbalance, trials):
+def _check_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_device, first_imbalance, trials):
     """Keep the tested flow descent when the joint merit barely improves.
 
     :param solver_device: Warp test device.
@@ -759,7 +932,23 @@ def test_routed_transient_search_uses_stronger_checked_flow_descent(*, solver_de
     assert len(routed['trials']) == trials
 
 
-def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, monkeypatch):
+def test_solver_recovery_and_floating_components(
+    subtests, tmp_path_factory, solver_device, monkeypatch
+):
+    with (
+        subtests.test("stalled_confined_krylov_retries_in_flow_units"),
+        monkeypatch.context() as patch,
+    ):
+        _check_stalled_confined_krylov_retries_in_flow_units(
+            tmp_path_factory.mktemp("model"), solver_device, patch
+        )
+    with subtests.test("importer_solves_balanced_floating_component"):
+        _check_importer_solves_balanced_floating_component(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, monkeypatch):
     """Retry the same confined equation when scaled linear directions stall."""
     from DARCY_WARP_PACKAGE.solvers.npf662_fgmres import RestartedFGMRES3D
 
@@ -784,7 +973,7 @@ def test_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device, 
     assert report["steps"][0]["physical_acceptance"]["production_accepted"]
 
 
-def test_importer_solves_balanced_floating_component(tmp_path, solver_device):
+def _check_importer_solves_balanced_floating_component(tmp_path, solver_device):
     """The public MF6 solver solves a balanced, hydraulically floating island."""
     workspace = tmp_path / "floating_mf6"
     sim = flopy.mf6.MFSimulation(sim_name="floating", sim_ws=str(workspace))
@@ -828,8 +1017,40 @@ def test_importer_solves_balanced_floating_component(tmp_path, solver_device):
     assert np.mean(pair) == pytest.approx(10., abs=1e-8)
 
 
-@pytest.mark.parametrize("options", [{}, {"nonuniform": True}, {"nonuniform": True, "convertible": True}])
-def test_native_parity(tmp_path, solver_device, pinned_mf6, options):
+def test_native_flow_parity(subtests, tmp_path_factory, solver_device, pinned_mf6):
+    for options in [
+        {},
+        {"nonuniform": True},
+        {"nonuniform": True, "convertible": True},
+    ]:
+        with subtests.test("native_parity", options=options):
+            _check_native_parity(
+                tmp_path_factory.mktemp("model"),
+                solver_device,
+                pinned_mf6,
+                options,
+            )
+    with subtests.test("excluded_geometry_native_parity"):
+        _check_excluded_geometry_native_parity(
+            tmp_path_factory.mktemp("model"),
+            solver_device,
+            pinned_mf6,
+        )
+    with subtests.test("chd_overlaps_native_parity"):
+        _check_chd_overlaps_native_parity(
+            tmp_path_factory.mktemp("model"),
+            solver_device,
+            pinned_mf6,
+        )
+    with subtests.test("multilayer_convertible_newton_matches_native_mf6"):
+        _check_multilayer_convertible_newton_matches_native_mf6(
+            tmp_path_factory.mktemp("model"),
+            solver_device,
+            pinned_mf6,
+        )
+
+
+def _check_native_parity(tmp_path, solver_device, pinned_mf6, options):
     """Compare an independently executed MF6 workspace at each time step."""
     workspace = tmp_path / "mf6"
     sim = make_simulation(workspace, **options)
@@ -860,7 +1081,18 @@ def test_native_parity(tmp_path, solver_device, pinned_mf6, options):
             previous = head
 
 
-def test_array_recharge_idomain_and_irch(tmp_path):
+def test_inactive_cells_and_recharge_layers(subtests, tmp_path_factory):
+    with subtests.test("array_recharge_idomain_and_irch"):
+        _check_array_recharge_idomain_and_irch(tmp_path_factory.mktemp("model"))
+    with subtests.test("single_layer_excluded_geometry"):
+        _check_single_layer_excluded_geometry(tmp_path_factory.mktemp("model"))
+    with subtests.test("inactive_list_entries_require_explicit_opt_in"):
+        _check_inactive_list_entries_require_explicit_opt_in(
+            tmp_path_factory.mktemp("model")
+        )
+
+
+def _check_array_recharge_idomain_and_irch(tmp_path):
     """Excluded IDOMAIN and fixed-head cells do not receive array recharge."""
     sim = make_simulation(tmp_path)
     model = import_simulation(sim)
@@ -879,7 +1111,16 @@ def test_array_recharge_idomain_and_irch(tmp_path):
     assert rhs.sum() == pytest.approx(24.0)
 
 
-def test_excluded_geometry_preserves_active_interfaces():
+def test_vertical_geometry_validation(subtests):
+    with subtests.test("excluded_geometry_preserves_active_interfaces"):
+        _check_excluded_geometry_preserves_active_interfaces()
+    with subtests.test("active_zero_thickness_rejected"):
+        _check_active_zero_thickness_rejected()
+    with subtests.test("unrepresentable_inactive_internal_gap_rejected"):
+        _check_unrepresentable_inactive_internal_gap_rejected()
+
+
+def _check_excluded_geometry_preserves_active_interfaces():
     """Repair excluded columns, end cells and internal gaps without changing live cells."""
     # Columns: entirely inactive, top excluded, bottom excluded, internal gap.
     original = np.array([
@@ -903,14 +1144,14 @@ def test_excluded_geometry_preserves_active_interfaces():
     np.testing.assert_array_equal(original, original_copy)
 
 
-def test_active_zero_thickness_rejected():
+def _check_active_zero_thickness_rejected():
     """A real active-cell pinch-out must not be silently changed."""
     interfaces = np.array([10., 10., 0.])[:, None, None]
     with pytest.raises(UnsupportedMF6Model, match="active cells"):
         _prepare_interfaces(interfaces, np.ones((2, 1, 1), dtype=bool))
 
 
-def test_unrepresentable_inactive_internal_gap_rejected():
+def _check_unrepresentable_inactive_internal_gap_rejected():
     """Both bounding active elevations must remain fixed."""
     interfaces = np.array([10., 5., 5., 0.])[:, None, None]
     active = np.array([True, False, True])[:, None, None]
@@ -918,7 +1159,7 @@ def test_unrepresentable_inactive_internal_gap_rejected():
         _prepare_interfaces(interfaces, active)
 
 
-def test_single_layer_excluded_geometry(tmp_path):
+def _check_single_layer_excluded_geometry(tmp_path):
     """Read a native DIS with a completely excluded zero-thickness column."""
     sim = flopy.mf6.MFSimulation(sim_name="single", sim_ws=str(tmp_path))
     flopy.mf6.ModflowTdis(sim)
@@ -939,7 +1180,7 @@ def test_single_layer_excluded_geometry(tmp_path):
     np.testing.assert_array_equal(model.interfaces[:, 0, 0], [10., 0.])
 
 
-def test_excluded_geometry_native_parity(tmp_path, solver_device, pinned_mf6):
+def _check_excluded_geometry_native_parity(tmp_path, solver_device, pinned_mf6):
     """Import inactive zero-thickness cells and compare untouched native MF6."""
     workspace = tmp_path / "mf6"
     sim = make_simulation(workspace)
@@ -966,8 +1207,25 @@ def test_excluded_geometry_native_parity(tmp_path, solver_device, pinned_mf6):
         assert comparison["max_abs"] < 1e-6, comparison
 
 
-@pytest.mark.parametrize("configured_precision", [None, "float32", "float64"])
-def test_mf6_import_precision_independent(tmp_path, configured_precision):
+def test_import_precision(subtests, tmp_path_factory, solver_device):
+    for configured_precision in [None, "float32", "float64"]:
+        with subtests.test(
+            "mf6_import_precision_independent",
+            configured_precision=configured_precision,
+        ):
+            _check_mf6_import_precision_independent(
+                tmp_path_factory.mktemp("model"),
+                configured_precision,
+            )
+    with subtests.test("mf6_import_full_precision_override"):
+        _check_mf6_import_full_precision_override(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    with subtests.test("uniform_fast_npf_in_fp32_process"):
+        _check_uniform_fast_npf_in_fp32_process()
+
+
+def _check_mf6_import_precision_independent(tmp_path, configured_precision):
     """Run an actual imported model after the process precision is initialised."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
@@ -994,7 +1252,7 @@ def test_mf6_import_precision_independent(tmp_path, configured_precision):
                     str(tmp_path / "dw")], env=env, check=True)
 
 
-def test_mf6_import_full_precision_override(tmp_path, solver_device):
+def _check_mf6_import_full_precision_override(tmp_path, solver_device):
     """An explicit full-FP64 profile retains the same accepted physical solution."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
@@ -1007,7 +1265,7 @@ def test_mf6_import_full_precision_override(tmp_path, solver_device):
     assert all(row["max_abs"] < 1e-6 for row in full["head_comparison"])
 
 
-def test_uniform_fast_npf_in_fp32_process():
+def _check_uniform_fast_npf_in_fp32_process():
     """The direct confined fast path also owns its FP64 face and head fields."""
     env = dict(os.environ, DARCY_FLOAT="float32")
     code = (
@@ -1034,7 +1292,7 @@ def test_uniform_fast_npf_in_fp32_process():
 
 
 
-def test_chd_overlaps_native_parity(tmp_path, solver_device, pinned_mf6):
+def _check_chd_overlaps_native_parity(tmp_path, solver_device, pinned_mf6):
     """MF6 suppresses GHB, WEL, DRN and RIV on prescribed-head cells."""
     workspace = tmp_path / "mf6"
     sim = make_simulation(workspace)
@@ -1073,7 +1331,7 @@ def test_chd_overlaps_native_parity(tmp_path, solver_device, pinned_mf6):
     assert "GHB" not in periods[2]["packages"]
 
 
-def test_inactive_list_entries_require_explicit_opt_in(tmp_path):
+def _check_inactive_list_entries_require_explicit_opt_in(tmp_path):
     """Never conflate native CHD suppression with invalid inactive list data."""
     sim = make_simulation(tmp_path)
     model = import_simulation(sim)
@@ -1090,7 +1348,24 @@ def test_inactive_list_entries_require_explicit_opt_in(tmp_path):
     assert diagnostics["GHB"]["inactive"]["first_cell"] == [0, 1, 4]
 
 
-def test_overwrite_replaces_only_run_files(tmp_path, solver_device):
+def test_output_ownership_and_diagnostics(
+    subtests, tmp_path_factory, solver_device, capsys
+):
+    with subtests.test("overwrite_replaces_only_run_files"):
+        _check_overwrite_replaces_only_run_files(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    with subtests.test("import_progress_and_effective_controls"):
+        _check_import_progress_and_effective_controls(
+            tmp_path_factory.mktemp("model"), solver_device, capsys
+        )
+    with subtests.test("failed_import_writes_solver_diagnostics"):
+        _check_failed_import_writes_solver_diagnostics(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+
+
+def _check_overwrite_replaces_only_run_files(tmp_path, solver_device):
     """Reuse a failed or completed output workspace without deleting unrelated files."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
@@ -1115,7 +1390,7 @@ def test_overwrite_replaces_only_run_files(tmp_path, solver_device):
 
 
 
-def test_import_benchmark_profile_and_overrides(tmp_path):
+def _check_import_benchmark_profile_and_overrides(tmp_path):
     """The importer must use the checked-in qualification settings, not ad hoc defaults."""
     import json
     from pathlib import Path
@@ -1149,7 +1424,7 @@ def test_import_benchmark_profile_and_overrides(tmp_path):
         assert asdict(overridden["npf_newton_controls"])[name] == value
 
 
-def test_import_progress_and_effective_controls(tmp_path, solver_device, capsys):
+def _check_import_progress_and_effective_controls(tmp_path, solver_device, capsys):
     """Expose progress and actual native settings without altering acceptance."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
@@ -1184,7 +1459,7 @@ def test_import_progress_and_effective_controls(tmp_path, solver_device, capsys)
 
 
 
-def test_failed_import_writes_solver_diagnostics(tmp_path, solver_device):
+def _check_failed_import_writes_solver_diagnostics(tmp_path, solver_device):
     """A rejected solve leaves diagnostic JSON but no completed head history."""
     import json
 
@@ -1202,7 +1477,7 @@ def test_failed_import_writes_solver_diagnostics(tmp_path, solver_device):
     assert not (output / "darcywarp.hds").exists()
 
 
-def test_short_uphill_fallback_preserves_accepted_state(solver_device):
+def _check_short_uphill_fallback_preserves_accepted_state(solver_device):
     """Head-change closure must not commit a trial that worsens water balance."""
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import (
@@ -1245,7 +1520,39 @@ def test_short_uphill_fallback_preserves_accepted_state(solver_device):
             workspace.close()
 
 
-def test_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solver_device):
+def test_newton_closure_and_wet_heads(
+    subtests, tmp_path_factory, solver_device, monkeypatch
+):
+    with subtests.test("newton_only_import_reaches_supported_below_bottom_head"):
+        _check_newton_only_import_reaches_supported_below_bottom_head(
+            tmp_path_factory.mktemp("model"), solver_device
+        )
+    for transient in [False, True]:
+        with subtests.test(
+            "head_closure_respects_absolute_flow_allowance_on_unforced_rows",
+            transient=transient,
+        ):
+            _check_head_closure_respects_absolute_flow_allowance_on_unforced_rows(
+                solver_device, transient
+            )
+    with (
+        subtests.test("disconnected_recharge_starts_at_imported_head"),
+        monkeypatch.context() as patch,
+    ):
+        _check_disconnected_recharge_starts_at_imported_head(
+            tmp_path_factory.mktemp("model"), solver_device, patch
+        )
+    for under_relaxation in [False, True]:
+        with subtests.test(
+            "recharge_trial_preserves_representable_wet_head",
+            under_relaxation=under_relaxation,
+        ):
+            _check_recharge_trial_preserves_representable_wet_head(
+                solver_device, under_relaxation
+            )
+
+
+def _check_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solver_device):
     directory = tmp_path / "source"
     simulation = flopy.mf6.MFSimulation(sim_name="pumped", sim_ws=directory)
     flopy.mf6.ModflowTdis(simulation, time_units="DAYS", perioddata=[(1., 1, 1.)])
@@ -1275,8 +1582,7 @@ def test_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solver
         assert reader.get_data().item() == pytest.approx(-1., abs=1e-8)
 
 
-@pytest.mark.parametrize("transient", [False, True])
-def test_head_closure_respects_absolute_flow_allowance_on_unforced_rows(solver_device, transient):
+def _check_head_closure_respects_absolute_flow_allowance_on_unforced_rows(solver_device, transient):
     from DARCY_WARP_PACKAGE.solvers.npf662_3d import case_from_model
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace, device_accepted, residual_merit
     from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference
@@ -1339,7 +1645,7 @@ def test_head_closure_respects_absolute_flow_allowance_on_unforced_rows(solver_d
             workspace.close()
 
 
-def test_disconnected_recharge_starts_at_imported_head(tmp_path, solver_device, monkeypatch):
+def _check_disconnected_recharge_starts_at_imported_head(tmp_path, solver_device, monkeypatch):
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
 
     directory = tmp_path / "source"
@@ -1375,8 +1681,7 @@ def test_disconnected_recharge_starts_at_imported_head(tmp_path, solver_device, 
         assert reader.get_data()[0, 0, 0] == pytest.approx(1., abs=6.e-6)
 
 
-@pytest.mark.parametrize("under_relaxation", [False, True])
-def test_recharge_trial_preserves_representable_wet_head(solver_device, under_relaxation):
+def _check_recharge_trial_preserves_representable_wet_head(solver_device, under_relaxation):
     import warp as wp
     from DARCY_WARP_PACKAGE.solvers.npf662_kernels import candidate_head
 
@@ -1399,7 +1704,7 @@ def test_recharge_trial_preserves_representable_wet_head(solver_device, under_re
     np.testing.assert_array_equal(trial.numpy(), [wet, wet, wet if under_relaxation else drier])
 
 
-def test_multilayer_convertible_newton_matches_native_mf6(tmp_path, solver_device, pinned_mf6):
+def _check_multilayer_convertible_newton_matches_native_mf6(tmp_path, solver_device, pinned_mf6):
     """Verify the full 3D correction operator and the independent MF6 endpoint."""
     import json
     import warp as wp
@@ -1558,7 +1863,7 @@ def test_multilayer_convertible_newton_matches_native_mf6(tmp_path, solver_devic
     assert receipt["gates_passed"] and receipt["cpu"]["independent_accepted"]
 
 
-def test_unknown_external_series_with_digits(tmp_path):
+def _check_unknown_external_series_with_digits(tmp_path):
     """Keep a missing named well rate from becoming a numerical extraction rate.
 
     :param tmp_path: Isolated MF6 input directory.
@@ -1583,8 +1888,7 @@ def test_unknown_external_series_with_digits(tmp_path):
     assert records.q.tolist() == ["rate_4k"]
 
 
-@pytest.mark.parametrize("override", [None, .1])
-def test_authored_outer_closure_prepared(tmp_path, solver_device, override):
+def _check_authored_outer_closure_prepared(tmp_path, solver_device, override):
     """Carry the model's head-change criterion through compilation and execution.
 
     :param tmp_path: Temporary model directory.

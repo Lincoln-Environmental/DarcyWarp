@@ -6,9 +6,21 @@ import warp as wp
 from working_tests.npf_adjoint import run
 
 
-@pytest.mark.parametrize("convertible,transient", [(True, False), (True, True), (False, True)])
-@pytest.mark.parametrize("stretched", [False, True])
-def test_accepted_step(convertible, transient, stretched):
+def test_head_and_stress_gradients(subtests):
+    for stretched in [False, True]:
+        for convertible, transient in [(True, False), (True, True), (False, True)]:
+            with subtests.test(
+                "accepted_step",
+                stretched=stretched,
+                convertible=convertible,
+                transient=transient,
+            ):
+                _check_accepted_step(convertible, transient, stretched)
+    with subtests.test("stress_observations_and_barriers"):
+        _check_stress_observations_and_barriers()
+
+
+def _check_accepted_step(convertible, transient, stretched):
     opts = dict(convertible=convertible, transient=transient, stretched=stretched)
     base, v = run(gradients=True, restore=True, **opts)
     errors = []
@@ -28,7 +40,7 @@ def test_cuda():
         np.testing.assert_allclose(cpu, cuda, atol=5.e-8, rtol=1.e-6)
 
 
-def test_stress_observations_and_barriers():
+def _check_stress_observations_and_barriers():
     _, tangent = run(gradients=True, packages=True, restore=True)
     eps = 1.e-4
     fd = (run(perturb=eps, packages=True)-run(perturb=-eps, packages=True))/(2.*eps)
@@ -36,11 +48,30 @@ def test_stress_observations_and_barriers():
     np.testing.assert_allclose(tangent[-73:], fd[-73:], rtol=2.e-5, atol=1.e-8)
 
 
-@pytest.mark.parametrize("transient,storage,structures,dt", [
-    (False, False, False, .25), (True, False, False, .25),
-    (False, True, True, .25), (True, True, False, .25), (True, True, True, 4.),
-])
-def test_routed_sfr(transient, storage, structures, dt):
+def test_channel_routing_gradients(subtests):
+    for transient, storage, structures, dt in [
+        (False, False, False, 0.25),
+        (True, False, False, 0.25),
+        (False, True, True, 0.25),
+        (True, True, False, 0.25),
+        (True, True, True, 4.0),
+    ]:
+        with subtests.test(
+            "routed_sfr",
+            transient=transient,
+            storage=storage,
+            structures=structures,
+            dt=dt,
+        ):
+            _check_routed_sfr(transient, storage, structures, dt)
+    for tabular in [False, True]:
+        with subtests.test("stored_stream_transition", tabular=tabular):
+            _check_stored_stream_transition(tabular)
+    with subtests.test("shared_cells_multiple_stream_networks"):
+        _check_shared_cells_multiple_stream_networks()
+
+
+def _check_routed_sfr(transient, storage, structures, dt):
     options = dict(transient=transient, streams=True, storage=storage, structures=structures, dt=dt)
     count = 30 if storage else 18
     base, tangent = run(**options, gradients=True, restore=storage)
@@ -57,8 +88,7 @@ def test_routed_sfr(transient, storage, structures, dt):
     assert errors[1] < .03*errors[0]
 
 
-@pytest.mark.parametrize("tabular", [False, True])
-def test_stored_stream_transition(tabular):
+def _check_stored_stream_transition(tabular):
     options = dict(transient=False, streams=True, storage=True, structures=True, packages=True, advance=True, dt=4.,
                    tabular=tabular)
     _, tangent = run(**options, gradients=True)
@@ -70,13 +100,25 @@ def test_stored_stream_transition(tabular):
     assert np.linalg.norm((fd-tangent)[-30:]) < 1.e-5*np.linalg.norm(fd[-30:])
 
 
-def test_nonzero_dry_history_direction_rejected():
+def test_dry_history_and_depth_directions(subtests):
+    with subtests.test("nonzero_dry_history_direction_rejected"):
+        _check_nonzero_dry_history_direction_rejected()
+    for storage in [False, True]:
+        with subtests.test("dry_and_depleted_reaches", storage=storage):
+            _check_dry_and_depleted_reaches(storage)
+    for dt, depth_control in [(4.0, "dry_inlet"), (0.25, "wet_inlet")]:
+        with subtests.test(
+            "dry_storage_depth_direction", dt=dt, depth_control=depth_control
+        ):
+            _check_dry_storage_depth_direction(dt, depth_control)
+
+
+def _check_nonzero_dry_history_direction_rejected():
     with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
         run(streams=True, storage=True, dt=4., dry_start=True, gradients=True)
 
 
-@pytest.mark.parametrize("storage", [False, True])
-def test_dry_and_depleted_reaches(storage):
+def _check_dry_and_depleted_reaches(storage):
     options = dict(streams=True, structures=True, storage=storage, dry_reaches=True, tabular=False, dt=4.)
     _, tangent = run(**options, gradients=True, restore=True)
     step = 1.e-4
@@ -87,8 +129,7 @@ def test_dry_and_depleted_reaches(storage):
     assert np.linalg.norm(fd-tangent) < 1.e-5*np.linalg.norm(fd)
 
 
-@pytest.mark.parametrize("dt,depth_control", [(4., "dry_inlet"), (.25, "wet_inlet")])
-def test_dry_storage_depth_direction(dt, depth_control):
+def _check_dry_storage_depth_direction(dt, depth_control):
     options = dict(streams=True, storage=True, dt=dt, depth_control=depth_control)
     base, tangent = run(**options, gradients=True, restore=True)
     # A dry endpoint can only become wetter. Use extrapolated one-sided
@@ -102,7 +143,7 @@ def test_dry_storage_depth_direction(dt, depth_control):
     assert np.linalg.norm((fd-tangent)[-30:]) < 1.e-5*np.linalg.norm(fd[-30:])
 
 
-def test_shared_cells_multiple_stream_networks():
+def _check_shared_cells_multiple_stream_networks():
     options = dict(streams=True, structures=True, storage=True, multiple=True, dt=4.)
     _, tangent = run(**options, gradients=True, restore=True)
     step = 1.e-4

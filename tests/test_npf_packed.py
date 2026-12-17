@@ -14,8 +14,20 @@ def _action(level, vector):
     return level.diag.numpy()*vector - np.sum(level.weights.numpy()*neighbours, axis=1)
 
 
-@pytest.mark.parametrize("nz,direction_major", [(1, False), (3, False), (3, True)])
-def test_galerkin_and_symmetric_inverse(nz, direction_major):
+def test_matrix_and_exact_actions(subtests):
+    for nz, direction_major in [(1, False), (3, False), (3, True)]:
+        with subtests.test(
+            "galerkin_and_symmetric_inverse", nz=nz, direction_major=direction_major
+        ):
+            _check_galerkin_and_symmetric_inverse(nz, direction_major)
+    for variant in ["x", "layered", "disconnected"]:
+        with subtests.test("analytical", variant=variant):
+            _check_analytical(variant)
+    with subtests.test("pass_through_link_keeps_exact_action"):
+        _check_pass_through_link_keeps_exact_action()
+
+
+def _check_galerkin_and_symmetric_inverse(nz, direction_major):
     # Odd extents, holes, two separate components, anisotropy, CHD rows.
     shape = (nz, 19, 27)
     grid = np.arange(np.prod(shape)).reshape(shape)
@@ -82,8 +94,7 @@ def _solve(case, **kwargs):
                            npf_final_relative_tolerance=1.e-11, **kwargs)
 
 
-@pytest.mark.parametrize("variant", ["x", "layered", "disconnected"])
-def test_analytical(variant):
+def _check_analytical(variant):
     case = _case(variant)
     h, info = _solve(case, npf_layout="packed")
     assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
@@ -93,7 +104,14 @@ def test_analytical(variant):
     np.testing.assert_allclose(h[mask], case.values[mask], atol=1.e-8, rtol=0.)
 
 
-def test_mf6_conductivity_and_flux(pinned_mf6, tmp_path):
+def test_native_flux_and_transient_history(subtests, pinned_mf6, tmp_path_factory):
+    with subtests.test("mf6_conductivity_and_flux"):
+        _check_mf6_conductivity_and_flux(pinned_mf6, tmp_path_factory.mktemp("model"))
+    with subtests.test("transient_mf6_mixed"):
+        _check_transient_mf6_mixed(pinned_mf6, tmp_path_factory.mktemp("model"))
+
+
+def _check_mf6_conductivity_and_flux(pinned_mf6, tmp_path):
     from DARCY_WARP_PACKAGE.validation.npf662_mf6 import run_reference_mf6
     from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
     case = _case("masked")
@@ -108,9 +126,21 @@ def test_mf6_conductivity_and_flux(pinned_mf6, tmp_path):
     assert error < 1.e-7 and flux_error < 1.e-7
 
 
-@pytest.mark.parametrize("convertible,transient,route", [
-    (False, True, False), (True, True, False), (True, False, True)])
-def test_derivatives(convertible, transient, route):
+def test_derivatives_and_history(subtests):
+    for convertible, transient, route in [
+        (False, True, False),
+        (True, True, False),
+        (True, False, True),
+    ]:
+        with subtests.test(
+            "derivatives", convertible=convertible, transient=transient, route=route
+        ):
+            _check_derivatives(convertible, transient, route)
+    with subtests.test("history_refresh_and_rebinding"):
+        _check_history_refresh_and_rebinding()
+
+
+def _check_derivatives(convertible, transient, route):
     from working_tests.npf_adjoint import run
     options = dict(convertible=convertible, transient=transient, packages=convertible,
                    streams=route, structures=route, storage=route, advance=route, dt=4. if route else .25)
@@ -127,7 +157,7 @@ def test_derivatives(convertible, transient, route):
     assert error < 1.e-5
 
 
-def test_history_refresh_and_rebinding():
+def _check_history_refresh_and_rebinding():
     from working_tests.validate_npf662_confined import make_gpu_model
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
     case = _case("masked")
@@ -160,7 +190,7 @@ def test_history_refresh_and_rebinding():
         np.testing.assert_allclose(h, baseline, atol=1.e-7, rtol=0.)
 
 
-def test_pass_through_link_keeps_exact_action():
+def _check_pass_through_link_keeps_exact_action():
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     shape = (3, 1, 2)
     active = np.ones(shape, dtype=bool)
@@ -205,8 +235,15 @@ def test_packed_cuda(graphs):
         np.testing.assert_allclose(cpu, gpu, atol=5.e-8, rtol=1.e-6)
 
 
-@pytest.mark.parametrize("initial", [-.2, 1.e-8])
-def test_dry_source_safeguards(initial):
+def test_dry_and_isolated_equations(subtests):
+    for initial in [-0.2, 1e-08]:
+        with subtests.test("dry_source_safeguards", initial=initial):
+            _check_dry_source_safeguards(initial)
+    with subtests.test("isolated_equation_and_layout_selection"):
+        _check_isolated_equation_and_layout_selection()
+
+
+def _check_dry_source_safeguards(initial):
     from DARCY_WARP_PACKAGE.validation.npf662_benchmark_cases import make_layered_dry_source
     case = make_layered_dry_source(initial=initial)
     for layout in ("dense", "packed"):
@@ -222,7 +259,7 @@ def test_dry_source_safeguards(initial):
             assert any(item.get("zero_rows") for item in attempts)
 
 
-def test_isolated_equation_and_layout_selection():
+def _check_isolated_equation_and_layout_selection():
     from working_tests.validate_npf662_confined import make_gpu_model
     case = _case("disconnected", nz=1, ny=65, nx=80)
     with make_gpu_model(case=case, device="cpu") as model:
@@ -240,7 +277,7 @@ def test_isolated_equation_and_layout_selection():
         _solve(case, npf_layout="packed")
 
 
-def test_transient_mf6_mixed(pinned_mf6, tmp_path):
+def _check_transient_mf6_mixed(pinned_mf6, tmp_path):
     from dataclasses import replace
     from DARCY_WARP_PACKAGE.validation.npf662_transient_mf6 import run_transient_mf6
     from working_tests.validate_npf662_confined import make_gpu_model

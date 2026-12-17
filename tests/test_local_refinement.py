@@ -10,14 +10,22 @@ from DARCY_WARP_PACKAGE.local_refinement import LocalConfinedSolver
 pytest.importorskip("shapely")
 
 
-@pytest.fixture(params=["quadtree", "blocks"])
-def grid(request):
+def _grid(layout):
     builder = GridBuilder(extent=(0.0, 0.0, 12.0, 10.0), base_size=1.0)
     builder.refine_points([(5.1, 4.3)], cell_size=0.25, radius=1.0)
-    return builder.build_local(method=request.param, block_size=2)
+    return builder.build_local(method=layout, block_size=2)
 
 
-def test_balanced_faces_and_clipped_routing(grid):
+def test_leaf_geometry_and_conservative_transfer(subtests):
+    for layout in ("quadtree", "blocks"):
+        grid = _grid(layout)
+        with subtests.test("balanced_faces_and_clipped_routing", layout=layout):
+            _check_balanced_faces_and_clipped_routing(grid)
+        with subtests.test("local_overlay_and_recharge_transfer", layout=layout):
+            _check_local_overlay_and_recharge_transfer(grid)
+
+
+def _check_balanced_faces_and_clipped_routing(grid):
     assert grid.areas.sum() == pytest.approx(120.0)
     assert grid.n < 120 * 16
     assert np.max(np.abs(grid.level[grid.left] - grid.level[grid.right])) == 1
@@ -35,7 +43,13 @@ def test_balanced_faces_and_clipped_routing(grid):
         assert grid.world_to_cell((a + b) / 2 - 1.0, 4.0) == i
 
 
-def test_linear_patch_matches_xt3d(grid, pinned_mf6, tmp_path, solver_device):
+def test_linear_patch_matches_xt3d(subtests, pinned_mf6, tmp_path_factory, solver_device):
+    for layout in ("quadtree", "blocks"):
+        with subtests.test(layout=layout):
+            _check_linear_patch(_grid(layout), pinned_mf6, tmp_path_factory.mktemp(layout), solver_device)
+
+
+def _check_linear_patch(grid, pinned_mf6, tmp_path, solver_device):
     import flopy
 
     x, y = grid.centres.T
@@ -77,7 +91,15 @@ def test_linear_patch_matches_xt3d(grid, pinned_mf6, tmp_path, solver_device):
     assert np.max(abs(pumped.residual[~fixed])) < 1e-8
 
 
-def test_stream_and_well_layouts(solver_device):
+def test_stream_and_well_workspace(subtests, solver_device):
+    with subtests.test("stream and well layouts"):
+        _check_stream_and_well_layouts(solver_device)
+    for layout in ("quadtree", "blocks"):
+        with subtests.test("workspace reuse", layout=layout):
+            _check_reusable_stream_workspace_and_independent_results(_grid(layout), solver_device)
+
+
+def _check_stream_and_well_layouts(solver_device):
     from examples.grid_refinement import layouts, run
 
     with pytest.warns(UserWarning, match="Full rows"):
@@ -90,7 +112,7 @@ def test_stream_and_well_layouts(solver_device):
     assert results["quadtree"]["cells"] < results["blocks"]["cells"] < results["rectilinear"]["cells"]
 
 
-def test_local_overlay_and_recharge_transfer(grid):
+def _check_local_overlay_and_recharge_transfer(grid):
     from shapely.geometry import box
 
     from DARCY_WARP_PACKAGE import RectilinearGrid
@@ -120,7 +142,16 @@ def test_local_overlay_and_recharge_transfer(grid):
         grid.remap(1.0, source=RectilinearGrid.uniform(nx=1, ny=1, dx=1.0))
 
 
-def test_recharge_storage_and_component_checks(grid, solver_device):
+def test_recharge_and_state_dependent_anchors(subtests, solver_device):
+    for layout in ("quadtree", "blocks"):
+        grid = _grid(layout)
+        with subtests.test("recharge_storage_and_component_checks", layout=layout):
+            _check_recharge_storage_and_component_checks(grid, solver_device)
+        with subtests.test("disconnected_state_dependent_anchors", layout=layout):
+            _check_disconnected_state_dependent_anchors(grid, solver_device)
+
+
+def _check_recharge_storage_and_component_checks(grid, solver_device):
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 
     domain = np.ones((2, grid.n), dtype=int)
@@ -157,7 +188,25 @@ def test_storage_only_leaf_and_failed_step(solver_device):
     np.testing.assert_array_equal(previous, [[5.0]])
 
 
-def test_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device):
+def test_upstream_jacobian_and_replayed_forcing(subtests, solver_device):
+    for layout in ("quadtree", "blocks"):
+        grid = _grid(layout)
+        with subtests.test(
+            "warp_jacobian_tracks_changing_upstream_cells", layout=layout
+        ):
+            _check_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device)
+        for cell_type in [0, 1]:
+            with subtests.test(
+                "hybrid_layout_replays_with_changed_forcing",
+                layout=layout,
+                cell_type=cell_type,
+            ):
+                _check_hybrid_layout_replays_with_changed_forcing(
+                    grid, solver_device, cell_type
+                )
+
+
+def _check_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device):
     """Invert a centred finite-difference derivative, then reverse the head gradient."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 
@@ -191,8 +240,7 @@ def test_warp_jacobian_tracks_changing_upstream_cells(grid, solver_device):
         np.testing.assert_allclose(recovered, direction[free], atol=1.0e-8, rtol=0.0)
 
 
-@pytest.mark.parametrize("cell_type", [0, 1])
-def test_hybrid_layout_replays_with_changed_forcing(grid, solver_device, cell_type):
+def _check_hybrid_layout_replays_with_changed_forcing(grid, solver_device, cell_type):
     """Force the CUDA packing and bounded graph path on Warp CPU as well."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 
@@ -245,7 +293,7 @@ def test_hybrid_layout_replays_with_changed_forcing(grid, solver_device, cell_ty
         np.testing.assert_array_equal(old.head, saved)
 
 
-def test_reusable_stream_workspace_and_independent_results(grid, solver_device):
+def _check_reusable_stream_workspace_and_independent_results(grid, solver_device):
     from dataclasses import replace
 
     from DARCY_WARP_PACKAGE import LocalFlowSolver
@@ -312,7 +360,7 @@ def test_reusable_stream_workspace_and_independent_results(grid, solver_device):
     assert not model._step.routers and not cleared.budget["SFR"].any()
 
 
-def test_disconnected_state_dependent_anchors(grid, solver_device):
+def _check_disconnected_state_dependent_anchors(grid, solver_device):
     """A drain below the water table on one island cannot anchor another."""
     from DARCY_WARP_PACKAGE import LocalFlowSolver
 

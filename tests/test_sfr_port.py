@@ -16,7 +16,30 @@ def make_reach(cell=None, bed_k=0.001):
     return Reach(100.0, 2.0, 10.0, 0.5, bed_k, 0.001, 0.03, cell)
 
 
-def test_manning_and_smoothing():
+def test_manning_exchange_and_midpoint(subtests):
+    with subtests.test("manning_and_smoothing"):
+        _check_manning_and_smoothing()
+    with subtests.test("exchange_bed_clipping_and_fixed_cells"):
+        _check_exchange_bed_clipping_and_fixed_cells()
+    for head, upstream, lateral in [
+        (9.0, 1.0, 0.2),
+        (12.0, 0.3, 0.0),
+        (12.0, 0.0, 0.0),
+        (8.0, 0.01, 0.0),
+        (8.0, 0.0, 0.0),
+    ]:
+        with subtests.test(
+            "steady_midpoint_and_water_balance",
+            head=head,
+            upstream=upstream,
+            lateral=lateral,
+        ):
+            _check_steady_midpoint_and_water_balance(head, upstream, lateral)
+    with subtests.test("no_exchange_midpoint"):
+        _check_no_exchange_midpoint()
+
+
+def _check_manning_and_smoothing():
     reach = make_reach()
     depth = 0.4
     expected = 2.0 * depth ** (5.0 / 3.0) * math.sqrt(0.001) / 0.03
@@ -28,7 +51,7 @@ def test_manning_and_smoothing():
     assert channel_smoothing(1.0e-5) == 1.0
 
 
-def test_exchange_bed_clipping_and_fixed_cells():
+def _check_exchange_bed_clipping_and_fixed_cells():
     reach = make_reach()
     conductance = 0.001 * 100.0 * 2.0 / 0.5
     assert groundwater_exchange(0.2, 11.0, reach) == pytest.approx(conductance * 0.8)
@@ -38,11 +61,7 @@ def test_exchange_bed_clipping_and_fixed_cells():
     assert groundwater_exchange(0.0, 11.0, reach) == 0.0
 
 
-@pytest.mark.parametrize("head,upstream,lateral", [
-    (9.0, 1.0, 0.2), (12.0, 0.3, 0.0),
-    (12.0, 0.0, 0.0), (8.0, 0.01, 0.0), (8.0, 0.0, 0.0),
-])
-def test_steady_midpoint_and_water_balance(head, upstream, lateral):
+def _check_steady_midpoint_and_water_balance(head, upstream, lateral):
     reach = make_reach()
     result = solve_steady_reach(reach, upstream=upstream, lateral=lateral, head=head)
     assert result.depth >= 0.0
@@ -58,7 +77,7 @@ def test_steady_midpoint_and_water_balance(head, upstream, lateral):
         assert result.outflow == 0.0
 
 
-def test_no_exchange_midpoint():
+def _check_no_exchange_midpoint():
     reach = make_reach()
     result = solve_steady_reach(reach, upstream=1.0, lateral=0.4, head=9.0, connected=False)
     assert result.depth == pytest.approx(manning_depth(1.2, reach))
@@ -81,7 +100,16 @@ def network_fixture():
     return network, heads, inflow, lateral
 
 
-def test_network_mass_balance_and_duplicate_groundwater_cell():
+def test_network_topology_and_masks(subtests):
+    with subtests.test("network_mass_balance_and_duplicate_groundwater_cell"):
+        _check_network_mass_balance_and_duplicate_groundwater_cell()
+    with subtests.test("network_rejects_cycle_and_incomplete_split"):
+        _check_network_rejects_cycle_and_incomplete_split()
+    with subtests.test("network_masks"):
+        _check_network_masks()
+
+
+def _check_network_mass_balance_and_duplicate_groundwater_cell():
     network, heads, inflow, lateral = network_fixture()
     result = network.solve_steady(heads, inflow=inflow, lateral=lateral)
     assert result.upstream[1] == pytest.approx(0.25 * result.outflow[3])
@@ -93,8 +121,23 @@ def test_network_mass_balance_and_duplicate_groundwater_cell():
         np.sum(inflow) + np.sum(lateral), abs=1.0e-11)
 
 
-@pytest.mark.parametrize('transient', [False, True])
-def test_sparse_sfr_recovery_routes_downstream_only(*, transient):
+def test_routed_linear_recovery(subtests, solver_device):
+    for transient in [False, True]:
+        with subtests.test(
+            "sparse_sfr_recovery_routes_downstream_only", transient=transient
+        ):
+            _check_sparse_sfr_recovery_routes_downstream_only(transient=transient)
+    with subtests.test("coupled_sfr_recovers_after_unusable_linear_directions"):
+        _check_coupled_sfr_recovers_after_unusable_linear_directions(
+            solver_device=solver_device
+        )
+    with subtests.test("sfr_routed_correction_cap_preserves_branch_crossings"):
+        _check_sfr_routed_correction_cap_preserves_branch_crossings(
+            solver_device=solver_device
+        )
+
+
+def _check_sparse_sfr_recovery_routes_downstream_only(*, transient):
     """Match full-route derivatives for non-topological reach IDs, diversions and storage.
 
     :param transient: Include a passive channel history in both evaluations.
@@ -129,7 +172,7 @@ def test_sparse_sfr_recovery_routes_downstream_only(*, transient):
     assert counts == dict(network_routing_evaluations=5, reach_routing_evaluations=15)
 
 
-def test_coupled_sfr_recovers_after_unusable_linear_directions(*, solver_device):
+def _check_coupled_sfr_recovers_after_unusable_linear_directions(*, solver_device):
     """Exercise routed recovery when the normal directions fail their linear gate.
 
     :param solver_device: Warp CPU or CUDA device.
@@ -226,7 +269,7 @@ def test_sfr_cudss_first_uses_checked_directions(*, solver_device, monkeypatch, 
         assert not following
 
 
-def test_sfr_routed_correction_cap_preserves_branch_crossings(*, solver_device):
+def _check_sfr_routed_correction_cap_preserves_branch_crossings(*, solver_device):
     """Cap confined, wet, drying and rewetting corrections on the solve device.
 
     :param solver_device: Warp test device.
@@ -249,7 +292,7 @@ def test_sfr_routed_correction_cap_preserves_branch_crossings(*, solver_device):
     np.testing.assert_array_equal(maximum.numpy(), [800., 12.])
 
 
-def test_network_rejects_cycle_and_incomplete_split():
+def _check_network_rejects_cycle_and_incomplete_split():
     reaches = [make_reach(), make_reach()]
     with pytest.raises(ValueError, match="cycle"):
         SFRNetwork(reaches, [(0, 1, 1.0), (1, 0, 1.0)])
@@ -257,7 +300,7 @@ def test_network_rejects_cycle_and_incomplete_split():
         SFRNetwork(reaches, [(0, 1, 0.8)])
 
 
-def test_network_masks():
+def _check_network_masks():
     network, heads, inflow, lateral = network_fixture()
     fixed = np.array([[[True, False]]])
     active = np.array([[[True, False]]])
@@ -266,7 +309,19 @@ def test_network_masks():
     np.testing.assert_array_equal(result.groundwater_rhs, 0.0)
 
 
-def test_warp_steady_matches_python(request):
+def test_warp_routing_and_parallel_inlets(subtests, request, solver_device):
+    with subtests.test("warp_steady_matches_python"):
+        _check_warp_steady_matches_python(request)
+    with subtests.test("warp_kinematic_and_sfr2_primitives"):
+        _check_warp_kinematic_and_sfr2_primitives(request)
+    for chain in [True, False]:
+        with subtests.test(
+            "parallel_inlet_repair_matches_ordered_channel", chain=chain
+        ):
+            _check_parallel_inlet_repair_matches_ordered_channel(solver_device, chain)
+
+
+def _check_warp_steady_matches_python(request):
     pytest.importorskip("warp")
     solver_device = request.getfixturevalue("solver_device")
     network, heads, inflow, lateral = network_fixture()
@@ -278,7 +333,14 @@ def test_warp_steady_matches_python(request):
                                        rtol=1.0e-10, atol=1.0e-9)
 
 
-def test_kinematic_branches():
+def test_kinematic_and_unsaturated_primitives(subtests):
+    with subtests.test("kinematic_branches"):
+        _check_kinematic_branches()
+    with subtests.test("legacy_sfr2_infiltration_and_wave_capacity"):
+        _check_legacy_sfr2_infiltration_and_wave_capacity()
+
+
+def _check_kinematic_branches():
     args = (1.0, 2.0, 3.0, 5.0, 0.2, 0.3, 0.4, 0.7, 0.02, 100.0, 0.7, 10.0)
     assert kinematic_residual(*args, 2.0) == pytest.approx(0.02)
     assert kinematic_residual(*args, 0.5) == pytest.approx(0.027)
@@ -286,7 +348,7 @@ def test_kinematic_branches():
     assert kinematic_storage(0.2, 0.3, 0.4, 0.7, 100.0, 10.0, 0.5) == pytest.approx(3.0)
 
 
-def test_legacy_sfr2_infiltration_and_wave_capacity():
+def _check_legacy_sfr2_infiltration_and_wave_capacity():
     args = dict(depth=0.5, bed_k=0.1, unsat_k=0.05, wet_perimeter=2.0,
                 bed_thickness=0.5, max_area=20.0, length=10.0, flow_check=1.0e-8,
                 max_waves=100, ntrail=10, old_bottom_flow=0.0, near_zero=1.0e-12)
@@ -296,10 +358,37 @@ def test_legacy_sfr2_infiltration_and_wave_capacity():
     assert sfr2_rectangular_infiltration(0.5, 0.1, 0.05, 0.5, 2.0, 10.0, 0.2, 0.0) == 0.0
 
 
-@pytest.mark.parametrize("boundary_head,inflow", [(9.0, 1.0), (12.0, 1.0),
-                                                  (12.0, 0.0), (8.0, 0.01),
-                                                  (8.0, 1.0e-10), (10.000001, 0.0)])
-def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, inflow):
+def test_native_reach_and_diversion_rates(
+    subtests, pinned_mf6, tmp_path_factory, solver_device
+):
+    for boundary_head, inflow in [
+        (9.0, 1.0),
+        (12.0, 1.0),
+        (12.0, 0.0),
+        (8.0, 0.01),
+        (8.0, 1e-10),
+        (10.000001, 0.0),
+    ]:
+        with subtests.test(
+            "mf6_rectangular_at_native_heads",
+            boundary_head=boundary_head,
+            inflow=inflow,
+        ):
+            _check_mf6_rectangular_at_native_heads(
+                pinned_mf6,
+                tmp_path_factory.mktemp("model"),
+                boundary_head,
+                inflow,
+            )
+    with subtests.test("mf6_diversion_priorities_and_runoff"):
+        _check_mf6_diversion_priorities_and_runoff(
+            pinned_mf6=pinned_mf6,
+            tmp_path=tmp_path_factory.mktemp("model"),
+            solver_device=solver_device,
+        )
+
+
+def _check_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, inflow):
     """Matched-head SFR stage/exchange/outflow comparison, not coupled parity."""
     import flopy
 
@@ -341,10 +430,29 @@ def test_mf6_rectangular_at_native_heads(pinned_mf6, tmp_path, boundary_head, in
     assert result.outflow[0] == pytest.approx(outlet, abs=1.0e-7)
 
 
-@pytest.mark.parametrize('device', ['cpu', 'cuda:0'])
-@pytest.mark.parametrize('storage,tabular', [(False, False), (True, False), (False, True), (True, True)])
-@pytest.mark.parametrize("stretched", [False, True])
-def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular, stretched):
+def test_coupled_mf6_sfr_import(subtests, pinned_mf6, tmp_path_factory):
+    for stretched in [False, True]:
+        for storage, tabular in [
+            (False, False),
+            (True, False),
+            (False, True),
+            (True, True),
+        ]:
+            for device in ["cpu", "cuda:0"]:
+                with subtests.test(
+                    stretched=stretched, storage=storage, tabular=tabular, device=device
+                ):
+                    _check_coupled_mf6_sfr_import(
+                        pinned_mf6=pinned_mf6,
+                        tmp_path=tmp_path_factory.mktemp("model"),
+                        device=device,
+                        storage=storage,
+                        tabular=tabular,
+                        stretched=stretched,
+                    )
+
+
+def _check_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabular, stretched):
     """Verify coupled heads, routed flow and source ownership across stress periods.
 
     :param pinned_mf6: MODFLOW 6.6.2 executable.
@@ -461,7 +569,7 @@ def test_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabula
                                            expected['sfr_reaches']['stream'][name], atol=1.e-8, rtol=0.)
 
 
-def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_device):
+def _check_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_device):
     """Compare sequential diversion priorities and supply-limited negative runoff.
 
     :param pinned_mf6: Pinned MODFLOW 6 executable.
@@ -507,7 +615,7 @@ def test_mf6_diversion_priorities_and_runoff(*, pinned_mf6, tmp_path, solver_dev
         np.testing.assert_allclose(routed['outlet'], -outlet['q'], atol=1.e-12, rtol=0.)
 
 
-def test_warp_kinematic_and_sfr2_primitives(request):
+def _check_warp_kinematic_and_sfr2_primitives(request):
     wp = pytest.importorskip("warp")
     from DARCY_WARP_PACKAGE.physics import sfr_kernels
 
@@ -546,8 +654,7 @@ def test_warp_kinematic_and_sfr2_primitives(request):
         np.testing.assert_allclose(result.numpy(), expected, rtol=1.0e-12, atol=1.0e-12)
 
 
-@pytest.mark.parametrize('chain', [True, False])
-def test_parallel_inlet_repair_matches_ordered_channel(solver_device, chain):
+def _check_parallel_inlet_repair_matches_ordered_channel(solver_device, chain):
     """Recheck predicted inlets across a split, diversion, confluence and channel storage."""
     import warp as wp
     from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage

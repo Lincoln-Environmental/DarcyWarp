@@ -1,6 +1,5 @@
 """Full accepted NPF receipts, native transport and independent forward perturbations."""
 import numpy as np
-import pytest
 import warp as wp
 
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -119,13 +118,26 @@ def case(method, order, eps=0.0, *, flow_branch=False, hydraulic_only=False, str
     return solver, NPFTransportStep(solver, tracer, head=head, info=info, transport_checkpoint_budget=2, include_head=subcycles, **options), d
 
 
-@pytest.mark.parametrize("method,order,streams,subcycles", [
-    ("ssprk2", "increasing_y", False, False), ("backward_euler", "decreasing_y", False, False),
-    ("ssprk2", "decreasing_y", True, False), ("ssprk2", "increasing_y", False, True),
-    ("backward_euler", "decreasing_y", False, True),
-])
-@pytest.mark.parametrize("stretched", [False, True])
-def test_npf_transport(method, order, streams, subcycles, stretched):
+def test_npf_transport(subtests):
+    for stretched in [False, True]:
+        for method, order, streams, subcycles in [
+            ("ssprk2", "increasing_y", False, False),
+            ("backward_euler", "decreasing_y", False, False),
+            ("ssprk2", "decreasing_y", True, False),
+            ("ssprk2", "increasing_y", False, True),
+            ("backward_euler", "decreasing_y", False, True),
+        ]:
+            with subtests.test(
+                stretched=stretched,
+                method=method,
+                order=order,
+                streams=streams,
+                subcycles=subcycles,
+            ):
+                _check_npf_transport(method, order, streams, subcycles, stretched)
+
+
+def _check_npf_transport(method, order, streams, subcycles, stretched):
     options = dict(stretched=stretched, hydraulic_only=method == "backward_euler", streams=streams, subcycles=subcycles)
     solver, op, d = case(method, order, **options)
     try:
