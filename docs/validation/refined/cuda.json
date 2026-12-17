@@ -1,0 +1,19 @@
+{
+  "architecture": "sm_80",
+  "warp": "1.17.0",
+  "cubin_bytes": {
+    "DARCY_WARP_PACKAGE.refined_particles": 39192,
+    "DARCY_WARP_PACKAGE.resident_series": 61976,
+    "DARCY_WARP_PACKAGE.solvers.resident_transport": 50736,
+    "DARCY_WARP_PACKAGE.solvers.resident_limiter": 50648,
+    "DARCY_WARP_PACKAGE.solvers.refined_flux": 34328,
+    "DARCY_WARP_PACKAGE.physics.sfr_kernels": 6690456,
+    "DARCY_WARP_PACKAGE.solvers.local_step": 91584,
+    "DARCY_WARP_PACKAGE.solvers.local_linear": 64024,
+    "DARCY_WARP_PACKAGE.solvers.transport_faces": 73176,
+    "DARCY_WARP_PACKAGE.solvers.local_krylov": 171376,
+    "DARCY_WARP_PACKAGE._heat_krylov": 111408,
+    "DARCY_WARP_PACKAGE._heat_geometry": 79960,
+    "DARCY_WARP_PACKAGE._heat": 280624
+  }
+}

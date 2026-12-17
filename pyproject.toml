@@ -14,6 +14,7 @@ dependencies = ["numpy", "scipy", "pandas", "warp-lang==1.17.0", "nvtx"]
 [project.optional-dependencies]
 mf6 = ["flopy"]
 grid = ["shapely>=2"]
+validation = ["shapely>=2", "flopy", "matplotlib>=3.7", "reportlab>=4"]
 test = ["shapely>=2", "pytest", "flopy", "filelock>=3"]
 
 [tool.setuptools.dynamic]

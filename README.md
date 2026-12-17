@@ -30,7 +30,12 @@ convertible cells and routed streams. Run
 `python -m examples.refined_stream_depletion` to compare all three with
 analytical drawdown and stream depletion. For [solute and heat on all
 three layouts](docs/grid_refinement.md#solute-and-heat-on-refined-grids),
-run `python -m examples.refined_transport`.
+run `python -m examples.refined_transport`. The [validation report](docs/refined_validation.pdf)
+compares heads, stream loss, concentration and temperature with analytical
+solutions and live MF6 GWF, GWT, GWE, SFT and SFE runs. See
+[advanced refined transport](docs/refined_workflows.md) for bounded
+reconstruction, dispersion tensors, routed stream transport, particles,
+adjoints, regridding and device-resident pumping periods.
 
 DarcyWarp provides **two-dimensional horizontal flow on a square-cell grid** and
 **three-dimensional flow on structured Cartesian and layered DIS grids**. The

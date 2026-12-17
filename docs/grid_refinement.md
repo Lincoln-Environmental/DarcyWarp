@@ -267,6 +267,10 @@ K-cycle, package support, transport and adjoint interfaces.
 
 ## Solute and heat on refined grids
 
+See the [validation report](refined_validation.pdf) for numerical fits
+and [advanced examples](refined_workflows.md) for the limiter, full
+dispersion tensors, stream routing, mesh changes and CUDA execution.
+
 Run `python -m examples.refined_transport` for all three layouts. The example
 uses a stream with prescribed stage (GHB), west and east head boundaries
 and a well in a second layer. It records one accepted steady flow solution
@@ -341,12 +345,13 @@ transmissivity by dividing it by this thickness to obtain conductivity.
   `dispersion_boundaries` for external face concentrations. The default is
   zero diffusive flux. The solute face flux is mass per second.
 - The default `storage="mobile"` requires hydraulic uptake to match the
-  change in saturated mobile pore volume. Choose `storage="equilibrated"`
-  explicitly to mix solute into water accumulated by the accepted storage
-  equation, including elastic storage. Heat uses this water-equivalent
-  inventory with a fixed solid matrix. Physical saturation sets conductance.
-  Solute requires positive water inventory in every active cell. Rebuild
-  the solvers after changing meshes.
+  change in saturated mobile pore volume computed with the same smoothed
+  saturation as STO-SY. Physical saturation sets conductance. Choose
+  `storage="equilibrated"` to accumulate accepted elastic storage or
+  `storage="mf6"` to use the GWT/GWE interval convention. The native-order
+  `RefinedHeat` defaults to equilibrated water with a fixed solid matrix.
+  Solute stores undissolved loads in dry cells until water returns.
+  Use `transfer_state` to move the accepted inventory to a new mesh.
 - Local heat accepts `power_w` per cell, `temperature_boundaries` in °C
   and inward `heat_flux` in W/m². Side keys are `xmin`, `xmax`, `ymin`,
   `ymax`, `zmin` and `zmax`. Local boundary values can be scalars or
@@ -358,9 +363,8 @@ transmissivity by dividing it by this thickness to obtain conductivity.
   vertical pass-through connections. The corresponding transport flux
   points from `water.mesh.left` to `water.mesh.right`. A skipped layer
   contributes distance and has no inventory. Routed SFR supplies the
-  groundwater exchange. Specify the incoming stream concentration or
-  temperature externally. In-stream chemistry and energy routing are
-  outside this calculation.
+  groundwater exchange. Prescribe incoming concentrations and temperatures
+  or couple `StreamTransport` to route them along the channel.
 
 ### Numerical checks
 
@@ -371,9 +375,10 @@ matrix and solves the increment with preconditioned GMRES. Repeated
 steps reuse the graph and retain matrix coefficients while the face
 rates, conductivities and diagonal stay fixed. The host checks the
 accepted water balance and independently reconstructs the scalar fluxes
-and budget. Use the [structured solvers](transport.md) for tensor
-dispersion, MUSCL and particle tracking. Local transport currently
-supports isotropic dispersion and upwind advection.
+and budget. Native-order solvers also offer bounded MUSCL advection,
+dispersion tensors and a device-resident loop for repeated forcing.
+`LocalParticleTracker` follows flow across split faces. The
+[structured solvers](transport.md) retain their existing interfaces.
 
 The example was checked against a live, coupled MODFLOW 6.6.2
 GWF/GWT/GWE simulation. Values below are maximum absolute differences over
@@ -507,7 +512,8 @@ on PATH. The native checks skip when it is unavailable.
 ```sh
 DARCYWARP_TEST_CPU_ONLY=1 DARCY_FLOAT=float64 python -m pytest -q -ra \
   tests/test_grid_refinement.py tests/test_local_refinement.py \
-  tests/test_refinement_validation.py tests/test_native_parity.py \
+  tests/test_refinement_validation.py tests/test_refined_transport.py tests/test_refined_extensions.py \
+  tests/test_native_parity.py \
   tests/test_mf6_import.py tests/test_sfr_port.py
 ```
 

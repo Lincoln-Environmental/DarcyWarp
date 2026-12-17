@@ -1,0 +1,38 @@
+[
+  {
+    "method": "rectilinear",
+    "device": "cpu",
+    "cells": 21105,
+    "layout": "csr",
+    "steps": 16,
+    "repeats": 3,
+    "max_error": 0.0,
+    "individual_ms": 155.62505031243745,
+    "resident_ms": 140.88594818758793,
+    "size": 0.125
+  },
+  {
+    "method": "blocks",
+    "device": "cpu",
+    "cells": 11728,
+    "layout": "csr",
+    "steps": 16,
+    "repeats": 3,
+    "max_error": 0.0,
+    "individual_ms": 36.7398248124573,
+    "resident_ms": 29.854591687580978,
+    "size": 0.125
+  },
+  {
+    "method": "quadtree",
+    "device": "cpu",
+    "cells": 10516,
+    "layout": "csr",
+    "steps": 16,
+    "repeats": 3,
+    "max_error": 0.0,
+    "individual_ms": 27.969227937546748,
+    "resident_ms": 24.033426499954658,
+    "size": 0.125
+  }
+]
