@@ -172,7 +172,7 @@ class LocalFlowSolver:
             index = np.ravel_multi_index(cell, self.shape)
             if not self.free[index]:
                 raise ValueError(f"{name} requires a free cell")
-            if name != "WEL" and fields[0] < 0:
+            if name not in ("WEL", "RCH") and fields[0] < 0:
                 raise ValueError(f"Negative {name} conductance")
             if name == "RIV" and fields[1] < fields[2]:
                 raise ValueError("River stage below bottom")
@@ -233,8 +233,11 @@ class LocalFlowSolver:
         ghb_entries=(),
         riv_entries=(),
         drn_entries=(),
+        evt_entries=(),
+        rch_entries=(),
         sfr_packages=(),
         sfr_states=None,
+        _sfr2=None,
         atol=1.0e-9,
         max_outer=50,
         maxiter=5000,
@@ -243,6 +246,8 @@ class LocalFlowSolver:
 
         Pass the last accepted head and channel states to advance time.
         Recharge [L/T] goes to the uppermost active cell of each column.
+        Additional rch_entries are (cell, volume rate). Supply evt_entries
+        as (cell, maximum volume rate, surface, extinction depth).
         Source and well rates [L³/T] are positive for injection. Use grid.line_entries
         for GHB, RIV and DRN. The tolerance is the free-cell residual
         Euclidean norm in volume per time.
@@ -284,6 +289,10 @@ class LocalFlowSolver:
         g, gc, stage = self._entries(ghb_entries, "GHB", 2)
         r, rc, river, bed = self._entries(riv_entries, "RIV", 3)
         d, dc, elev = self._entries(drn_entries, "DRN", 2)
+        e, max_et, surface, extinction = self._entries(evt_entries, "EVT", 3)
+        u, applied = self._entries(rch_entries, "RCH", 1)
+        if np.any(extinction <= 0):
+            raise ValueError("EVT extinction depth must be positive")
         sfr_packages = tuple(sfr_packages)
         streams = self._prepare_streams(sfr_packages, sfr_states, dt)
         top = self.active.argmax(axis=0) * self.grid.n + np.arange(self.grid.n)
@@ -295,6 +304,8 @@ class LocalFlowSolver:
         recharge_rate = np.zeros(n)
         np.add.at(wells, w, rates)
         recharge_rate[top] = np.where(free[top], rch, 0.0)
+
+        np.add.at(recharge_rate, u, applied)
 
         # Bind forcing once. Static restraints are sufficient until a dry
         # face splits a component, at which point the device flags a recheck.
@@ -308,8 +319,10 @@ class LocalFlowSolver:
         )
         grounded = ~self.convertible & (ss > 0) & free
         grounded[g[gc > 0]] = True
-        self._step.prepare_boundaries((g, gc, stage), (r, rc, river, bed), (d, dc, elev))
-        self._step.prepare_streams(sfr_packages, streams)
+        self._step.prepare_boundaries(
+            (g, gc, stage), (r, rc, river, bed), (d, dc, elev), (e, max_et, surface, extinction)
+        )
+        self._step.prepare_streams(sfr_packages, streams, _sfr2)
         h, count, outer = self._step.solve(
             self, head, forcing, self._anchored(self._labels, grounded), atol, max_outer, maxiter
         )
@@ -341,6 +354,15 @@ class LocalFlowSolver:
         ghb_rates = gc * (stage - h[g])
         river_rates = rc * (river - np.maximum(h[r], bed))
         drain_rates = -dc * np.maximum(h[d] - elev, 0.0)
+        if len(e):
+            budget["EVT"] = np.zeros(n)
+            et_rates = -max_et * np.clip(1 + (h[e] - surface) / extinction, 0.0, 1.0)
+            np.add.at(budget["EVT"], e, et_rates)
+            np.add.at(
+                tangent,
+                e,
+                (max_et / extinction) * ((h[e] > surface - extinction) & (h[e] < surface)),
+            )
         np.add.at(budget["GHB"], g, ghb_rates)
         np.add.at(tangent, g, gc)
         np.add.at(budget["RIV"], r, river_rates)
@@ -352,6 +374,8 @@ class LocalFlowSolver:
         # pre-channel diagonal separately.
         base_tangent = tangent.copy() if streams else tangent
         routed = self._stream_budget(streams, tangent, budget)
+        if _sfr2 is not None:
+            _sfr2.add_budget(tangent, budget["SFR"], h)
         residual = sum(budget.values()) - self.faces.incidence.T @ flow
         budget["CHD"] = np.where(fixed, -residual, 0.0)
         residual[fixed] = 0.0
@@ -385,5 +409,7 @@ class LocalFlowSolver:
                 "riv": (r, river_rates),
                 "drn": (d, drain_rates),
             }
-            result.water_receipt = record_water(self, result, previous, dt, entries, streams)
+            if len(e):
+                entries["evt"] = (e, et_rates)
+            result.water_receipt = record_water(self, result, previous, dt, entries, streams, _sfr2)
         return result

@@ -28,12 +28,12 @@
         "head_m": {
           "n": 1050000,
           "max_abs": 0.0005805794126700903,
-          "rmse": 3.146993832399863e-05
+          "rmse": 3.146993832404357e-05
         },
         "reach_recharge_m3_s": {
           "n": 150000,
           "max_abs": 0.00013019103306278514,
-          "rmse": 1.2602210572732025e-06
+          "rmse": 1.2602210572732713e-06
         },
         "gage_stage_m": {
           "n": 6000,
@@ -58,21 +58,21 @@
         "gage_storage_m3": {
           "n": 6000,
           "max_abs": 0.05659090757762897,
-          "rmse": 0.008637902600385277
+          "rmse": 0.008637902600363154
         },
         "gage_storage_raw_m3": {
           "n": 6000,
           "max_abs": 0.05659090757762897,
-          "rmse": 0.008637902600385277
+          "rmse": 0.008637902600363154
         },
         "gage_storage_rate_m3_s": {
           "n": 6000,
-          "max_abs": 9.84421982991074e-07,
-          "rmse": 1.9812714290674773e-08
+          "max_abs": 9.84421982926022e-07,
+          "rmse": 1.9812714289894298e-08
         }
       },
       "identified_empty_gage_subtotals": 0,
-      "max_cell_residual_l2_m3_s": 9.999812358673044e-09,
+      "max_cell_residual_l2_m3_s": 9.999812027786964e-09,
       "max_stream_residual_m3_s": 0.0,
       "max_unsaturated_residual_m3_s": 1.4112648995238779e-05,
       "max_routing_difference_m3_s": 1.734723475976807e-18,

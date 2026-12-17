@@ -32,6 +32,29 @@ class Plan:
     span: np.ndarray
 
 
+def dis_plan(dx, dy):
+    """Keep native increasing row, column and layer signs for all DIS face rates."""
+    nx, ny = len(dx), len(dy)
+    ids = np.arange(nx * ny).reshape(ny, nx)
+    x, y = ids[:, :-1].ravel(), ids[:-1].ravel()
+    widths = np.column_stack((np.tile(dx, ny), np.repeat(dy, nx)))
+    # DIS row zero is the north side in the refinement builder.
+    centres = np.column_stack(
+        (np.tile(np.cumsum(dx) - dx / 2, ny), np.repeat(dy / 2 - np.cumsum(dy), nx))
+    )
+    return Plan(
+        nx * ny,
+        widths,
+        widths.prod(axis=1),
+        centres,
+        np.zeros(nx * ny, dtype=int),
+        np.r_[x, y],
+        np.r_[x + 1, y + nx],
+        np.r_[np.zeros_like(x), np.ones_like(y)],
+        np.r_[widths[x, 1], widths[y, 0]],
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class LocalMesh:
     plan: Plan
@@ -105,7 +128,7 @@ class LocalWaterReceipt:
         return self.mesh.prescribed
 
 
-def record_water(model, result, previous, dt, entries, streams):
+def record_water(model, result, previous, dt, entries, streams, sfr2=None):
     """Retain individual entries before opposite exchanges cancel within a cell."""
     if model._water_mesh is None:
         model._water_mesh = LocalMesh.from_model(model)
@@ -125,6 +148,41 @@ def record_water(model, result, previous, dt, entries, streams):
             prescribed=model.fixed,
             timestep=dt,
         )
+    if sfr2 is not None:
+        packages["sfr"] = sfr2.transfers()
+    storage = -result.budget["STO-SS"] - result.budget["STO-SY"]
+    divergence = (model.faces.incidence.T @ result.face_flow).reshape(shape)
+    start = result.head if dt is None else previous.reshape(shape)
+
+    def saturated(head):
+        thickness = np.where(
+            model.convertible, np.clip(head.ravel() - model.bottom, 0.0, model.dz), model.dz
+        )
+        return np.where(mesh.active, thickness.reshape(shape), 0.0)
+
+    def hydraulic(head):
+        from .local_flow import _saturation
+
+        fraction, _ = _saturation(head.ravel(), model.bottom, model.dz, model.convertible)
+        return np.where(mesh.active, fraction.reshape(shape) * mesh.thickness, 0.0)
+
+    return pack_receipt(
+        mesh,
+        dt,
+        start,
+        result.head,
+        (saturated(start), saturated(result.head)),
+        (hydraulic(start), hydraulic(result.head)),
+        result.face_flow,
+        storage,
+        divergence,
+        packages,
+    )
+
+
+def pack_receipt(mesh, dt, start, end, saturated, hydraulic, flow, storage, divergence, packages):
+    """Freeze the same per-package, cell and face ledger for both flow formulations."""
+    shape = mesh.active.shape
     components = {}
     incoming, outgoing = np.zeros(shape), np.zeros(shape)
     for name, package in packages.items():
@@ -134,33 +192,17 @@ def record_water(model, result, previous, dt, entries, streams):
         components[name] = WaterSourceRates(
             _readonly(gross.injection_rate), _readonly(gross.extraction_rate)
         )
-    storage = -result.budget["STO-SS"] - result.budget["STO-SY"]
-    divergence = (model.faces.incidence.T @ result.face_flow).reshape(shape)
     residual = incoming - outgoing - divergence - storage
-    start = result.head if dt is None else previous.reshape(shape)
-
-    def saturated(head):
-        thickness = np.where(
-            model.convertible, np.clip(head.ravel() - model.bottom, 0.0, model.dz), model.dz
-        )
-        return _readonly(np.where(mesh.active, thickness.reshape(shape), 0.0))
-
-    def hydraulic(head):
-        from .local_flow import _saturation
-
-        fraction, _ = _saturation(head.ravel(), model.bottom, model.dz, model.convertible)
-        return _readonly(np.where(mesh.active, fraction.reshape(shape) * mesh.thickness, 0.0))
-
     return LocalWaterReceipt(
         mesh=mesh,
         dt=dt,
         head_start=_readonly(start),
-        head_end=_readonly(result.head),
-        saturated_thickness_start=saturated(start),
-        saturated_thickness_end=saturated(result.head),
-        hydraulic_thickness_start=hydraulic(start),
-        hydraulic_thickness_end=hydraulic(result.head),
-        face_rate=_readonly(result.face_flow),
+        head_end=_readonly(end),
+        saturated_thickness_start=_readonly(saturated[0]),
+        saturated_thickness_end=_readonly(saturated[1]),
+        hydraulic_thickness_start=_readonly(hydraulic[0]),
+        hydraulic_thickness_end=_readonly(hydraulic[1]),
+        face_rate=_readonly(flow),
         injection_rate=_readonly(incoming),
         extraction_rate=_readonly(outgoing),
         storage_uptake_rate=_readonly(storage),

@@ -4,6 +4,7 @@
 import numpy as np
 import warp as wp
 
+from .head_boundary import boundary_rate, boundary_rows
 from .npf662_kernels import saturation_pair
 
 
@@ -97,7 +98,6 @@ def _balance(
     # and coincident RIV/DRN entries retain their individual thresholds.
     row = wp.tid()
     q = wp.float64(0.0)
-    zero = wp.float64(0.0)
     if row < free.shape[0]:
         i = free[row]
         h = head[i]
@@ -105,11 +105,9 @@ def _balance(
         slope = tangent[row]
         for k in range(starts[row], starts[row + 1]):
             b = boundaries[k]
-            if b[3] == zero or h > b[2]:
-                q += b[0] * (b[1] - h)
-                slope += b[0]
-            else:
-                q += b[0] * (b[1] - b[2])
+            flow_bc = boundary_rate(b, h)
+            q += flow_bc[0]
+            slope += flow_bc[1]
         if slots.shape[0] > 0:
             slot = slots[i]
             if slot >= 0:
@@ -228,16 +226,16 @@ class LocalStep:
         self.reduced[free] = np.arange(n)
         self.packages = ()
         self.routers = ()
+        self.sfr2 = None
         self.endpoints = ()
         self.slots = wp.empty(0, dtype=wp.int32, device=self.device)
         self.streams = wp.empty(0, dtype=wp.vec4d, device=self.device)
 
-    def prepare_boundaries(self, ghb, rivers, drains):
-        g, gc, stage = ghb
-        r, rc, river, bed = rivers
-        d, dc, elev = drains
-        # A drain is a clipped exchange with equal stage and cutoff.
-        n = len(g) + len(r) + len(d)
+    def prepare_boundaries(self, ghb, rivers, drains, evt=None):
+        if evt is None:
+            evt = (np.array([], dtype=int),) * 4
+        ids, values = boundary_rows(ghb, rivers, drains, evt)
+        n = len(ids)
         if not n and not self.boundaries.size:
             return
         if self.boundaries.size != n:
@@ -245,20 +243,23 @@ class LocalStep:
         if not n:
             self.starts.zero_()
             return
-        rows = self.reduced[np.r_[g, r, d]]
-        values = np.column_stack(
-            (
-                np.r_[gc, rc, dc],
-                np.r_[stage, river, elev],
-                np.r_[np.zeros(len(g)), bed, elev],
-                np.arange(n) >= len(g),
-            )
-        )
+        rows = self.reduced[ids]
         self.boundaries.assign(values[np.argsort(rows, kind="stable")])
         counts = np.bincount(rows, minlength=self.forcing.size)
         self.starts.assign(np.r_[0, counts.cumsum()].astype(np.int32))
 
-    def prepare_streams(self, packages, streams):
+    def prepare_streams(self, packages, streams, sfr2=None):
+        if sfr2 is not None:
+            if packages:
+                raise ValueError("Choose one stream formulation per local solve")
+            if self.sfr2 is not sfr2:
+                self.sfr2 = sfr2
+                self.packages = self.routers = self.endpoints = ()
+                self.slots, self.streams = sfr2.bind(self.reduced)
+            return
+        if self.sfr2 is not None:
+            self.packages = None
+            self.sfr2 = None
         # Original SFRPackage objects own immutable geometry and forcing.
         # Step-specific copies carry the new accepted storage checkpoint.
         if self.packages != packages:
@@ -390,6 +391,8 @@ class LocalStep:
             ],
         )
         linear.fluxes(head)
+        if self.sfr2 is not None:
+            self.sfr2.assemble(head, self.streams, linear.flags)
         if self.routers:
             self.streams.zero_()
             for router, (tangent, _) in zip(self.routers, self.endpoints, strict=True):

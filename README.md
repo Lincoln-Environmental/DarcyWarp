@@ -143,9 +143,12 @@ execution device. The independent CPU reference is available with
 
 The [SFR verification report](docs/SFR_PORT.md) lists the MF6 SFR inputs
 implemented, model dependencies and measured comparisons. The separate
-[legacy SFR2 driver](docs/SFR2.md) runs single-layer MODFLOW-2005 LPF and
-MODFLOW-NWT UPW models with instantaneous stream routing and optional delayed
-recharge. See the [SFR2 validation figures](docs/sfr2_validation.pdf).
+[legacy SFR2 driver](docs/SFR2.md) runs layered MODFLOW-2005 LPF and
+MODFLOW-NWT UPW models with channel storage, delayed recharge and diversions.
+Use the [refined 3D workflow](docs/SFR2.md#layered-and-refined-groundwater)
+for stream and well mapping on rectilinear, block and quadtree grids.
+The [validation figures](docs/sfr2_validation.pdf) include groundwater,
+stream solute and heat comparisons against MODFLOW 6.
 Full UZF and comprehensive drying and rewetting parity remain outside the
 supported groundwater scope. Native solute and particle capabilities have
 their own [transport scope and verification](docs/transport.md).

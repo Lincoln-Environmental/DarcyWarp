@@ -161,8 +161,112 @@ def _short(folder, device):
     plt.close(fig)
 
 
+def _extensions(folder, device):
+    """Plot complete traces and give the largest differences over all compared values."""
+    metrics = json.loads((folder / "extensions.json").read_text())["checks"]
+    with np.load(folder / "extensions.npz") as f:
+        pairs = {k: f[k] for k in f.files}
+
+    def maximum(prefix, suffix):
+        return max(v["max_abs"] for k, v in metrics.items() if k.startswith(prefix) and k.endswith(suffix))
+
+    def frame(kicker, title, subtitle):
+        fig, axs = plt.subplots(2, 2, figsize=(13, 8.8))
+        fig.subplots_adjust(left=0.092, right=0.935, bottom=0.16, top=0.77, hspace=0.62, wspace=0.30)
+        _heading(fig, kicker, title, subtitle)
+        return fig, axs.flat
+
+    def trace(ax, values, x, color=BLUE, label=None):
+        computed, ref = values
+        ax.plot(x, ref, color=color, lw=1.85, label=label)
+        ax.plot(x, computed, "o", color=color, markerfacecolor="white", markeredgewidth=1.45, ms=5.0)
+        ax.margins(x=0.04)
+
+    def save(fig, name, line1, line2):
+        fig.text(0.065, 0.059, line1, fontsize=10.5, color=INK, weight="bold")
+        fig.text(0.065, 0.03, line2, fontsize=10, color=MUTED)
+        fig.savefig(folder / name, dpi=165, facecolor="white")
+        plt.close(fig)
+
+    fig, ax = frame(
+        f"04   /   SFR2     •     WARP {device}",
+        "Layered groundwater, channel storage and delayed transport",
+        "Lines show USGS output in A and B and analytical solutions in C and D. Open circles show DarcyWarp.",
+    )
+    _style(ax[0], "A   Deep pumping well in layer 3", "Head (m)")
+    for b, color, label in ((0, BLUE, "No interbed"), (1, JADE, "Confining bed")):
+        trace(ax[0], pairs[f"nwt_layers_0_{b}_head"][:, :, 2, 0, 1], np.arange(1, 7), color, label)
+    ax[0].legend(loc="center right", frameon=False, fontsize=9)
+    _style(ax[1], "B   Kinematic routing from a dry start", "Outlet flow (m³/s)", "Time (s)")
+    for m, color, label in (
+        (1, BLUE, "Manning"),
+        (2, JADE, "8 stations"),
+        (3, ORANGE, "Power"),
+        (4, "#754c91", "Table"),
+    ):
+        trace(ax[1], pairs[f"mf2005_channel_{m}"][:, :4], np.arange(1, 5) * 90, color, label)
+    ax[1].set_xticks(np.arange(1, 5) * 90)
+    ax[1].legend(loc="lower right", ncol=2, frameon=False, fontsize=9)
+    _style(ax[2], "C   Constant-area lake with bed leakage", "Water volume (m³)")
+    trace(ax[2], pairs["lake_volume"], np.arange(1, 5), JADE)
+    ax[2].set_xticks(np.arange(1, 5))
+    _style(ax[3], "D   Pulse through unsaturated storage", "Normalised value")
+    trace(ax[3], pairs["solute_unsaturated"], np.arange(1, 9), BLUE, "Stored concentration")
+    trace(
+        ax[3],
+        pairs["heat_delivered"] / pairs["heat_delivered"][1].max(),
+        np.arange(1, 9),
+        ORANGE,
+        "Heat flux / peak flux",
+    )
+    ax[3].legend(frameon=False, fontsize=8.5, loc="upper right")
+    head = max(v["max_abs"] for k, v in metrics.items() if "_layers_" in k and k.endswith("head"))
+    save(
+        fig,
+        "layered.png",
+        f"The largest head difference over eight three-layer runs was {head * 1e3:.4f} mm. All four diversion rules matched both USGS models.",
+        "The lake uses a linear storage balance. The pulse uses two implicit mixing balances with the same accepted water rates.",
+    )
+
+    fig, ax = frame(
+        f"05   /   MODFLOW 6     •     WARP {device}",
+        "A pumping well and a losing stream on three refined grids",
+        "Lines show MF6 GWF, SFT, GWT and GWE results. Circles show SFR2 coupled to the 3D solver, solute transport and heat.",
+    )
+    _style(ax[0], "A   Groundwater head in every cell", "DarcyWarp head (m)", "MF6 head (m)")
+    _style(ax[1], "B   Stream outlet concentration", "Concentration", "Time (minutes)")
+    _style(ax[2], "C   Largest aquifer concentration change", "Change × 10⁶", "Time (minutes)")
+    _style(ax[3], "D   Largest aquifer temperature change", "Warming (µ°C)", "Time (minutes)")
+    lo, hi = 1.0e6, -1.0e6
+    for method, color, label in zip(
+        ("rectilinear", "blocks", "quadtree"),
+        (BLUE, ORANGE, JADE),
+        ("Rectilinear", "Blocks", "Quadtree"),
+        strict=True,
+    ):
+
+        def values(key, method=method):
+            return pairs[f"mf6_{method}_{key}"]
+
+        x = np.arange(1, 9) * 1.44
+        dw, mf = values("head")[:, 0]
+        lo, hi = min(lo, mf.min()), max(hi, mf.max())
+        ax[0].plot(mf, dw, "o", label=label, markeredgecolor=color, markerfacecolor="white", ms=5.0, mew=1.5)
+        trace(ax[1], values("sft")[:, :, -1], x, color)
+        trace(ax[2], (values("solute").max(axis=2) - 0.1) * 1.0e6, x, color)
+        trace(ax[3], (values("temperature").max(axis=2) - 10.0) * 1.0e6, x, color)
+    ax[0].plot([lo, hi], [lo, hi], color=MUTED, lw=1.5, zorder=0)
+    ax[0].legend(loc="upper left", frameon=False, fontsize=9)
+    save(
+        fig,
+        "refined.png",
+        f"Maximum absolute differences     Head {maximum('mf6_', '_head'):.2e} m     Stream temperature {maximum('mf6_', '_sfe'):.2e} °C     Aquifer temperature {maximum('mf6_', '_temperature'):.2e} °C",
+        "The common wide-channel case uses steady groundwater and eight transport steps. MF6 has no SFR2 unsaturated wave model.",
+    )
+
+
 def _report(folder, path):
-    """Assemble the two plotted comparisons and the summary as a printable report."""
+    """Combine the summary and paired figures. The extension run is optional."""
     from matplotlib import font_manager
     from reportlab.lib.colors import HexColor
     from reportlab.pdfbase import pdfmetrics
@@ -173,10 +277,12 @@ def _report(folder, path):
         font = font_manager.FontProperties(family="DejaVu Sans", weight=weight)
         pdfmetrics.registerFont(TTFont(name, font_manager.findfont(font)))
     pdf = canvas.Canvas(str(path), pagesize=(936, 672), invariant=1)
-    pdf.setTitle("DarcyWarp | SFR2 validation against MODFLOW-2005 and MODFLOW-NWT")
+    pdf.setTitle("DarcyWarp | SFR2 validation against MODFLOW-2005, NWT and MF6")
     pdf.setAuthor("DarcyWarp")
     data = json.loads((folder / "results.json").read_text())
     cases = data["cases"]
+    extended = (folder / "extensions.json").exists() and (folder / "extensions.npz").exists()
+    pages = 5 if extended else 3
     blank_rows = cases["rectangular"]["identified_empty_gage_subtotals"]
     worst_rate = max(c["metrics"]["reach_recharge_m3_s"]["max_abs"] for c in cases.values())
     checks = sum(data[k]["cases"] for k in ("small_mf2005", "small_nwt"))
@@ -207,7 +313,7 @@ def _report(folder, path):
             9,
             MUTED,
         )
-        text(876, 16, f"{page}    /    3", 9, MUTED, right=True)
+        text(876, 16, f"{page}    /    {pages}", 9, MUTED, right=True)
         pdf.showPage()
 
     text(60, 622, "DARCYWARP     /     SFR2     /     VALIDATION REPORT", 11, JADE, True)
@@ -286,7 +392,7 @@ def _report(folder, path):
         147,
         f"All binary records are included. The largest single reach recharge difference was {worst_rate:.4g} m³/s.",
     )
-    text(60, 112, "Scope", 13, INK, True)
+    text(60, 112, "Scope of the published cases", 13, INK, True)
     text(
         60,
         90,
@@ -334,6 +440,12 @@ def _report(folder, path):
         + f"{max(data[k]['max_head_m'] for k in ('small_mf2005', 'small_nwt')):.3g} m.",
     )
     finish(3)
+    if extended:
+        info = json.loads((folder / "extensions.json").read_text())
+        _extensions(folder, info["device"].upper())
+        for page, name in enumerate(("layered.png", "refined.png"), 4):
+            pdf.drawImage(str(folder / name), 7, 37, 922, 624, preserveAspectRatio=True)
+            finish(page)
     pdf.save()
 
 

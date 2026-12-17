@@ -100,8 +100,8 @@ def test_trial_step_limit_and_invalid_links(tmp_path, solver_device):
         next(run_sfr2(make_case(tmp_path, downstream=(2, 1)), device=solver_device))
     name = make_case(tmp_path)
     with name.open("a") as unit:
-        unit.write("RCH 30 recharge.rch\n")
-    with pytest.raises(NotImplementedError, match="RCH"):
+        unit.write("UZF 30 unsaturated.uzf\n")
+    with pytest.raises(NotImplementedError, match="UZF"):
         next(run_sfr2(name, device=solver_device))
 
 

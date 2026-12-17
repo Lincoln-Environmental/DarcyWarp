@@ -10,6 +10,8 @@ import warp as wp
 from .physics import sfr2_routing as kernels
 from .physics.sfr2_eight_point import eight_point_compartments
 from .physics.sfr2_wave_routing import WaveColumn
+from .sfr2_boundaries import chd, stresses
+from .sfr2_grid import Aquifer, Mapping
 from .sfr2_input import load_legacy, reach_data, segment_order, steps, table_rate
 from .solvers.sfr2_groundwater import Groundwater
 
@@ -29,11 +31,23 @@ class SFR2Step:
     budget: dict[str, np.ndarray]
     iterations: int
     groundwater_residual: float
+    cell: np.ndarray
+    length: np.ndarray
+    water_receipt: object | None = None
 
     @property
     def stream_residual(self):
         b = self.budget
-        return b["inflow"] + b["runoff"] + b["precipitation"] - b["evaporation"] - b["loss"] - b["outflow"]
+        return (
+            b["mean_inflow"]
+            + b["runoff"]
+            + b["precipitation"]
+            - b["evaporation"]
+            - b["loss"]
+            - b["mean_outflow"]
+            - b["channel_storage_rate"]
+            - b["startup_reset_rate"]
+        )
 
     @property
     def routing_difference(self):
@@ -47,11 +61,14 @@ class SFR2Step:
 
 
 class _Routing:
-    def __init__(self, model, device):
+    def __init__(self, model, device, mapping, lakes):
+        self.mapping = mapping
         self.device = wp.get_device(device)
-        levels, parents = segment_order(model.sfr.segment_data[0])
+        self.lakes = lakes or {}
+        levels, parents, self.controls = segment_order(model.sfr.segment_data[0], self.lakes)
         self.order = [s for level in levels for s in level]
-        self.levels = [len(level) for level in levels]
+        # Sorted negative lake IDs precede stream segments in each DAG level.
+        self.levels = [(sum(s < 0 for s in level), sum(s > 0 for s in level)) for level in levels]
         self.model = model
         self.network = kernels.Network()
         self.connected = wp.zeros(1, dtype=wp.int32, device=device)
@@ -60,6 +77,7 @@ class _Routing:
         self.r.tolerance = min(float(model.sfr.dleak), 1.0e-10)
         if self.r.tolerance <= 0.0:
             raise ValueError("DLEAK must be positive")
+        self.segments = {int(x.nseg): x for x in model.sfr.segment_data[0]}
         self.period(0)
         n = len(self.cells)
         offsets = np.r_[0, self.lengths.cumsum()]
@@ -72,12 +90,34 @@ class _Routing:
         self.network.tributaries = self.upload(links, wp.int32)
         self.network.supply = self.upload(self.inflow)
         self.segment = np.repeat(self.order, self.lengths)
-        self.reach = np.arange(1, n + 1) - np.repeat(offsets[:-1], self.lengths)
+        self.offsets = offsets
+        positions = {s: i for i, s in enumerate(self.order)}
+        targets = [positions[j] for s in self.order for j in self.controls[s]]
+        self.network.split_start = self.upload(
+            np.r_[0, np.cumsum([len(self.controls[s]) for s in self.order])], wp.int32
+        )
+        self.network.split_target = self.upload(targets, wp.int32)
+        self.network.given = wp.zeros(len(self.order), dtype=wp.float64, device=device)
+        self.network.volume = self.upload(self.values["depth"] * self.values["length"] if self.lakes else [])
+        self.previous_volume = wp.clone(self.network.volume) if self.lakes else None
         self.result = wp.zeros((n, len(kernels.FIELDS)), dtype=wp.float64, device=device)
+        self.transient = bool(model.sfr.irtflg)
+        self.previous_split = wp.zeros_like(self.network.given) if targets and self.transient else None
+        self.network.channel = wp.zeros(n if self.transient else 0, dtype=wp.vec4d, device=device)
+        if self.transient:
+            self.previous_channel = wp.zeros_like(self.network.channel)
+            self.network.weight = float(model.sfr.weight)
+            self.network.flow_tolerance = float(model.sfr.flwtol)
+            if (
+                not 0.5 <= self.network.weight <= 1.0
+                or model.sfr.numtim < 1
+                or not self.network.flow_tolerance > 0
+            ):
+                raise ValueError("Invalid NUMTIM, WEIGHT or FLWTOL")
+            if np.any(self.values["method"] == 0):
+                raise ValueError("Kinematic routing needs a discharge rating, ICALC 1 to 4")
         self.slots = 1
         if self.r.unsat:
-            if model.dis.steady.array.any():
-                raise NotImplementedError("Unsaturated SFR2 requires transient periods in this driver")
             self.r.trailing = int(model.sfr.nstrail)
             self.r.capacity = self.r.trailing * int(model.sfr.nsfrsets)
             if self.r.trailing < 2 or self.r.capacity <= 2 * self.r.trailing + 1:
@@ -95,7 +135,20 @@ class _Routing:
         return wp.array(np.ascontiguousarray(values), dtype=dtype, device=self.device)
 
     def period(self, p):
-        data, self.lengths, self.inflow = reach_data(self.model, self.order, p)
+        from .sfr2_lakes import insert_lakes
+
+        real = [s for s in self.order if s > 0]
+        data, lengths, inflow = reach_data(self.model, real, p)
+        data, lengths = self.mapping.split(data, lengths, real)
+        self.reach = self.mapping.reach
+        if self.lakes:
+            data, lengths, inflow = insert_lakes(self, data, lengths, inflow)
+        self.lengths, self.inflow = lengths, inflow
+        records = {x.nseg: x for x in self.model.sfr.segment_data[p]}
+        self.priorities = np.array(
+            [int(records[s].iprior) if s > 0 and records[s].iupseg else 1 for s in self.order]
+        )
+        self.network.priority = self.upload(self.priorities, wp.int32)
         if (
             p
             and self.r.unsat
@@ -142,10 +195,12 @@ class _Routing:
         area = widths * v["length"][:, None]
         self.r.max_area = self.upload(area.sum(axis=1))
         shape = (n * slots, self.r.capacity + 3)
-        initial = self.model.bas6.strt.array.ravel()[self.cells]
+        initial = self.mapping.a.initial[self.mapping.owners.ravel()[self.cells]]
         depth = np.maximum(0.0, self.bottom - initial)
         residual, saturated, exponent, conductivity = v["soil"].T
         water = np.where(depth > 0.0, v["initial_water"] - residual, 0.0)
+        if self.model.dis.steady.array[0]:
+            water.fill(0.0)
         waves = np.zeros((*shape, 4))
         waves[:, 1, 0] = np.repeat(residual, slots)
         waves[:, 1, 3] = np.repeat(depth, slots)
@@ -191,15 +246,56 @@ class _Routing:
     def route(self, head, dt, refresh):
         n = len(self.cells)
         if refresh:
-            offset = 0
-            for size in self.levels:
+            self.network.steady = int(self.steady)
+            if self.lakes:
+                wp.copy(self.network.volume, self.previous_volume)
+            if self.transient:
+                wp.copy(self.network.channel, self.previous_channel)
+                if self.previous_split is not None:
+                    wp.copy(self.network.given, self.previous_split)
+                self.network.substeps = 0 if self.steady else int(self.model.sfr.numtim)
+            count = max(1, self.network.substeps)
+            router = kernels.route_transient if self.network.substeps else kernels.route_segments
+            for substep in range(count):
+                if substep and self.reset_start:
+                    # SFR7 sets Qa=Qb=0 when TOTIM==DELT, including every
+                    # substep of the first groundwater interval.
+                    self.network.channel.zero_()
+                offset = 0
+                for lakes, size in self.levels:
+                    if lakes:
+                        wp.launch(
+                            kernels.route_lakes,
+                            lakes,
+                            device=self.device,
+                            inputs=[self.r, self.network, offset, substep, head, dt / count, self.result],
+                        )
+                        offset += lakes
+                    if size:
+                        wp.launch(
+                            router,
+                            size,
+                            device=self.device,
+                            inputs=[
+                                self.r,
+                                self.network,
+                                offset,
+                                substep,
+                                head,
+                                self.counts,
+                                self.old.loss,
+                                dt / count,
+                                self.result,
+                            ],
+                        )
+                        offset += size
+            if self.transient and self.steady:
                 wp.launch(
-                    kernels.route_segments,
-                    size,
+                    kernels.initialise_channel,
+                    n,
                     device=self.device,
-                    inputs=[self.r, self.network, offset, head, self.counts, self.old.loss, dt, self.result],
+                    inputs=[self.r, self.network, self.result],
                 )
-                offset += size
         if self.r.unsat:
             wp.launch(
                 kernels.infiltrate,
@@ -211,7 +307,7 @@ class _Routing:
                 kernels.advance,
                 n * self.slots,
                 device=self.device,
-                inputs=[self.r, self.old, self.candidate, self.trial, self.slots, dt],
+                inputs=[self.r, self.old, self.candidate, self.trial, self.slots, dt, int(self.steady)],
             )
             wp.launch(
                 kernels.combine,
@@ -220,38 +316,106 @@ class _Routing:
                 inputs=[self.r, self.candidate, self.trial, self.slots, self.result],
             )
 
-    def accept(self):
+    def bind(self, reduced):
+        if np.any(reduced[self.cells] < 0):
+            raise ValueError("Require free SFR2 host cells")
+        keys, counts = np.unique(self.cells, return_counts=True)
+        slots = np.full(len(reduced), -1, dtype=int)
+        slots[keys] = np.arange(len(keys))
+        self.gather = (
+            self.upload(np.r_[0, counts.cumsum()], wp.int32),
+            self.upload(np.argsort(self.cells, kind="stable"), wp.int32),
+        )
+        return self.upload(slots, wp.int32), wp.empty(len(keys), dtype=wp.vec4d, device=self.device)
+
+    def assemble(self, head, streams, flags):
+        self.route(head, self.dt, True)
+        wp.launch(
+            kernels.local_exchange,
+            streams.size,
+            device=self.device,
+            inputs=[*self.gather, self.r, head, self.result, streams, flags],
+        )
+
+    def add_budget(self, tangent, source, head):
+        self.disconnected_cells = head[self.cells] < self.bottom
+        self.endpoint = b = self.read()
+        np.add.at(source, self.cells, b["recharge"])
+        np.add.at(
+            tangent,
+            self.cells,
+            np.where(~self.disconnected_cells & (b["outflow"] > 0), b["conductance"], 0.0),
+        )
+
+    def connections(self, b):
+        first = dict(zip(self.order, self.offsets[:-1], strict=True))
+        for pos, s in enumerate(self.order):
+            start, end = self.offsets[pos : pos + 2]
+            for i in range(start, end - 1):
+                yield i, i + 1, b["mean_outflow"][i]
+            remaining = b["mean_outflow"][end - 1]
+            for target in self.controls[s]:
+                take = b["diversion"][first[target]]
+                yield end - 1, first[target], take
+                remaining -= take
+            if s > 0:
+                yield end - 1, first.get(self.segments[s].outseg), max(0.0, remaining)
+
+    def transfers(self):
+        from .sfr2_transfers import transfers
+
+        return transfers(self)
+
+    def read(self):
         values = self.result.numpy().copy()
         if not np.isfinite(values).all() or np.any(values[:, 0] < 0.0):
             raise RuntimeError("SFR2 rating solve or wave capacity failed")
+        b = dict(zip(kernels.FIELDS, values.T, strict=True))
+        b["startup_reset_rate"] = np.zeros(len(values))
+        if self.reset_start:
+            channel = self.segment > 0
+            actual = b["channel_storage"][channel] / self.dt
+            b["startup_reset_rate"][channel] = b["channel_storage_rate"][channel] - actual
+            b["channel_storage_rate"][channel] = actual
+        return b
+
+    def accept(self):
+        budget = self.endpoint if hasattr(self, "endpoint") else self.read()
         if self.r.unsat:
             self.old, self.candidate = self.candidate, self.old
             self.counts = self.old.counts.reshape((len(self.cells), self.slots))
-        return dict(zip(kernels.FIELDS, values.T))
+        if self.lakes:
+            self.previous_volume, self.network.volume = self.network.volume, self.previous_volume
+        if self.transient:
+            self.previous_channel, self.network.channel = self.network.channel, self.previous_channel
+            if self.previous_split is not None:
+                self.previous_split, self.network.given = self.network.given, self.previous_split
+        return budget
 
 
-def _boundary(model, period):
-    shape = model.bas6.ibound.array.shape
-    rates = np.zeros((np.prod(shape), 3))
-    for name in ("GHB", "WEL"):
-        package = model.get_package(name)
-        if package is None:
-            continue
-        rows = package.stress_period_data[period]
-        if rows is None or not len(rows):
-            continue
-        cells = np.ravel_multi_index((rows.k, rows.i, rows.j), shape)
-        if name == "GHB":
-            np.add.at(rates[:, 0], cells, rows.cond.astype(float) * rows.bhead)
-            np.add.at(rates[:, 1], cells, rows.cond)
-        else:
-            np.add.at(rates[:, 0], cells, np.maximum(rows.flux, 0.0))
-            np.add.at(rates[:, 2], cells, np.minimum(rows.flux, 0.0))
-    return rates
-
-
-def run_sfr2(namefile: str | Path, *, device="cpu", atol=1.0e-8, maxiter=80):
+def run_sfr2(
+    namefile: str | Path,
+    *,
+    device="cpu",
+    atol=1.0e-8,
+    maxiter=80,
+    grid=None,
+    reach_lines=None,
+    well_points=None,
+    groundwater="legacy",
+    lakes=None,
+    record_water=False,
+    routing_start="conservative",
+):
     """Yield coupled SFR2 steps for a MODFLOW-2005 or NWT name file.
+
+    Use groundwater="local" for the shared 3D flow solver. Passing a nested
+    grid selects it automatically. Reach lines use one-based (segment, reach)
+    keys. Well points use zero-based (layer, row, column) keys. Local solves
+    always return a water receipt. Use record_water=True to retain the same
+    ledger for native LPF and UPW. The optional lakes mapping uses positive
+    lake numbers and SFR2Lake values. Use routing_start="usgs" to reproduce
+    repeated empty starts in the first interval of a subcycled SFR7 run.
 
     Inputs use the native DIS units. Stream loss and recharge are positive
     toward groundwater, storage rate is positive for accumulation. See
@@ -259,61 +423,123 @@ def run_sfr2(namefile: str | Path, *, device="cpu", atol=1.0e-8, maxiter=80):
     """
     if not 0.0 < atol < np.inf or maxiter < 1:
         raise ValueError("Require positive tolerance and iteration limit")
+    if routing_start not in ("conservative", "usgs"):
+        raise ValueError("Choose conservative or usgs routing_start")
     model, smoothing, ramp, well_tables, stream_tables = load_legacy(namefile)
-    stream = _Routing(model, device)
-    grid = Groundwater(model, stream.cells, stream.bottom, smoothing, ramp, device)
-    shape = model.bas6.strt.array.shape
-    wells = [(np.ravel_multi_index(idx, shape), data) for idx, data in well_tables]
+    aquifer = Aquifer(model)
+    if groundwater not in ("legacy", "local"):
+        raise ValueError("Choose legacy or local groundwater")
+    mapping = Mapping(model, aquifer, grid, reach_lines, well_points)
+    stream = _Routing(model, device, mapping, lakes)
+    local = grid is not None or groundwater == "local"
+    if local:
+        solver = mapping.local_solver(device)
+        solver.enable_water_receipts()
+        ss = aquifer.ss[mapping.owners]
+        sy = aquifer.sy[mapping.owners]
+        head = aquifer.initial[mapping.owners]
+    else:
+        solver = Groundwater(aquifer, stream.cells, stream.bottom, smoothing, ramp, device, record_water)
     inflows = [(stream.order.index(seg), data) for seg, data in stream_tables.items()]
     for p, k, end, dt in steps(model.dis):
-        if k == 0:
-            if p and p in model.sfr.segment_data:
-                stream.period(p)
-                grid.gather = (*grid.gather[:2], stream.upload(stream.bottom))
-            base = _boundary(model, p)
-        boundary = base.copy()
-        for cell, data in wells:
-            rate = table_rate(data, end, dt)
-            boundary[cell, 2 if rate < 0.0 else 0] += rate
-        grid.forcing.assign(boundary)
+        if k == 0 and p and p in model.sfr.segment_data:
+            stream.period(p)
+            if not local:
+                solver.gather = (*solver.gather[:2], stream.upload(stream.bottom))
+        stream.dt = float(dt)
+        stream.steady = bool(model.dis.steady.array[p])
+        stream.reset_start = (
+            routing_start == "usgs"
+            and p == k == 0
+            and stream.transient
+            and not stream.steady
+            and model.sfr.numtim > 1
+        )
+        if k == 0 or well_tables:
+            entries = stresses(model, mapping, p, well_tables, end, dt, None if local else solver.dry)
+            if not local:
+                solver.boundaries(entries, mapping.shape)
         supply = stream.inflow.copy()
         for index, data in inflows:
             supply[index] = table_rate(data, end, dt, stream=True)
-        if np.any(supply < 0.0):
-            raise ValueError("Negative SFR2 inflow")
+        if np.any(supply < 0.0) or np.any((stream.priorities == -2) & (supply > 1.0)):
+            raise ValueError("Invalid inflow or diversion fraction")
         stream.network.supply.assign(supply)
-        wp.copy(grid.previous, grid.head)
-        invdt = 0.0 if model.dis.steady.array[p] else 1.0 / float(dt)
-        disconnected = False
-        for iteration in range(1, maxiter + 1):
-            # A disconnected stream depends on the water table only through the waves.
-            below = stream.disconnected(grid.head)
-            stream.route(grid.head, float(dt), not (below and disconnected))
-            disconnected = below
-            norm = grid.residual(stream.result, invdt)
-            if norm <= atol:
-                break
-            if not np.isfinite(norm):
-                raise RuntimeError(f"Nonfinite SFR2 residual at period {p + 1}, step {k + 1}")
-            grid.correct(norm)
+        water = None
+        if aquifer.has_chd:
+            fixed, values = chd(model, p, end, mapping)
+        if local:
+            prescribed = head.copy()
+            if aquifer.has_chd:
+                prescribed.ravel()[fixed] = values
+            storage = (
+                {}
+                if stream.steady
+                else {
+                    "dt": stream.dt,
+                    "head_prev": head,
+                    "ss": ss,
+                    "sy": sy,
+                }
+            )
+            result = solver.solve(
+                prescribed=prescribed,
+                initial_head=head,
+                _sfr2=stream,
+                atol=atol,
+                max_outer=maxiter,
+                **entries,
+                **storage,
+            )
+            head = result.head
+            norm = np.linalg.norm(result.residual)
+            iteration = result.outer_iterations
+            water = result.water_receipt
         else:
-            raise RuntimeError(f"SFR2 period {p + 1}, step {k + 1} did not converge, residual {norm:g}")
+            wp.copy(solver.previous, solver.head)
+            if aquifer.has_chd:
+                h = solver.head.numpy().copy()
+                h[fixed] = values
+                solver.head.assign(h)
+            invdt = 0.0 if model.dis.steady.array[p] else 1.0 / float(dt)
+            disconnected = False
+            for iteration in range(1, maxiter + 1):
+                # A disconnected stream depends on the water table only through the waves.
+                if solver.update_wet(iteration, stream, k == 0 and iteration == 1):
+                    disconnected = False
+                    if entries["rch_entries"] or entries["evt_entries"]:
+                        entries = stresses(model, mapping, p, well_tables, end, dt, solver.dry)
+                        solver.boundaries(entries, mapping.shape)
+                below = stream.disconnected(solver.head)
+                stream.route(solver.head, float(dt), not (below and disconnected))
+                disconnected = below
+                norm = solver.residual(stream.result, invdt)
+                if norm <= atol:
+                    break
+                if not np.isfinite(norm):
+                    raise RuntimeError(f"Nonfinite SFR2 residual at period {p + 1}, step {k + 1}")
+                solver.correct(norm)
+            else:
+                raise RuntimeError(f"SFR2 period {p + 1}, step {k + 1} did not converge, residual {norm:g}")
+            head = solver.head.numpy().copy().reshape(aquifer.shape)
+            if record_water:
+                water = solver.receipt.read(solver, stream, entries, head)
+            head.ravel()[solver.dry] = float(aquifer.prop.hdry)
+            head.ravel()[aquifer.active == 0] = float(model.bas6.hnoflo)
         budget = stream.accept()
-        head = grid.head.numpy().copy().reshape(shape)
-        if not grid.grid.upstream and np.any(
-            (model.bas6.ibound.array > 0) & (head <= model.dis.botm.array[:1])
-        ):
-            raise RuntimeError("SFR2 LPF cell drying requires a wetting/drying solve")
         yield SFR2Step(
             p + 1,
             k + 1,
             float(end),
             float(dt),
-            head,
+            head.copy() if local else head,
             stream.segment.copy(),
             stream.reach.copy(),
             stream.values["top"] + budget["depth"],
             budget,
             iteration,
             float(norm),
+            stream.cells.copy(),
+            stream.values["length"].copy(),
+            water,
         )

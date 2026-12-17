@@ -508,6 +508,9 @@ was 11.61 mm. This covers the bounded replay only.
   be saved as NumPy archives. The [coupled SFR2 comparison](SFR2.md)
   now runs all 1,500 steps of `Sfr2weltab` with nonuniform row widths,
   UPW and TABFILES wells. It also runs three MODFLOW-2005 variants.
+  The [layered and refined checks](SFR2.md#extended-validation-and-device-coverage)
+  compare channel storage, controlled exchanges, delayed scalar delivery and
+  a wide-channel case shared with MF6 GWF, GWT and GWE.
   The earlier native-only receipt below records the initial baseline.
   [Validation figures](sfr2_validation.pdf)
   [Coupled metrics](../benchmark_results/sfr2/results.json)

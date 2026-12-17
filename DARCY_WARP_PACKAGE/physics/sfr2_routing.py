@@ -41,6 +41,16 @@ class Network:
     starts: wp.array(dtype=int)
     tributaries: wp.array(dtype=int)
     supply: wp.array(dtype=wp.float64)
+    split_start: wp.array(dtype=int)
+    split_target: wp.array(dtype=int)
+    priority: wp.array(dtype=int)
+    given: wp.array(dtype=wp.float64)
+    volume: wp.array(dtype=wp.float64)
+    steady: int
+    channel: wp.array(dtype=wp.vec4d)
+    weight: wp.float64
+    flow_tolerance: wp.float64
+    substeps: int
 
 
 @wp.struct
@@ -76,6 +86,12 @@ FIELDS = (
     "storage",
     "storage_rate",
     "infiltration",
+    "channel_storage",
+    "channel_storage_rate",
+    "mean_inflow",
+    "mean_outflow",
+    "diversion",
+    "downstream",
 )
 
 
@@ -190,68 +206,329 @@ def check_connection(r: Reaches, head: wp.array(dtype=wp.float64), connected: wp
         wp.atomic_max(connected, 0, 1)
 
 
+@wp.func
+def _area(r: Reaches, i: int, q: wp.float64) -> wp.float64:
+    # ROUTE_CHAN uses surface width times depth for all rating curves.
+    if q <= wp.float64(0.0):
+        return wp.float64(0.0)
+    if r.method[i] == 1:
+        return r.width[i] * wp.pow(q / (r.width[i] * r.manning[i][0]), wp.float64(0.6))
+    if r.method[i] == 3:
+        p = r.power[i]
+        return p[0] * p[2] * wp.pow(q, p[1] + p[3])
+    low = wp.float64(0.0)
+    high = wp.float64(1.0)
+    d = high
+    bracketed = bool(False)  # noqa: UP018
+    for step in range(96):
+        rating = _rating(r, i, d)
+        if wp.abs(q - rating[0]) <= wp.float64(1.0e-14) * q:
+            return d * rating[1]
+        if rating[0] >= q:
+            bracketed = True
+            high = d
+        else:
+            low = d
+            if not bracketed:
+                high *= wp.float64(2.0)
+        d = wp.where(bracketed, (low + high) * wp.float64(0.5), high)
+    return wp.float64(-1.0)
+
+
+@wp.func
+def _route_channel(
+    r: Reaches, net: Network, i: int, qc: wp.float64, lateral: wp.float64, dt: wp.float64
+) -> wp.vec4d:
+    # Four-point kinematic wave. Solve for outlet depth directly, avoiding
+    # nested inverse ratings inside the bracketed continuity solve.
+    old = net.channel[i]
+    weight = net.weight
+    if old[0] + old[1] == wp.float64(0.0):
+        weight = wp.float64(1.0)
+    carry = wp.float64(1.0) - weight
+    ac = _area(r, i, qc)
+    if ac < wp.float64(0.0):
+        net.channel[i] = wp.vec4d(qc, wp.float64(-1.0), ac, wp.float64(0.0))
+        return wp.vec4d()
+    half = wp.float64(0.5) * r.length[i]
+    factor = half / dt
+    rhs = weight * qc + carry * (old[0] - old[1]) + lateral + factor * (old[2] + old[3] - ac)
+    qd = wp.float64(0.0)
+    ad = wp.float64(0.0)
+    if rhs < wp.float64(0.0):
+        # The front has not yet crossed a dry reach. Limit its wetted
+        # volume to the available water until a positive outlet exists.
+        ac += rhs / factor
+        if ac < wp.float64(-1.0e-12):
+            net.channel[i] = wp.vec4d(qc, wp.float64(-1.0), ac, ad)
+            return wp.vec4d()
+        ac = wp.max(ac, wp.float64(0.0))
+    if rhs > wp.float64(0.0):
+        low = wp.float64(0.0)
+        high = wp.float64(1.0)
+        d = high
+        bracketed = bool(False)  # noqa: UP018
+        for k in range(96):
+            rating = _rating(r, i, d)
+            ad = d * rating[1]
+            qd = rating[0]
+            balance = weight * qd + factor * ad - rhs
+            if wp.abs(balance) <= wp.min(net.flow_tolerance, wp.float64(1.0e-13)) * wp.max(
+                wp.float64(1.0), rhs
+            ):
+                # Recover the discharge from continuity at the converged area.
+                # Otherwise a rate tolerance multiplied by a long time step
+                # can imply negative initial storage in an empty channel.
+                qd = wp.max(wp.float64(0.0), (rhs - factor * ad) / weight)
+                break
+            if balance > wp.float64(0.0):
+                high = d
+                bracketed = True
+            else:
+                low = d
+                if not bracketed:
+                    high *= wp.float64(2.0)
+            d = wp.where(bracketed, (low + high) * wp.float64(0.5), high)
+            if k == 95:
+                qd = wp.float64(-1.0)
+    net.channel[i] = wp.vec4d(qc, qd, ac, ad)
+    return wp.vec4d(
+        weight * qc + carry * old[0],
+        weight * qd + carry * old[1],
+        half * (ac + ad),
+        factor * (ac + ad - old[2] - old[3]),
+    )
+
+
+@wp.func
+def _diversion(q: wp.float64, request: wp.float64, priority: int) -> wp.float64:
+    if priority == -1 and q < request:
+        return wp.float64(0.0)
+    if priority == -2:
+        return q * request
+    if priority == -3:
+        return wp.max(wp.float64(0.0), q - request)
+    return wp.min(q, request)
+
+
+@wp.func
+def _release(r: Reaches, net: Network, target: int, stage: wp.float64) -> wp.float64:
+    i = net.bounds[target][0]
+    if r.method[i] == 0:
+        return net.supply[target]
+    depth = wp.max(wp.float64(0.0), stage - r.top[i])
+    return _rating(r, i, depth)[0]
+
+
+@wp.func
+def _lake(
+    r: Reaches,
+    net: Network,
+    s: int,
+    h: wp.float64,
+    qin: wp.float64,
+    dt: wp.float64,
+    substep: int,
+    result: wp.array2d(dtype=wp.float64),
+):
+    i = net.bounds[s][0]
+    bottom = r.top[i]
+    area = r.length[i]
+    c = r.bed_k[i]
+    invdt = wp.where(net.steady == 0, wp.float64(1.0) / dt, wp.float64(0.0))
+    start = net.volume[i]
+    gain = c * wp.max(h - bottom, wp.float64(0.0))
+    rain = r.lateral[i][1]
+    available = qin + rain + gain + start * invdt
+    et = wp.min(available, r.lateral[i][2])
+    available -= et
+    slope = area * invdt + c
+    low = wp.float64(0.0)
+    high = wp.float64(1.0)
+    d = high
+    bracketed = bool(False)  # noqa: UP018
+    for k in range(96):
+        q = slope * d
+        for a in range(net.split_start[s], net.split_start[s + 1]):
+            q += _release(r, net, net.split_target[a], bottom + d)
+        if q >= available:
+            high = d
+            bracketed = True
+        else:
+            low = d
+            if not bracketed:
+                high *= wp.float64(2.0)
+        d = wp.where(bracketed, (low + high) * wp.float64(0.5), high)
+        if bracketed and high - low < wp.float64(1.0e-14) * wp.max(wp.float64(1.0), high):
+            break
+    if not bracketed:
+        result[i, 0] = wp.float64(-1.0)
+        return
+    if low == wp.float64(0.0):
+        d = low
+    remain = wp.max(wp.float64(0.0), available - slope * d)
+    out = wp.float64(0.0)
+    fraction = wp.float64(1.0) / wp.float64(wp.max(1, net.substeps))
+    prior = wp.where(substep == 0, wp.float64(0.0), wp.float64(1.0))
+    for a in range(net.split_start[s], net.split_start[s + 1]):
+        target = net.split_target[a]
+        release = wp.min(remain, _release(r, net, target, bottom + d))
+        net.given[target] = release
+        receiver = net.bounds[target][0]
+        result[receiver, 18] = prior * result[receiver, 18] + fraction * release
+        remain -= release
+        out += release
+    volume = d * area
+    net.volume[i] = volume
+    result[i, 0] = qin
+    result[i, 1] = out
+    result[i, 2] = prior * result[i, 2] + fraction * (c * d - gain)
+    result[i, 3] = d
+    result[i, 6] = c
+    result[i, 8] = rain
+    result[i, 9] = prior * result[i, 9] + fraction * et
+    result[i, 10] = result[i, 2]
+    result[i, 13] = result[i, 2]
+    result[i, 14] = volume
+    result[i, 15] = prior * result[i, 15] + fraction * (volume - start) * invdt
+    result[i, 16] = prior * result[i, 16] + fraction * qin
+    result[i, 17] = prior * result[i, 17] + fraction * out
+
+
 @wp.kernel(enable_backward=False)
-def route_segments(
+def initialise_channel(r: Reaches, net: Network, result: wp.array2d(dtype=wp.float64)):
+    i = wp.tid()
+    if r.method[i] > 0:
+        qa = result[i, 0]
+        qb = result[i, 1]
+        aa = _area(r, i, qa)
+        ab = _area(r, i, qb)
+        net.channel[i] = wp.vec4d(qa, qb, aa, ab)
+        result[i, 14] = wp.float64(0.5) * r.length[i] * (aa + ab)
+
+
+@wp.kernel(enable_backward=False)
+def route_lakes(
     r: Reaches,
     network: Network,
     offset: int,
+    substep: int,
     head: wp.array(dtype=wp.float64),
-    counts: wp.array2d(dtype=int),
-    old: wp.array(dtype=wp.float64),
     dt: wp.float64,
     result: wp.array2d(dtype=wp.float64),
 ):
-    # One independent segment per lane. Every parent level has completed.
     s = offset + wp.tid()
     qin = network.supply[s]
     for j in range(network.starts[s], network.starts[s + 1]):
-        qin += result[network.tributaries[j], 1]
-    check = wp.max(wp.float64(1.0e-12) / dt, wp.float64(5.0e-8))
-    for i in range(network.bounds[s][0], network.bounds[s][1]):
-        h = head[r.cell[i]]
-        d = r.depth[i]
-        if r.method[i] != 0:
-            # Bracket Q(d) = (Qin + Qout(d))/2, including a supply-limited loss.
-            low = wp.float64(0.0)
-            high = wp.float64(1.0)
-            d = high
-            bracketed = bool(False)  # noqa: UP018 - Warp loop variable
-            for iteration in range(96):
-                rating = _rating(r, i, d)
-                balance = _exchange(r, i, d, h, qin, rating, counts, old[i], check)
-                if rating[0] >= (qin + balance[0]) * wp.float64(0.5):
-                    high = d
-                    bracketed = True
-                else:
-                    low = d
+        qin += result[network.tributaries[j], 19]
+    first = network.bounds[s][0]
+    _lake(r, network, s, head[r.cell[first]], qin, dt, substep, result)
+
+
+def _make_router(storage):
+    """Keep the kinematic solve and its register cost out of the steady kernel."""
+
+    @wp.kernel(enable_backward=False)
+    def route_segments(
+        r: Reaches,
+        network: Network,
+        offset: int,
+        substep: int,
+        head: wp.array(dtype=wp.float64),
+        counts: wp.array2d(dtype=int),
+        old: wp.array(dtype=wp.float64),
+        dt: wp.float64,
+        result: wp.array2d(dtype=wp.float64),
+    ):
+        # One independent segment per lane. Every parent level has completed.
+        s = offset + wp.tid()
+        qin = network.supply[s]
+        if network.priority[s] <= 0:
+            qin = network.given[s]
+        for j in range(network.starts[s], network.starts[s + 1]):
+            qin += result[network.tributaries[j], 19]
+        fraction = wp.float64(1.0) / wp.float64(wp.max(1, network.substeps))
+        prior = wp.where(substep == 0, wp.float64(0.0), wp.float64(1.0))
+        split_weight = wp.float64(1.0)
+        if wp.static(storage):
+            tail = network.channel[network.bounds[s][1] - 1]
+            if tail[0] + tail[1] > wp.float64(0.0):
+                split_weight = network.weight
+        check = wp.max(wp.float64(1.0e-12) / dt, wp.float64(5.0e-8))
+        for i in range(network.bounds[s][0], network.bounds[s][1]):
+            h = head[r.cell[i]]
+            d = r.depth[i]
+            if r.method[i] != 0:
+                # Bracket Q(d) = (Qin + Qout(d))/2, including a supply-limited loss.
+                low = wp.float64(0.0)
+                high = wp.float64(1.0)
+                d = high
+                bracketed = bool(False)  # noqa: UP018 - Warp loop variable
+                for iteration in range(96):
+                    rating = _rating(r, i, d)
+                    balance = _exchange(r, i, d, h, qin, rating, counts, old[i], check)
+                    if rating[0] >= (qin + balance[0]) * wp.float64(0.5):
+                        high = d
+                        bracketed = True
+                    else:
+                        low = d
+                        if not bracketed:
+                            high *= wp.float64(2.0)
                     if not bracketed:
-                        high *= wp.float64(2.0)
-                if not bracketed:
-                    d = high
-                else:
-                    d = (low + high) * wp.float64(0.5)
-                    if high - low < r.tolerance:
-                        if low == wp.float64(0.0) and qin + balance[0] == wp.float64(0.0):
-                            d = wp.float64(0.0)
-                        break
-            if not bracketed or high - low >= r.tolerance:
-                result[i, 0] = wp.float64(-1.0)
-                return
-        rating = _rating(r, i, d)
-        balance = _exchange(r, i, d, h, qin, rating, counts, old[i], check)
-        result[i, 0] = qin
-        result[i, 1] = balance[0]
-        result[i, 2] = balance[1]
-        result[i, 3] = d
-        result[i, 4] = rating[1]
-        result[i, 5] = rating[2]
-        result[i, 6] = r.bed_k[i] * r.length[i] * rating[2] / r.thickness[i]
-        result[i, 7] = r.lateral[i][0]
-        result[i, 8] = balance[2]
-        result[i, 9] = balance[3]
-        result[i, 10] = balance[1]
-        result[i, 13] = balance[1]
-        qin = balance[0]
+                        d = high
+                    else:
+                        d = (low + high) * wp.float64(0.5)
+                        if high - low < r.tolerance:
+                            if low == wp.float64(0.0) and qin + balance[0] == wp.float64(0.0):
+                                d = wp.float64(0.0)
+                            break
+                if not bracketed or high - low >= r.tolerance:
+                    result[i, 0] = wp.float64(-1.0)
+                    return
+            rating = _rating(r, i, d)
+            balance = _exchange(r, i, d, h, qin, rating, counts, old[i], check)
+            out = balance[0]
+            qavg = wp.vec4d(qin, out, r.length[i] * d * rating[1], wp.float64(0.0))
+            if wp.static(storage):
+                qavg = _route_channel(r, network, i, qin, out - qin, dt)
+                out = network.channel[i][1]
+                if out < wp.float64(0.0):
+                    result[i, 0] = wp.float64(-1.0)
+                    return
+            # Preserve end-of-interval discharge and independently accumulate
+            # rates with the same time weights as the storage equation.
+            result[i, 0] = qin
+            result[i, 1] = out
+            result[i, 2] = prior * result[i, 2] + fraction * balance[1]
+            result[i, 3] = d
+            result[i, 4] = rating[1]
+            result[i, 5] = rating[2]
+            result[i, 6] = r.bed_k[i] * r.length[i] * rating[2] / r.thickness[i]
+            result[i, 7] = r.lateral[i][0]
+            result[i, 8] = prior * result[i, 8] + fraction * balance[2]
+            result[i, 9] = prior * result[i, 9] + fraction * balance[3]
+            result[i, 10] = result[i, 2]
+            result[i, 13] = result[i, 2]
+            result[i, 14] = qavg[2]
+            result[i, 15] = prior * result[i, 15] + fraction * qavg[3]
+            result[i, 16] = prior * result[i, 16] + fraction * qavg[0]
+            result[i, 17] = prior * result[i, 17] + fraction * qavg[1]
+            qin = out
+        for j in range(network.split_start[s], network.split_start[s + 1]):
+            target = network.split_target[j]
+            diverted = _diversion(qin, network.supply[target], network.priority[target])
+            receiver = network.bounds[target][0]
+            average = split_weight * diverted + (wp.float64(1.0) - split_weight) * network.given[target]
+            result[receiver, 18] = prior * result[receiver, 18] + fraction * average
+            network.given[target] = diverted
+            qin -= diverted
+        result[network.bounds[s][1] - 1, 19] = qin
+
+    return route_segments
+
+
+route_segments = _make_router(False)
+route_transient = _make_router(True)
 
 
 @wp.kernel(enable_backward=False)
@@ -264,6 +541,8 @@ def infiltrate(
     result: wp.array2d(dtype=wp.float64),
 ):
     i = wp.tid()
+    if r.method[i] < 0:
+        return
     first = i * slots
     soil = r.soil[i]
     depth = wp.max(wp.float64(0.0), r.top[i] - r.thickness[i] - head[r.cell[i]])
@@ -297,10 +576,24 @@ def infiltrate(
 
 
 @wp.kernel(enable_backward=False)
-def advance(r: Reaches, old: State, candidate: State, trial: Trial, slots: int, dt: wp.float64):
+def advance(r: Reaches, old: State, candidate: State, trial: Trial, slots: int, dt: wp.float64, steady: int):
     # Copy only occupied slots. Trial iterations never mutate the accepted state.
     j = wp.tid()
     i = j // slots
+    if r.method[i] < 0:
+        return
+    if steady != 0:
+        soil = r.soil[i]
+        flux = trial.flux[j]
+        water = (soil[1] - soil[0]) * wp.pow(flux / soil[3], wp.float64(1.0) / soil[2])
+        volume = water * trial.depth[j] * trial.area[j]
+        flow = flux * trial.area[j]
+        candidate.counts[j] = 1
+        candidate.columns.waves[j, 1] = wp.vec4d(soil[0] + water, flux, wp.float64(0.0), trial.depth[j])
+        candidate.columns.flags[j, 1] = wp.vec2i(0, 0)
+        candidate.storage[j] = volume
+        trial.budget[j] = wp.vec4d(flow, flow, volume, wp.float64(0.0))
+        return
     n = old.counts[j]
     candidate.counts[j] = n
     for k in range(1, n + 1):
@@ -330,6 +623,8 @@ def advance(r: Reaches, old: State, candidate: State, trial: Trial, slots: int, 
 @wp.kernel(enable_backward=False)
 def combine(r: Reaches, candidate: State, trial: Trial, slots: int, result: wp.array2d(dtype=wp.float64)):
     i = wp.tid()
+    if r.method[i] < 0:
+        return
     total = wp.vec4d()
     for j in range(i * slots, (i + 1) * slots):
         if candidate.counts[j] < 1:
@@ -344,3 +639,27 @@ def combine(r: Reaches, candidate: State, trial: Trial, slots: int, result: wp.a
     result[i, 10] = total[1] + direct
     result[i, 11] = total[2]
     result[i, 12] = total[3]
+
+
+@wp.kernel(enable_backward=False)
+def local_exchange(
+    offsets: wp.array(dtype=int),
+    order: wp.array(dtype=int),
+    r: Reaches,
+    head: wp.array(dtype=wp.float64),
+    budget: wp.array2d(dtype=wp.float64),
+    streams: wp.array(dtype=wp.vec4d),
+    flags: wp.array(dtype=int),
+):
+    """Write one local Newton slot per unique cell without FP64 atomics."""
+    slot = wp.tid()
+    flow = wp.float64(0.0)
+    tangent = wp.float64(0.0)
+    for k in range(offsets[slot], offsets[slot + 1]):
+        i = order[k]
+        if budget[i, 0] < wp.float64(0.0):
+            wp.atomic_max(flags, 0, 1)
+        flow -= budget[i, 10]
+        if head[r.cell[i]] >= r.top[i] - r.thickness[i] and budget[i, 1] > wp.float64(0.0):
+            tangent += budget[i, 6]
+    streams[slot] = wp.vec4d(flow, tangent, wp.float64(0.0), wp.float64(0.0))

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -54,9 +55,19 @@ def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
         _heat,
     )
     if sfr2_only:
-        modules = (sfr2_eight_point, sfr2_routing, sfr2_wave_routing, sfr2_groundwater, local_krylov)
+        modules = (
+            sfr2_eight_point,
+            sfr2_routing,
+            sfr2_wave_routing,
+            sfr2_groundwater,
+            local_krylov,
+            local_step,
+            local_linear,
+            transport_faces,
+        )
     wp.init()
     report = {}
+    resources = {}
     with TemporaryDirectory() as folder:
         for module in modules:
             paths = wp.compile_aot_module(module, arch=arch, module_dir=folder, use_ptx=True)
@@ -65,15 +76,36 @@ def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
                 if path.suffix != ".ptx":
                     continue
                 cubin = path.with_suffix(".cubin")
-                subprocess.run(
-                    [ptxas, f"-arch=sm_{arch}", "-v", str(path), "-o", str(cubin)], check=True
+                proc = subprocess.run(
+                    [ptxas, f"-arch=sm_{arch}", "-v", str(path), "-o", str(cubin)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
                 )
+                print(proc.stderr, end="")
+                if sfr2_only:
+                    for line in proc.stderr.split("Function properties for ")[1:]:
+                        name = line.splitlines()[0].strip()
+                        if "_cuda_kernel_forward" not in name:
+                            continue
+                        spills = re.search(r"(\d+) bytes spill stores, (\d+) bytes spill loads", line)
+                        registers = re.search(r"Used (\d+) registers", line)
+                        if spills and registers:
+                            resources[name] = {
+                                "registers": int(registers[1]),
+                                "spill_stores": int(spills[1]),
+                                "spill_loads": int(spills[2]),
+                            }
+
                 sizes.append(cubin.stat().st_size)
             if not sizes or not all(sizes):
                 raise RuntimeError(f"Missing compiled image for {module.__name__}")
             report[module.__name__] = sum(sizes)
             print(module.__name__, sum(sizes), "bytes", flush=True)
-    return {"architecture": f"sm_{arch}", "warp": wp.__version__, "cubin_bytes": report}
+    results = {"architecture": f"sm_{arch}", "warp": wp.__version__, "cubin_bytes": report}
+    if resources:
+        results["ptxas"] = resources
+    return results
 
 
 if __name__ == "__main__":

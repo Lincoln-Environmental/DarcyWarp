@@ -24,6 +24,7 @@ __all__ = [
     "RandomWalkTransportSolver",
     "RectilinearGrid",
     "RefinedHeat",
+    "SFR2Lake",
     "SFR2Step",
     "StreamTransport",
     "TransientTransportSolver",
@@ -36,6 +37,9 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "SFR2Lake":
+        from .sfr2_lakes import SFR2Lake
+        return SFR2Lake
     if name in ("run_sfr2", "SFR2Step"):
         from . import sfr2
         return getattr(sfr2, name)

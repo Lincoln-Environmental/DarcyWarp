@@ -65,7 +65,7 @@ def steps(dis):
 
 
 def load_legacy(path):
-    """Normalise Windows paths and parse the DIS, BAS6, LPF/UPW, GHB, SFR and WEL packages."""
+    """Normalise Windows paths and load the supported flow and stress packages."""
     import flopy
 
     path = Path(path).resolve()
@@ -84,6 +84,11 @@ def load_legacy(path):
         "OC",
         "GAGE",
         "GHB",
+        "DRN",
+        "RIV",
+        "CHD",
+        "RCH",
+        "EVT",
         "WEL",
         "DATA",
         "DATA(BINARY)",
@@ -101,8 +106,7 @@ def load_legacy(path):
     packages = {"DIS", "BAS6", "SFR", aquifer}
     if not packages <= files.keys() or {"LPF", "UPW"} <= files.keys():
         raise ValueError("Require DIS, BAS6, SFR and exactly one of LPF or UPW")
-    if "GHB" in files:
-        packages.add("GHB")
+    packages.update({"GHB", "DRN", "RIV", "CHD", "RCH", "EVT"} & files.keys())
     smoothing = 1.0e-5
     if aquifer == "UPW":
         if "NWT" not in files:
@@ -174,18 +178,15 @@ def load_legacy(path):
             forgive=False,
         )
     sfr = model.sfr
-    if sfr.nsfrpar or sfr.irtflg or len(sfr.reach_data) != abs(sfr.nstrm) or sfr.isfropt not in range(6):
-        raise NotImplementedError("Require non-parameter SFR2 with IRTFLG=0 and ISFROPT=0..5")
+    if sfr.nsfrpar or sfr.irtflg < 0 or len(sfr.reach_data) != abs(sfr.nstrm) or sfr.isfropt not in range(6):
+        raise NotImplementedError("Require non-parameter SFR2 with IRTFLG>=0 and ISFROPT=0..5")
     prop = model.get_package(aquifer)
     if (
-        model.dis.nlay != 1
-        or prop.laytyp.array[0] <= 0
-        or prop.layavg.array[0] != 0
-        or prop.chani.array[0] <= 0
-        or prop.laywet.array[0] != 0
+        np.any(prop.layavg.array != 0)
+        or np.any(prop.laytyp.array < 0)
         or getattr(prop, "storagecoefficient", False)
     ):
-        raise NotImplementedError("Require one convertible layer with harmonic K, CHANI>0 and no rewetting")
+        raise NotImplementedError("Require harmonic K, nonnegative LAYTYP and specific storage")
     tables = {}
     for seg, entry in sfr.tabfiles_dict.items():
         unit = entry.get("inunit", entry.get("inuit"))
@@ -193,26 +194,38 @@ def load_legacy(path):
     return model, smoothing, float(ramp), wells, tables
 
 
-def segment_order(segments):
-    """Stable topological batches, with a deterministic gather at every confluence."""
+def segment_order(segments, lakes=()):
+    """The routing DAG contains ordinary outfalls, managed splits and lake nodes."""
     parents = {int(seg.nseg): [] for seg in segments}
-    if len(parents) != len(segments):
-        raise ValueError("Duplicate SFR2 segment")
+    if len(parents) != len(segments) or min(parents) < 1:
+        raise ValueError("Invalid or duplicate SFR2 segment")
+    lake_ids = {-int(i) for i in lakes}
+    required = {int(x) for seg in segments for x in (seg.iupseg, seg.outseg) if x < 0}
+    if required != lake_ids:
+        raise ValueError("Provide lakes indexed by the positive LAK numbers of all negative links")
+    parents.update({i: [] for i in lake_ids})
+    controls = {i: [] for i in parents}
     for seg in segments:
-        if seg.iupseg or seg.outseg < 0:
-            raise NotImplementedError("SFR2 diversions and lake links require explicit routing")
+        for target in (seg.outseg, seg.iupseg):
+            if target and target not in parents:
+                raise ValueError("Unknown SFR2 connection")
         if seg.outseg:
-            if seg.outseg not in parents:
-                raise ValueError("Unknown SFR2 outseg")
             parents[int(seg.outseg)].append(int(seg.nseg))
+        if seg.iupseg:
+            controls[int(seg.iupseg)].append(int(seg.nseg))
+    needs = {i: set(t) for i, t in parents.items()}
+    for i, targets in controls.items():
+        targets.sort()
+        for j in targets:
+            needs[j].add(i)
     levels, done = [], set()
-    while len(done) < len(parents):
-        batch = sorted(s for s, incoming in parents.items() if s not in done and done.issuperset(incoming))
+    while len(done) < len(needs):
+        batch = sorted(s for s, incoming in needs.items() if s not in done and done.issuperset(incoming))
         if not batch:
             raise ValueError("Cycle in SFR2 network")
         levels.append(batch)
         done.update(batch)
-    return levels, parents
+    return levels, parents, controls
 
 
 def reach_data(model, order, period):
@@ -226,8 +239,15 @@ def reach_data(model, order, period):
     data, lengths, inflows = [], [], []
     for number in order:
         seg, first = current[number], initial[number]
-        if seg.outseg != first.outseg or seg.iupseg or seg.icalc != first.icalc or seg.icalc not in range(5):
+        if (
+            seg.outseg != first.outseg
+            or seg.iupseg != first.iupseg
+            or seg.icalc != first.icalc
+            or seg.icalc not in range(5)
+        ):
             raise NotImplementedError("Require fixed segment topology and ICALC=0..4")
+        if seg.iupseg > 0 and (seg.iprior not in (0, -1, -2, -3) or (seg.iprior == -2 and seg.flow > 1.0)):
+            raise ValueError("Invalid IPRIOR or diversion fraction")
         group = np.sort(rows[rows.iseg == number], order="ireach")
         n = len(group)
         if not n or not np.array_equal(group.ireach, np.arange(1, n + 1)):
@@ -237,7 +257,7 @@ def reach_data(model, order, period):
             raise ValueError("Reach lengths must be positive")
         lengths.append(n)
         fraction = (length.cumsum() - 0.5 * length) / length.sum()
-        cells = np.ravel_multi_index((group.k, group.i, group.j), model.dis.top.array[None].shape)
+        cells = np.ravel_multi_index((group.k, group.i, group.j), model.bas6.ibound.array.shape)
 
         def interpolate(record, name, end=None, fraction=fraction):
             a = record[name + "1" if end is None else name]
@@ -300,11 +320,13 @@ def reach_data(model, order, period):
 
             saturated, theta, exponent = map(property_values, ("thts", "thti", "eps"))
             prop = model.get_package("UPW") or model.get_package("LPF")
+            if np.any(prop.laytyp.array[group.k] == 0):
+                raise ValueError("Unsaturated reaches require convertible host cells")
             residual = saturated - prop.sy.array.ravel()[cells]
             if option in (2, 4):
                 conductivity = prop.vka.array.ravel()[cells]
-                if prop.layvka.array[0]:
-                    conductivity = prop.hk.array.ravel()[cells] / conductivity
+                ratio = prop.layvka.array[group.k] != 0
+                conductivity[ratio] = prop.hk.array.ravel()[cells][ratio] / conductivity[ratio]
             else:
                 conductivity = property_values("uhc")
             if (

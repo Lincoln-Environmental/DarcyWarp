@@ -1,0 +1,211 @@
+{
+  "architecture": "sm_90",
+  "warp": "1.17.0",
+  "cubin_bytes": {
+    "DARCY_WARP_PACKAGE.physics.sfr2_eight_point": 56792,
+    "DARCY_WARP_PACKAGE.physics.sfr2_routing": 495000,
+    "DARCY_WARP_PACKAGE.physics.sfr2_wave_routing": 142408,
+    "DARCY_WARP_PACKAGE.solvers.sfr2_groundwater": 96352,
+    "DARCY_WARP_PACKAGE.solvers.local_krylov": 178088,
+    "DARCY_WARP_PACKAGE.solvers.local_step": 96376,
+    "DARCY_WARP_PACKAGE.solvers.local_linear": 69424,
+    "DARCY_WARP_PACKAGE.solvers.transport_faces": 80208
+  },
+  "ptxas": {
+    "_allocate_infiltration_8eb94c6f_cuda_kernel_forward": {
+      "registers": 52,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_channel_perimeters_7facca4f_cuda_kernel_forward": {
+      "registers": 80,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_make_router__locals__route_segments_d3a0e52a_cuda_kernel_forward": {
+      "registers": 254,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "route_lakes_a770392d_cuda_kernel_forward": {
+      "registers": 150,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "local_exchange_92dd4f89_cuda_kernel_forward": {
+      "registers": 54,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "combine_8c7907f7_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "initialise_channel_75654725_cuda_kernel_forward": {
+      "registers": 162,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "infiltrate_5cb4909c_cuda_kernel_forward": {
+      "registers": 56,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_make_router__locals__route_segments_3cc4920e_cuda_kernel_forward": {
+      "registers": 206,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "advance_2b223be2_cuda_kernel_forward": {
+      "registers": 168,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "check_connection_00d746fd_cuda_kernel_forward": {
+      "registers": 28,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_route_columns_86b57a8d_cuda_kernel_forward": {
+      "registers": 162,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_wetting_bf5c7203_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_switch_a05bb6f0_cuda_kernel_forward": {
+      "registers": 28,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_update_89ec2e3e_cuda_kernel_forward": {
+      "registers": 20,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_assemble_82dd37ba_cuda_kernel_forward": {
+      "registers": 106,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_gather_221100ca_cuda_kernel_forward": {
+      "registers": 46,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_finish_f5e52814_cuda_kernel_forward": {
+      "registers": 43,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_direction_c999f510_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_start_c667e6fd_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_first_product_994600a4_cuda_kernel_forward": {
+      "registers": 40,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_second_product_924d6ab3_cuda_kernel_forward": {
+      "registers": 48,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_intermediate_71cb5f01_cuda_kernel_forward": {
+      "registers": 30,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_omega_4ac73070_cuda_kernel_forward": {
+      "registers": 48,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_alpha_48d092cd_cuda_kernel_forward": {
+      "registers": 39,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_solution_09bffdc3_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_report_c98fb912_cuda_kernel_forward": {
+      "registers": 30,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_balance_2efc64db_cuda_kernel_forward": {
+      "registers": 48,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_pack_stream_287f3b27_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_check_components_24f1141e_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_begin_1c9b660a_cuda_kernel_forward": {
+      "registers": 44,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_trial_09f3f06d_cuda_kernel_forward": {
+      "registers": 70,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_linearize_e831fde6_cuda_kernel_forward": {
+      "registers": 64,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_diagonal_bd860dce_cuda_kernel_forward": {
+      "registers": 30,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_assemble_b7e6e6a0_cuda_kernel_forward": {
+      "registers": 40,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_scale_f13d134a_cuda_kernel_forward": {
+      "registers": 26,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_product_c5bae345_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_transfer_979fad95_cuda_kernel_forward": {
+      "registers": 48,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "_balance_8663bffe_cuda_kernel_forward": {
+      "registers": 32,
+      "spill_stores": 0,
+      "spill_loads": 0
+    }
+  }
+}

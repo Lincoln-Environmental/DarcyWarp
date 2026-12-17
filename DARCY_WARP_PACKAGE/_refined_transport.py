@@ -10,37 +10,12 @@ from scipy import sparse
 from ._heat import HeatBudget, _field
 from ._transport_core.transport.dispersion import hydrodynamic_dispersion
 from ._transport_core.transport.result import TransportBudget
-from .local_water import LocalWaterReceipt, Plan
+from .local_water import LocalWaterReceipt, dis_plan
 from .physics.inputs_3d import positive_integer
 from .solvers.local_faces import LeafFaces
 from .solvers.refined_flux import FluxLimiter, Reconstruction, tensor_field
 from .solvers.transport_faces import ScalarEquation
 from .transport_receipts import AcceptedWaterReceipt
-
-
-def _dis_plan(water):
-    """Keep native increasing row, column and layer signs for all DIS face rates."""
-    _, ny, nx = water.shape
-    dx = np.broadcast_to(water.dx, (nx,))
-    dy = np.broadcast_to(water.dy, (ny,))
-    ids = np.arange(nx * ny).reshape(ny, nx)
-    x, y = ids[:, :-1].ravel(), ids[:-1].ravel()
-    widths = np.column_stack((np.tile(dx, ny), np.repeat(dy, nx)))
-    # DIS row zero is the north side in the refinement builder.
-    centres = np.column_stack(
-        (np.tile(np.cumsum(dx) - dx / 2, ny), np.repeat(dy / 2 - np.cumsum(dy), nx))
-    )
-    return Plan(
-        nx * ny,
-        widths,
-        widths.prod(axis=1),
-        centres,
-        np.zeros(nx * ny, dtype=int),
-        np.r_[x, y],
-        np.r_[x + 1, y + nx],
-        np.r_[np.zeros_like(x), np.ones_like(y)],
-        np.r_[widths[x, 1], widths[y, 0]],
-    )
 
 
 class _Domain:
@@ -55,7 +30,8 @@ class _Domain:
                 raise ValueError("Structured transport requires adjacent layer connections")
             self.mesh = None
             self.geometry = (water.dx, water.dy, water.z_interfaces)
-            plan = _dis_plan(water)
+            _, ny, nx = water.shape
+            plan = dis_plan(np.broadcast_to(water.dx, (nx,)), np.broadcast_to(water.dy, (ny,)))
             dz = -np.diff(water.z_interfaces, axis=0).reshape(-1, plan.n)
             domain = self.active.reshape(dz.shape)
         else:
