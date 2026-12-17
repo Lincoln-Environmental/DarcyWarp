@@ -616,6 +616,7 @@ def advance(r: Reaches, old: State, candidate: State, trial: Trial, slots: int, 
         r.trailing,
         r.capacity,
         trial.budget,
+        wp.max(wp.float64(1.0e-12) / dt, wp.float64(1.0e-8)),
     )
     candidate.storage[j] = trial.budget[j][2]
 
@@ -645,7 +646,8 @@ def combine(r: Reaches, candidate: State, trial: Trial, slots: int, result: wp.a
 def local_exchange(
     offsets: wp.array(dtype=int),
     order: wp.array(dtype=int),
-    r: Reaches,
+    cells: wp.array(dtype=int),
+    bottom: wp.array(dtype=wp.float64),
     head: wp.array(dtype=wp.float64),
     budget: wp.array2d(dtype=wp.float64),
     streams: wp.array(dtype=wp.vec4d),
@@ -660,6 +662,6 @@ def local_exchange(
         if budget[i, 0] < wp.float64(0.0):
             wp.atomic_max(flags, 0, 1)
         flow -= budget[i, 10]
-        if head[r.cell[i]] >= r.top[i] - r.thickness[i] and budget[i, 1] > wp.float64(0.0):
+        if head[cells[i]] >= bottom[i] and budget[i, 1] > wp.float64(0.0):
             tangent += budget[i, 6]
     streams[slot] = wp.vec4d(flow, tangent, wp.float64(0.0), wp.float64(0.0))

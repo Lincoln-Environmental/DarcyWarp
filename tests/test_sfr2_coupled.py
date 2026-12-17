@@ -139,8 +139,8 @@ def _check_trial_step_limit_and_invalid_links(tmp_path, solver_device):
         next(run_sfr2(make_case(tmp_path, downstream=(2, 1)), device=solver_device))
     name = make_case(tmp_path)
     with name.open("a") as unit:
-        unit.write("UZF 30 unsaturated.uzf\n")
-    with pytest.raises(NotImplementedError, match="UZF"):
+        unit.write("HFB6 30 barrier.hfb\n")
+    with pytest.raises(NotImplementedError, match="HFB6"):
         next(run_sfr2(name, device=solver_device))
 
 

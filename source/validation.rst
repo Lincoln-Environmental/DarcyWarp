@@ -49,6 +49,10 @@ physical inputs and numerical tolerances were used.
    * - ``test_3d_groundwater.py``
      - Cartesian and layered flow, package fluxes, resident histories, K-cycle
        execution and source updates against analytical solutions.
+   * - ``test_uzf_lak.py``
+     - Infiltration fronts, root uptake, lake storage and exchange, runoff
+       routing, coupled scalar budgets and MODFLOW-2005, NWT and MF6 replay.
+       The paired arrays and figures are in ``benchmark_results/uzf_lak``.
    * - ``test_reference_equations.py``
      - Independent face, boundary, Jacobian and storage equations, including
        local conservation and inactive-cell separation.

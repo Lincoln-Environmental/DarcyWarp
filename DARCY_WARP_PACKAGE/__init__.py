@@ -15,6 +15,7 @@ __all__ = [
     "DarcyTransport",
     "GridBuilder",
     "GroundwaterConvergenceError",
+    "LakeBudget",
     "LocalFlowSolver",
     "LocalParticleTracker",
     "Model3DInputs",
@@ -29,6 +30,7 @@ __all__ = [
     "StreamTransport",
     "TransientTransportSolver",
     "TransportSolver",
+    "UZFBudget",
     "WarpDarcySolver",
     "WarpDarcySolver3D",
     "create_solver",
@@ -37,9 +39,12 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    if name == "SFR2Lake":
-        from .sfr2_lakes import SFR2Lake
-        return SFR2Lake
+    if name in ("LakeBudget", "SFR2Lake"):
+        from . import sfr2_lakes
+        return getattr(sfr2_lakes, name)
+    if name == "UZFBudget":
+        from .uzf import UZFBudget
+        return UZFBudget
     if name in ("run_sfr2", "SFR2Step"):
         from . import sfr2
         return getattr(sfr2, name)

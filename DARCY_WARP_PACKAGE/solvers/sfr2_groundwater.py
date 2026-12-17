@@ -369,6 +369,9 @@ class Groundwater:
             stream.cells = cells
             stream.r.cell.assign(cells.astype(np.int32))
             stream.r.bed_k.assign(np.where(active[cells] > 0, stream.values["bed_k"], 0.0))
+            if np.any(active[stream.extra] <= 0):
+                raise RuntimeError("UZF or lake contact dried during a groundwater step")
+            cells = stream.exchange_cells
             self.gather[0].assign(np.r_[0, np.cumsum(np.bincount(cells, minlength=self.n))].astype(np.int32))
             self.gather[1].assign(np.argsort(cells, kind="stable").astype(np.int32))
         return bool(changed)

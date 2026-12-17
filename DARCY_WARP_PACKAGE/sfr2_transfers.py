@@ -9,8 +9,16 @@ from .transport_receipts import WaterPackageEntries
 def transfers(stream):
     b = stream.endpoint
     n = len(stream.cells)
-    count = 2 * n if stream.r.unsat else n
-    cells = np.resize(stream.cells, count)
+    first = 2 * n if stream.r.unsat else n
+    uz = stream.uzf
+    lake = stream.lake
+    width = len(uz.cell) if uz is not None else 0
+    last = first + 3 * width
+    count = last + (len(lake.cell) if lake is not None else 0)
+    cells = np.empty(count, dtype=int)
+    cells[:n] = stream.cells
+    if stream.r.unsat:
+        cells[n:first] = stream.cells
     rates = np.zeros(count)
     rates[:n] = b["recharge"]
     labels = [f"sfr2:{i}" for i in range(n)]
@@ -18,6 +26,10 @@ def transfers(stream):
     incoming = np.zeros(count)
     outlet = np.zeros(count)
     volumes = np.zeros(count)
+    evap = np.zeros(count)
+    evap[:n] = b["evaporation"]
+    runoff = np.zeros(count)
+    runoff[:n] = stream.values["lateral"][:, 0]
     external = np.zeros(count)
 
     def link(i, j, q):
@@ -36,17 +48,63 @@ def transfers(stream):
     volumes[:n] = b["channel_storage"]
     if stream.r.unsat:
         labels.extend(f"uz:{i}" for i in range(n))
-        volumes[n:] = b["storage"]
+        volumes[n:first] = b["storage"]
         for i in range(n):
             # A newly submerged column drains its old inventory directly
             # while channel water can simultaneously gain from groundwater.
-            if stream.disconnected_cells[i] and stream.segment[i] > 0:
+            if stream.segment[i] < 0:
+                continue
+            if stream.disconnected_cells[i]:
                 rates[i + n] = b["recharge"][i]
                 rates[i] = 0.0
                 link(i, i + n, b["infiltration"][i])
             else:
                 rates[i] = b["infiltration"][i]
                 rates[i + n] = b["recharge"][i] - rates[i]
+    if uz is not None:
+        # Separate storage from overland bypass. Aquifer ET is a distinct
+        # extraction so that it cannot cancel recharge in the same cell.
+        cells[first:last] = np.tile(uz.cell, 3)
+        for label in ("uzf", "runoff", "gwet"):
+            labels.extend(f"{label}:{i}" for i in range(width))
+        volumes[first : first + width] = uz.storage
+        rates[first:last] = np.r_[uz.recharge, -uz.seepage, -uz.groundwater_et]
+        external[first : first + width] = uz.infiltration
+        external[first + width : first + 2 * width] = uz.rejected
+        evap[first : first + width] = uz.soil_et
+        outlet[first + 2 * width : last] = uz.groundwater_et
+        for dest in np.unique(uz.destination):
+            idx = np.flatnonzero(uz.destination == dest)
+            if not dest:
+                outlet[first + width + idx] = uz.runoff[idx]
+                continue
+            lo, hi = stream.offsets[stream.order.index(dest) : stream.order.index(dest) + 2]
+            length = stream.values["length"][lo:hi]
+            # Use one junction for all runoff to a segment. This keeps
+            # connection storage linear in the number of columns and reaches.
+            joint = first + width + idx[0]
+            for j in idx[1:]:
+                link(first + width + j, joint, uz.runoff[j])
+            total = uz.runoff[idx].sum()
+            for i, share in enumerate(length / length.sum(), start=lo):
+                link(joint, i, total * share)
+            if dest < 0:
+                external[lo] = max(0.0, external[lo] - total)
+    if lake is not None:
+        cells[last:] = lake.cell
+        labels.extend(f"lak:{k}:{j}" for j, k in enumerate(lake.lake))
+        outlet[stream.lak.rows] += lake.withdrawal
+        rates[last:] = lake.leakage - lake.to_soil
+        for j, q in enumerate(lake.leakage):
+            i = stream.lak.rows[lake.lake[j] - 1]
+            if lake.to_soil[j] > 0:
+                soil = first + stream.lak.soil[j]
+                external[soil] = 0.0
+                link(i, soil, lake.to_soil[j])
+            elif q >= 0:
+                link(i, last + j, q)
+            else:
+                link(last + j, i, -q)
     meta = []
     for i, links in enumerate(edges):
         meta.append(
@@ -57,8 +115,8 @@ def transfers(stream):
                 "connection_rates": tuple(q for j, q in links),
                 "external_inflow_rate": external[i],
                 "rainfall_rate": b["precipitation"][i] if i < n else 0.0,
-                "evaporation_rate": b["evaporation"][i] if i < n else 0.0,
-                "runoff_rate": b["runoff"][i] if i < n else 0.0,
+                "evaporation_rate": evap[i],
+                "runoff_rate": runoff[i],
                 "outlet_rate": outlet[i],
                 "storage_volume": volumes[i],
             }
@@ -121,7 +179,14 @@ class LegacyReceipt:
         s0, s1, storage, reduction = solver.grid.ledger.numpy().copy().T
         stream.add_budget(np.zeros_like(h), np.zeros_like(h), h)
         packages = {"sfr": transfers(stream)}
-        for name, width in (("wel", 1), ("ghb", 2), ("drn", 2), ("riv", 3), ("evt", 3), ("rch", 1)):
+        for name, width in (
+            ("wel", 1),
+            ("ghb", 2),
+            ("drn", 2),
+            ("riv", 3),
+            ("evt", 3),
+            ("rch", 1),
+        ):
             cells, q, *fields = indexed_entries(entries[name + "_entries"], shape, width)
             if name == "wel":
                 q = np.where(q < 0, q * reduction[cells], q)
@@ -140,7 +205,9 @@ class LegacyReceipt:
 
         def saturated(head):
             return np.where(
-                active == 0, 0.0, np.where(a.convertible, np.clip(head - a.bottom, 0.0, a.dz), a.dz)
+                active == 0,
+                0.0,
+                np.where(a.convertible, np.clip(head - a.bottom, 0.0, a.dz), a.dz),
             ).reshape(shape)
 
         start = h if stream.steady else old

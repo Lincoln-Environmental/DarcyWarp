@@ -4,19 +4,22 @@
 Ported from UZFLOW, LEADWAVE and TRAILWAVE in gwf2sfr7_NWT.f,
 MODFLOW-ORG/mfnwt commit d21872ae899b2401680a7213211f774443521853.
 Wave arrays use the native order with index 1 holding the bottom interval.
+Explicit int constructors mark mutable loop variables in Warp kernels.
 Index 0 and two extra work slots are outside the physical state.
 """
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.physics.sfr2_waves import _water_content, unsaturated_conductivity
-
+from DARCY_WARP_PACKAGE.physics.sfr2_waves import (
+    _water_content,
+    unsaturated_conductivity,
+)
 
 _NEAR_ZERO = wp.constant(wp.float64(1.e-30))
 _CLOSE_ZERO = wp.constant(wp.float64(float(np.float32(1.e-15))))
@@ -49,7 +52,7 @@ def _append_trailing(column: WaveColumn, cell: int, count: int, surface: wp.floa
                      trailing: int, capacity: int) -> int:
     old = column.waves[cell, count][0]
     target = _water_content(surface, column.residual, column.saturated, column.conductivity, column.exponent)
-    additions = int(1)
+    additions = int(1)  # noqa: RUF046, UP018
     increment = wp.float64(0.)
     if old - target > wp.float64(1.e-6):
         additions = trailing
@@ -70,7 +73,7 @@ def _append_trailing(column: WaveColumn, cell: int, count: int, surface: wp.floa
         if j == 0:
             speed = _wave_speed(column, theta)
         column.waves[cell, count + 1 + j] = wp.vec4d(theta, flux, speed, wp.float64(0.))
-        family = int(0)
+        family = int(0)  # noqa: RUF046, UP018
         if j == 1:
             family = additions - 1
         column.flags[cell, count + 1 + j] = wp.vec2i(family, int(j == 0))
@@ -87,7 +90,7 @@ def _trailing_fraction(column: WaveColumn, cell: int, first: int, wave: int) -> 
 
 @wp.func
 def _advance_depths(column: WaveColumn, cell: int, count: int, duration: wp.float64):
-    j = int(2)
+    j = int(2)  # noqa: RUF046, UP018
     while j <= count:
         group = column.flags[cell, j][0]
         if group == 0:
@@ -165,8 +168,8 @@ def _merged_speed(column: WaveColumn, cell: int, j: int, bottom: wp.vec4d, use_t
 
 @wp.func
 def _intercept_waves(column: WaveColumn, cell: int, count: int, bottom: wp.vec4d) -> int:
-    removed = int(0)
-    j = int(3)
+    removed = int(0)  # noqa: RUF046, UP018
+    j = int(3)  # noqa: RUF046, UP018
     while j <= count:
         if column.intercepts[cell, j] == 1:
             start = j
@@ -213,7 +216,7 @@ def _next_interception(column: WaveColumn, cell: int, count: int, remaining: wp.
     for k in range(1, count + 1):
         column.arrivals[cell, k] = wp.float64(0.)
         column.intercepts[cell, k] = 0
-    j = int(2)
+    j = int(2)  # noqa: RUF046, UP018
     while j <= count:
         if j < count and column.flags[cell, j][1] != 0 and column.flags[cell, j + 1][0] > 0:
             while j < count and column.flags[cell, j][1] != 0 and column.flags[cell, j + 1][0] > 0:
@@ -255,7 +258,7 @@ def _propagate(column: WaveColumn, cell: int, count: int, duration: wp.float64) 
     elapsed = wp.float64(0.)
     infiltration_to_table = wp.float64(0.)
     bottom = column.waves[cell, 1]
-    events = int(0)
+    events = int(0)  # noqa: RUF046, UP018
     # Each nonterminal event removes a wave. The bound detects malformed states.
     limit = count + 1
     while duration - elapsed > wp.float64(1.e-7) and count > 1:
@@ -321,12 +324,12 @@ def _column_water(column: WaveColumn, cell: int, count: int, first_depth: wp.flo
 
 @wp.func
 def _rise_to_depth(column: WaveColumn, cell: int, count: int, depth: wp.float64) -> int:
-    deepest = int(1)
+    deepest = int(1)  # noqa: RUF046, UP018
     for j in range(2, count + 1):
         if column.waves[cell, j][3] >= depth:
             deepest = j
     wave = column.waves[cell, deepest]
-    group = int(0)
+    group = int(0)  # noqa: RUF046, UP018
     for j in range(1, deepest + 2):
         family = column.flags[cell, j][0]
         if j + family - 1 > deepest and family > 0:
@@ -348,13 +351,13 @@ def _route_column(cell: int, column: WaveColumn, counts: wp.array(dtype=wp.int32
                   depth: wp.array(dtype=wp.float64), surface: wp.array(dtype=wp.float64),
                   conductivity: wp.array(dtype=wp.float64), areas: wp.array(dtype=wp.float64),
                   previous_storage: wp.array(dtype=wp.float64),
-                  dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d)):
+                  dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d),
+                  tolerance: wp.float64):
     column.conductivity = conductivity[cell]
     count = counts[cell]
     old_bottom = column.waves[cell, 1]
     old_depth = old_bottom[3]
     new_depth = depth[cell]
-    tolerance = wp.max(wp.float64(1.e-12) / dt, wp.float64(1.e-8))
     flux = surface[cell]
     if flux < _NEAR_ZERO:
         flux = wp.float64(0.)
@@ -421,7 +424,8 @@ def _route_columns(column: WaveColumn, counts: wp.array(dtype=wp.int32),
                    previous_storage: wp.array(dtype=wp.float64),
                    dt: wp.float64, trailing: int, capacity: int, budget: wp.array(dtype=wp.vec4d)):
     _route_column(wp.tid(), column, counts, depth, surface, conductivity, areas,
-                  previous_storage, dt, trailing, capacity, budget)
+                  previous_storage, dt, trailing, capacity, budget,
+                  wp.max(wp.float64(1.e-12) / dt, wp.float64(1.e-8)))
 
 
 @dataclass(frozen=True, eq=False)
@@ -454,17 +458,18 @@ class SFR2WaveState:
         :param path: Destination for the NumPy checkpoint archive.
         :return: None.
         """
-        staging = NamedTemporaryFile(dir=path.parent, delete=False)
-        temporary = Path(staging.name)
+        temporary = None
         try:
-            with staging:
+            with NamedTemporaryFile(dir=path.parent, delete=False) as staging:
+                temporary = Path(staging.name)
                 np.savez(staging, version=1, counts=self.counts, waves=self.waves,
                          flags=self.flags, storage=self.storage)
                 staging.flush()
                 os.fsync(staging.fileno())
             temporary.replace(path)
         finally:
-            temporary.unlink(missing_ok=True)
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, *, path: Path):

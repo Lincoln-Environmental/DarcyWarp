@@ -10,6 +10,8 @@ Warp CPU backend. The largest absolute head difference across 4.2 million
 cell values was **0.854 mm**. The [extended comparisons](#extended-validation-and-device-coverage)
 cover multilayer models, three refinement layouts, transient routing,
 drying, rewetting, stream transport, heat and controlled exchanges.
+The [UZF1 and LAK3 report](UZF_LAK.md) covers land infiltration and lakes
+with or without a stream network.
 
 ## Use the driver
 
@@ -190,8 +192,8 @@ conductance and the gradient at a partially saturated lower cell. UPW
 uses full vertical conductance. The driver reads WEL, GHB, CHD, RCH, DRN,
 RIV and EVT. It interpolates CHD heads at step ends. CHD cells must be
 present from the first period. Only harmonic horizontal averaging and
-specific storage are supported. Parameterised SFR and full UZF are outside
-the reader's scope.
+specific storage are supported. Parameterised SFR is unsupported.
+For the UZF and LAK input options, see [surface packages](UZF_LAK.md#run-a-model).
 
 Pass `groundwater="local"` for the shared 3D Newton solver on the original
 DIS geometry. Supplying `grid=` selects this solver automatically. It
@@ -292,7 +294,10 @@ the request at available flow, −1 requires the full request, −2 takes a
 fraction and −3 preserves a minimum flow. The downstream link receives
 the remainder. Networks must be acyclic and topology must stay fixed.
 
-For OUTSEG or IUPSEG equal to −1, supply a lake explicitly, for example
+OUTSEG or IUPSEG equal to −1 refers to lake 1. Use a LAK package in
+the name file for multiple contacts, tabulated stage and storage,
+and [leakage through UZF](UZF_LAK.md#stage-storage-and-stream-exchange).
+For a single-contact reservoir without a LAK file, pass
 `lakes={1: SFR2Lake(cell=(0, 0, 0), bottom=13, stage=14, area=1000, conductance=1e-4)}`.
 Import `SFR2Lake` from `DARCY_WARP_PACKAGE`. Its zero-based DIS cell
 specifies one groundwater connection. The implicit storage balance uses
@@ -300,8 +305,7 @@ constant plan area, bed leakage, precipitation, evaporation and inflow.
 ICALC 0 requests a prescribed release. Other outlets use the receiving
 reach rating above its bed. The output row has negative segment ID and
 reach zero. Its storage is in `channel_storage`. A steady lake needs a
-balancing outlet or bed exchange. The explicit reservoir model does
-not read LAK3 files or simulate changing lake area or inundation.
+balancing outlet or bed exchange. Choose one lake input method per run.
 
 ## Transport and heat
 
@@ -384,13 +388,16 @@ hashes and absolute tolerance of each comparison.
 MF6 checks use a wide rectangular stream, steady groundwater and eight
 transport steps with a pumped well. The MF6 comparison does not cover SFR2
 unsaturated waves. The legacy tests separately check wetting, steady
-initialisation, mixed layers and routing. The lake comparison is analytical.
+initialisation, mixed layers and routing. The explicit reservoir comparison
+is analytical. [LAK3 validation](UZF_LAK.md#numerical-checks-and-scope)
+includes live MODFLOW-2005, MODFLOW-NWT and MODFLOW 6 runs.
 
 Independent segments within a routing level run together. The solvers
 gather co-located exchanges into one row and reuse accepted device state.
 Splitting the lake solve and specialising the steady and transient routers
 removed the compiler-reported register spills. CUDA 12.9 assembled all
-39 forward kernels in eight modules on each target.
+42 forward kernels in ten modules on each target, including the UZF1
+and LAK3 kernels.
 
 | Compiler record | Maximum registers per thread | Spill loads and stores |
 | --- | ---: | ---: |

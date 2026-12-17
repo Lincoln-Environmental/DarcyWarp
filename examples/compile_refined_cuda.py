@@ -17,10 +17,12 @@ from DARCY_WARP_PACKAGE import (
     resident_series,
 )
 from DARCY_WARP_PACKAGE.physics import (
+    lak,
     sfr2_eight_point,
     sfr2_routing,
     sfr2_wave_routing,
     sfr_kernels,
+    uzf,
 )
 from DARCY_WARP_PACKAGE.solvers import (
     local_krylov,
@@ -42,6 +44,8 @@ def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
         resident_limiter,
         refined_flux,
         sfr_kernels,
+        lak,
+        uzf,
         sfr2_eight_point,
         sfr2_routing,
         sfr2_wave_routing,
@@ -56,6 +60,8 @@ def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
     )
     if sfr2_only:
         modules = (
+            lak,
+            uzf,
             sfr2_eight_point,
             sfr2_routing,
             sfr2_wave_routing,
@@ -102,7 +108,11 @@ def check(arch=80, ptxas="ptxas", *, sfr2_only=False):
                 raise RuntimeError(f"Missing compiled image for {module.__name__}")
             report[module.__name__] = sum(sizes)
             print(module.__name__, sum(sizes), "bytes", flush=True)
-    results = {"architecture": f"sm_{arch}", "warp": wp.__version__, "cubin_bytes": report}
+    results = {
+        "architecture": f"sm_{arch}",
+        "warp": wp.__version__,
+        "cubin_bytes": report,
+    }
     if resources:
         results["ptxas"] = resources
     return results

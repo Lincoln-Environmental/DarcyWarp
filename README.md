@@ -149,9 +149,12 @@ Use the [refined 3D workflow](docs/SFR2.md#layered-and-refined-groundwater)
 for stream and well mapping on rectilinear, block and quadtree grids.
 The [validation figures](docs/sfr2_validation.pdf) include groundwater,
 stream solute and heat comparisons against MODFLOW 6.
-Full UZF and comprehensive drying and rewetting parity remain outside the
-supported groundwater scope. Native solute and particle capabilities have
-their own [transport scope and verification](docs/transport.md).
+The [UZF1 and LAK3 guide](docs/UZF_LAK.md) covers infiltration, soil
+storage, lake stage, bed and bank leakage, and routing to streams on the
+same grids. It includes a runnable example, [hydraulic comparisons](docs/UZF_LAK.md#infiltration-and-delayed-recharge)
+and [solute and temperature figures](docs/UZF_LAK.md#solute-and-sensible-heat).
+See the [limits on drying and lake geometry](docs/UZF_LAK.md#numerical-checks-and-scope)
+and the [transport and particle scope](docs/transport.md).
 
 See [2D solver selection](source/capabilities.rst),
 [structured 3D models](docs/3D_CARTESIAN_NPF.md) and

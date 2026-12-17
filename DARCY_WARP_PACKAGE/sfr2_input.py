@@ -77,6 +77,11 @@ def load_legacy(path):
         "DIS",
         "BAS6",
         "SFR",
+        "UZF",
+        "LAK",
+        "SIP",
+        "DE4",
+        "GMG",
         "LPF",
         "UPW",
         "NWT",
@@ -95,6 +100,7 @@ def load_legacy(path):
     }
     for kind, unit, name, *_ in _records(path):
         kind = kind.upper()
+        kind = {"UZF1": "UZF", "LAK3": "LAK"}.get(kind, kind)
         if kind not in allowed:
             raise NotImplementedError(f"Unsupported package in legacy SFR2 run: {kind}")
         source = path.parent / name.replace("\\", "/")
@@ -103,9 +109,12 @@ def load_legacy(path):
         files[kind] = units[int(unit)] = source
         entries.append((kind, unit, source))
     aquifer = "UPW" if "UPW" in files else "LPF"
-    packages = {"DIS", "BAS6", "SFR", aquifer}
+    surface = {"SFR", "UZF", "LAK"} & files.keys()
+    if not surface:
+        raise ValueError("Require SFR, UZF or LAK in the name file")
+    packages = {"DIS", "BAS6", aquifer} | surface
     if not packages <= files.keys() or {"LPF", "UPW"} <= files.keys():
-        raise ValueError("Require DIS, BAS6, SFR and exactly one of LPF or UPW")
+        raise ValueError("Require DIS, BAS6 and exactly one of LPF or UPW")
     packages.update({"GHB", "DRN", "RIV", "CHD", "RCH", "EVT"} & files.keys())
     smoothing = 1.0e-5
     if aquifer == "UPW":
@@ -147,18 +156,37 @@ def load_legacy(path):
             second = next(records)
             if second[0].upper() == "SPECIFY":
                 ramp = max(ramp, np.float32(second[1]))
-    for record in _records(files["SFR"]):
+    for record in _records(files["SFR"]) if "SFR" in files else ():
         if record[0].lstrip("-+").isdigit():
             break
         if "LOSSFACTOR" in (x.upper() for x in record):
             raise NotImplementedError("SFR2 LOSSFACTOR requires asymmetric bed conductivity")
-        if record[0].upper() not in ("OPTIONS", "END", "TABFILES", "REACHINPUT", "TRANSROUTE"):
+        if record[0].upper() not in (
+            "OPTIONS",
+            "END",
+            "TABFILES",
+            "REACHINPUT",
+            "TRANSROUTE",
+        ):
             raise NotImplementedError(f"Unsupported SFR2 option {record[0]}")
     # FloPy needs the NWT reader for the OPTIONS block even in the 2005 distribution.
     with TemporaryDirectory() as directory, warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="The program .* does not exist or is not executable.*")
         names = []
         for kind, unit, source in entries:
+            if kind == "UZF" and aquifer == "UPW":
+                # NWT 1.3 obtains K from UPW for both 0 and -2. FloPy
+                # expects an additional VKS array for the older 0 syntax.
+                lines = source.read_text().splitlines()
+                for j, line in enumerate(lines):
+                    tokens = line.split()
+                    if len(tokens) >= 8 and tokens[0].isdigit():
+                        if tokens[1] == "0":
+                            tokens[1] = "-2"
+                            lines[j] = " ".join(tokens)
+                            source = Path(directory) / "nwt.uzf"
+                            source.write_text("\n".join(lines) + "\n")
+                        break
             # FloPy splits name-file records on whitespace. Use a simple local
             # name when an otherwise valid parent directory contains spaces.
             if any(c.isspace() for c in str(source)):
@@ -177,8 +205,15 @@ def load_legacy(path):
             check=False,
             forgive=False,
         )
-    sfr = model.sfr
-    if sfr.nsfrpar or sfr.irtflg < 0 or len(sfr.reach_data) != abs(sfr.nstrm) or sfr.isfropt not in range(6):
+    model.lake_tables = {}
+    lak = model.get_package("LAK")
+    if lak is not None and lak.tabdata:
+        for lake, unit in enumerate(lak.iunit_tab, start=1):
+            model.lake_tables[lake] = np.array([r[:3] for r in _records(units[int(unit)])], dtype=float)
+    sfr = model.get_package("SFR")
+    if sfr is not None and (
+        sfr.nsfrpar or sfr.irtflg < 0 or len(sfr.reach_data) != abs(sfr.nstrm) or sfr.isfropt not in range(6)
+    ):
         raise NotImplementedError("Require non-parameter SFR2 with IRTFLG>=0 and ISFROPT=0..5")
     prop = model.get_package(aquifer)
     if (
@@ -188,7 +223,7 @@ def load_legacy(path):
     ):
         raise NotImplementedError("Require harmonic K, nonnegative LAYTYP and specific storage")
     tables = {}
-    for seg, entry in sfr.tabfiles_dict.items():
+    for seg, entry in sfr.tabfiles_dict.items() if sfr is not None else ():
         unit = entry.get("inunit", entry.get("inuit"))
         tables[seg] = _table(units[unit], entry["numval"])
     return model, smoothing, float(ramp), wells, tables
@@ -197,11 +232,11 @@ def load_legacy(path):
 def segment_order(segments, lakes=()):
     """The routing DAG contains ordinary outfalls, managed splits and lake nodes."""
     parents = {int(seg.nseg): [] for seg in segments}
-    if len(parents) != len(segments) or min(parents) < 1:
+    if len(parents) != len(segments) or min(parents, default=1) < 1:
         raise ValueError("Invalid or duplicate SFR2 segment")
     lake_ids = {-int(i) for i in lakes}
     required = {int(x) for seg in segments for x in (seg.iupseg, seg.outseg) if x < 0}
-    if required != lake_ids:
+    if not required.issubset(lake_ids):
         raise ValueError("Provide lakes indexed by the positive LAK numbers of all negative links")
     parents.update({i: [] for i in lake_ids})
     controls = {i: [] for i in parents}

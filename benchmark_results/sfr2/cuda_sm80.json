@@ -2,8 +2,10 @@
   "architecture": "sm_80",
   "warp": "1.17.0",
   "cubin_bytes": {
+    "DARCY_WARP_PACKAGE.physics.lak": 86552,
+    "DARCY_WARP_PACKAGE.physics.uzf": 198552,
     "DARCY_WARP_PACKAGE.physics.sfr2_eight_point": 53144,
-    "DARCY_WARP_PACKAGE.physics.sfr2_routing": 461912,
+    "DARCY_WARP_PACKAGE.physics.sfr2_routing": 461528,
     "DARCY_WARP_PACKAGE.physics.sfr2_wave_routing": 134168,
     "DARCY_WARP_PACKAGE.solvers.sfr2_groundwater": 89368,
     "DARCY_WARP_PACKAGE.solvers.local_krylov": 171376,
@@ -12,6 +14,21 @@
     "DARCY_WARP_PACKAGE.solvers.transport_faces": 73176
   },
   "ptxas": {
+    "route_1f85ea9c_cuda_kernel_forward": {
+      "registers": 208,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "route_land_d2c81282_cuda_kernel_forward": {
+      "registers": 216,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
+    "runoff_c364fbd6_cuda_kernel_forward": {
+      "registers": 42,
+      "spill_stores": 0,
+      "spill_loads": 0
+    },
     "_allocate_infiltration_8eb94c6f_cuda_kernel_forward": {
       "registers": 50,
       "spill_stores": 0,
@@ -32,13 +49,13 @@
       "spill_stores": 0,
       "spill_loads": 0
     },
-    "local_exchange_92dd4f89_cuda_kernel_forward": {
-      "registers": 40,
+    "combine_8c7907f7_cuda_kernel_forward": {
+      "registers": 31,
       "spill_stores": 0,
       "spill_loads": 0
     },
-    "combine_8c7907f7_cuda_kernel_forward": {
-      "registers": 31,
+    "local_exchange_86017a68_cuda_kernel_forward": {
+      "registers": 32,
       "spill_stores": 0,
       "spill_loads": 0
     },
@@ -57,7 +74,7 @@
       "spill_stores": 0,
       "spill_loads": 0
     },
-    "advance_2b223be2_cuda_kernel_forward": {
+    "advance_2cee3ce9_cuda_kernel_forward": {
       "registers": 166,
       "spill_stores": 0,
       "spill_loads": 0
@@ -67,7 +84,7 @@
       "spill_stores": 0,
       "spill_loads": 0
     },
-    "_route_columns_86b57a8d_cuda_kernel_forward": {
+    "_route_columns_d5156c3d_cuda_kernel_forward": {
       "registers": 160,
       "spill_stores": 0,
       "spill_loads": 0
