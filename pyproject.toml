@@ -31,3 +31,5 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party_licenses/*"]
 
 [tool.setuptools.package-data]
 "DARCY_WARP_PACKAGE._transport_core" = ["PROVENANCE.md", "licenses/*.txt"]
+"DARCY_WARP_PACKAGE.integrated._vendor.irrigation_demand" = ["LICENSE"]
+"DARCY_WARP_PACKAGE.integrated._vendor.rushton_recharge" = ["LICENSE"]

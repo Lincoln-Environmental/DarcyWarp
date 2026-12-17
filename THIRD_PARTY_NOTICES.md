@@ -114,3 +114,23 @@ DarcyWarp files. See the bundled
 [component provenance](DARCY_WARP_PACKAGE/_transport_core/PROVENANCE.md) and
 [licence directory](DARCY_WARP_PACKAGE/_transport_core/licenses); both are
 included in the installed wheel.
+
+## Integrated hydrology components
+
+The optional integrated driver bundles the following source subsets under
+`DARCY_WARP_PACKAGE/integrated/_vendor`. No other checkout is needed.
+
+* Lincoln-Environmental/irrigation_demand, 398470a035eac889a07decae20a19d73dc05e64a,
+  crop profiles and irrigation controller. AGPL-3.0-only, see irrigation_demand/LICENSE.
+* Lincoln-Environmental/rushton_recharge, ba17f294f1936a2d3a8da6b16520bbb67ed0abed,
+  soil and surface coupling modules and their dependencies. AGPL-3.0-only,
+  see rushton_recharge/LICENSE.
+* Lincoln-Environmental/Overlander, 5495f523f6d62a9682c80a02325d9b06a2dddfbc,
+  kinematic surface routing and required shared hydraulics. Contributed
+  by the repository owner for inclusion under the DarcyWarp licence.
+
+Only the functions, types and constants used by the coupled path are
+included. Imports are relative and package initialisers are local. The
+CPU routing loop adapts the kinematic scheme to the shared volume ledger.
+Source modules retain their original notices. No external executable,
+datasets, trained models or validation binaries are bundled.
