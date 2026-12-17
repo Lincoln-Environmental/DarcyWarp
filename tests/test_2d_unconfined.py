@@ -90,6 +90,7 @@ def test_unconfined_steady_grids(subtests):
                 _check_steady_grid(nx, path)
 
 
+@pytest.mark.regional_parity
 def test_unconfined_regional_grids(subtests):
     for nx, path in _TRUTH_FIXTURES:
         if nx >= 1000:
