@@ -5,114 +5,9 @@ import numpy as np
 import pytest
 
 from examples import refined_transport as ex
+from examples.refined_mf6 import reference as _reference
 
 pytest.importorskip("shapely")
-
-
-def _reference(case, path, binary, steps):
-    """Independent MODFLOW discretization and flow/solute/energy solutions in metres, days and MJ."""
-    from flopy import mf6 as m
-
-    sim = m.MFSimulation(sim_name="coupled", sim_ws=path, exe_name=str(binary), verbosity_level=0)
-    sim.simulation_data.float_precision = 17
-    sim.simulation_data.float_characters = 25
-    m.ModflowTdis(sim, time_units="DAYS", nper=1, perioddata=[(steps * ex.DT / ex.DAY, steps, 1.0)])
-    flow = m.ModflowGwf(sim, modelname="flow", newtonoptions="NEWTON", save_flows=True)
-    solute = m.ModflowGwt(sim, modelname="solute", save_flows=True)
-    heat = m.ModflowGwe(sim, modelname="heat", save_flows=True)
-    grid = case.grid
-    for model, dis, disv in (
-        (flow, m.ModflowGwfdis, m.ModflowGwfdisv),
-        (solute, m.ModflowGwtdis, m.ModflowGwtdisv),
-        (heat, m.ModflowGwedis, m.ModflowGwedisv),
-    ):
-        ims = m.ModflowIms(
-            sim,
-            filename=model.name + ".ims",
-            linear_acceleration="BICGSTAB",
-            outer_maximum=200,
-            inner_maximum=500,
-            outer_dvclose=1.0e-11,
-            inner_dvclose=1.0e-12,
-            rcloserecord=[(1.0e-11, "STRICT")],
-        )
-        sim.register_ims_package(ims, [model.name])
-        geom = {"nlay": len(case.start), "top": case.z[0], "botm": case.z[1:], "length_units": "METERS"}
-        if case.structured:
-            dis(model, nrow=grid.ny, ncol=grid.nx, delr=grid.delr, delc=grid.delc, **geom)
-        else:
-            disv(model, **grid.disv(), **geom)
-    m.ModflowGwfic(flow, strt=case.start)
-    m.ModflowGwfnpf(
-        flow,
-        k=case.k,
-        icelltype=0,
-        save_specific_discharge=True,
-        save_saturation=True,
-        xt3doptions=None if case.structured else "XT3D",
-    )
-    chds = [(p, case.start[p]) for p in zip(*np.nonzero(case.fixed))]
-    wells = [(p, r) for p, r in case.wells]
-    streams = [(p, stage, c) for p, c, stage in case.ghb]
-    for key, ctor, records in (
-        ("chd", m.ModflowGwfchd, chds),
-        ("wel", m.ModflowGwfwel, wells),
-        ("ghb", m.ModflowGwfghb, streams),
-    ):
-        data = [(*row, ex.CONCENTRATION[key], ex.TEMPERATURE[key]) for row in records]
-        ctor(flow, pname=key, auxiliary=["CONCENTRATION", "TEMPERATURE"], stress_period_data=data)
-    m.ModflowGwfoc(
-        flow,
-        head_filerecord="flow.hds",
-        budget_filerecord="flow.cbc",
-        saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")],
-    )
-    m.ModflowGwtic(solute, strt=0.1)
-    m.ModflowGwtadv(solute, scheme="UPSTREAM")
-    m.ModflowGwtmst(solute, porosity=ex.PHI)
-    m.ModflowGwtdsp(solute, diffc=ex.DIFFUSION * ex.DAY, xt3d_off=case.structured)
-    m.ModflowGwtssm(solute, sources=[(name, "AUX", "CONCENTRATION") for name in ex.CONCENTRATION])
-    m.ModflowGwtoc(
-        solute,
-        concentration_filerecord="solute.ucn",
-        budget_filerecord="solute.cbc",
-        saverecord=[("CONCENTRATION", "ALL"), ("BUDGET", "ALL")],
-    )
-    m.ModflowGwfgwt(sim, exgmnamea="flow", exgmnameb="solute")
-    m.ModflowGweic(heat, strt=10.0)
-    m.ModflowGweadv(heat, scheme="UPSTREAM")
-    t = ex.THERMAL
-    m.ModflowGweest(
-        heat,
-        porosity=ex.PHI,
-        density_water=1000.0,
-        heat_capacity_water=t.water_capacity / 1.0e6 / 1000.0,
-        density_solid=2500.0,
-        heat_capacity_solid=t.solid_capacity / 1.0e6 / 2500.0,
-    )
-    m.ModflowGwecnd(
-        heat,
-        ktw=t.saturated_conductivity * ex.DAY / 1.0e6,
-        kts=t.saturated_conductivity * ex.DAY / 1.0e6,
-        xt3d_off=case.structured,
-    )
-    m.ModflowGwessm(heat, sources=[(name, "AUX", "TEMPERATURE") for name in ex.TEMPERATURE])
-    m.ModflowGweoc(
-        heat,
-        temperature_filerecord="heat.ucn",
-        budget_filerecord="heat.cbc",
-        saverecord=[("TEMPERATURE", "ALL"), ("BUDGET", "ALL")],
-    )
-    m.ModflowGwfgwe(sim, exgmnamea="flow", exgmnameb="heat")
-    sim.write_simulation()
-    ok, log = sim.run_simulation(silent=True, report=True)
-    assert ok, "\n".join(log[-35:])
-    result = []
-    for reader in (flow.output.head(), solute.output.concentration(), heat.output.temperature()):
-        with reader:
-            np.testing.assert_allclose(reader.get_times(), ex.DT / ex.DAY * np.arange(1, steps + 1))
-            result.append(reader.get_alldata().reshape(steps, *case.start.shape))
-    return result
 
 
 @pytest.mark.parametrize("method", ex.METHODS)
@@ -262,10 +157,14 @@ def test_dis_existing_transport_interval(solver_device):
         linear_relative_tolerance=1.0e-11,
     )
     weighted = sum(
-        v.injection_rate * ex.CONCENTRATION.get(name, 0.0) for name, v in water.source_components.items()
+        v.injection_rate * ex.CONCENTRATION.get(name, 0.0)
+        for name, v in water.source_components.items()
     )
     mixed = np.divide(
-        weighted, water.injection_rate, out=np.zeros_like(weighted), where=water.injection_rate > 0.0
+        weighted,
+        water.injection_rate,
+        out=np.zeros_like(weighted),
+        where=water.injection_rate > 0.0,
     )
     packet = darcywarp_transport_interval(
         grid,
@@ -308,9 +207,16 @@ def test_steady_heat_and_fixed_scalar_gradient(method, solver_device):
     assert abs(budget.error_w) < 1.0e-7 and heat.heat.time_s == 0.0
 
     solute = ex.DarcyTransport(
-        water, ex.PHI, x, dispersion_m2_s=ex.DIFFUSION, time_unit_seconds=ex.DAY, device=solver_device
+        water,
+        ex.PHI,
+        x,
+        dispersion_m2_s=ex.DIFFUSION,
+        time_unit_seconds=ex.DAY,
+        device=solver_device,
     )
-    mass = solute.advance(water, duration_s=ex.DAY, dispersion_boundaries={"xmin": 0.0, "xmax": 14.0})
+    mass = solute.advance(
+        water, duration_s=ex.DAY, dispersion_boundaries={"xmin": 0.0, "xmax": 14.0}
+    )
     np.testing.assert_allclose(solute.concentration, x, rtol=0.0, atol=1.0e-9)
     assert mass.boundary_in == pytest.approx(ex.DAY * ex.PHI * ex.DIFFUSION * 10.0 * 2.5)
     assert mass.boundary_out == pytest.approx(mass.boundary_in)
@@ -391,11 +297,15 @@ def test_flushing_time_convergence(method, solver_device):
     step = model.solve(prescribed=4.0, source=-rate * grid.areas, stage=5.0)
     water = step.water_receipt
     np.testing.assert_allclose(water.saturated_thickness_end, thickness)
-    thermal_storage = ex.PHI + (1.0 - ex.PHI) * ex.THERMAL.solid_capacity / ex.THERMAL.water_capacity
+    thermal_storage = (
+        ex.PHI + (1.0 - ex.PHI) * ex.THERMAL.solid_capacity / ex.THERMAL.water_capacity
+    )
     exact = 1.0 - np.exp(-rate / (thickness * np.array([ex.PHI, thermal_storage])))
     errors = []
     for count in (8, 32):
-        solute = ex.DarcyTransport(water, ex.PHI, 0.0, time_unit_seconds=ex.DAY, device=solver_device)
+        solute = ex.DarcyTransport(
+            water, ex.PHI, 0.0, time_unit_seconds=ex.DAY, device=solver_device
+        )
         heat = ex.DarcyHeat(water, ex.THERMAL, 10.0, time_unit_seconds=ex.DAY, device=solver_device)
         for _ in range(count):
             solute.advance(water, duration_s=ex.DAY / count, package_concentrations={"ghb": 1.0})
@@ -435,7 +345,9 @@ def test_vertical_pass_through_and_rollback(solver_device):
     np.testing.assert_allclose(heat.heat.temperature[2], 12.5, atol=1.0e-8, rtol=0.0)
     np.testing.assert_array_equal(heat.heat.temperature[1], 0.0)
     vertical = water.mesh.axis == 2
-    np.testing.assert_allclose(heat.heat.face_flux[vertical], 5.0 * grid.areas, atol=1.0e-8, rtol=0.0)
+    np.testing.assert_allclose(
+        heat.heat.face_flux[vertical], 5.0 * grid.areas, atol=1.0e-8, rtol=0.0
+    )
     assert abs(budget.error_w) < 1.0e-7
     solute = ex.DarcyTransport(water, ex.PHI, 1.0, device=solver_device, time_unit_seconds=ex.DAY)
     trial = solute.advance(water, duration_s=120.0)

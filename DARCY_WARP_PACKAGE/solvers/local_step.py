@@ -276,7 +276,9 @@ class LocalStep:
                 )
                 router = SFRRouter(device=self.device, use_graph=package.use_graph, **inputs)
                 if package.routing_backend == "cpu" and self.device.is_cuda:
-                    router.enable_host_routing(router=SFRRouter(device="cpu", use_graph=False, **inputs))
+                    router.enable_host_routing(
+                        router=SFRRouter(device="cpu", use_graph=False, **inputs)
+                    )
                 routers.append(router)
                 slots[mapping[mapping >= 0]] = 0
             connected = slots == 0
@@ -442,9 +444,15 @@ class LocalStep:
 
     def solve(self, model, head, forcing, anchored, atol, max_outer, maxiter):
         linear = self.linear
-        base, trial = linear.head, self.other
-        base.assign(head)
+        linear.head.assign(head)
         self.forcing.assign(forcing)
+        accepted, count, outer = self.solve_device(model, anchored, atol, max_outer, maxiter)
+        return accepted.numpy().copy(), count, outer
+
+    def solve_device(self, model, anchored, atol, max_outer, maxiter):
+        """Use device-resident initial head and forcing. Return the accepted buffer."""
+        linear = self.linear
+        base, trial = linear.head, self.other
         if linear.confined:
             wp.copy(dest=trial, src=base)
         else:
@@ -460,7 +468,9 @@ class LocalStep:
         norm, dry, ungrounded = self.evaluate(base, base, 0.0, anchored)
         for outer in range(max_outer + 1):
             if ungrounded:
-                raise ValueError("Ungrounded local component. Supply a head boundary or active storage")
+                raise ValueError(
+                    "Ungrounded local component. Supply a head boundary or active storage"
+                )
             if dry:
                 # Closed faces can split components. Recompute connectivity
                 # only for this exceptional topology change.
@@ -468,7 +478,7 @@ class LocalStep:
                 tangent[model.free] = linear.tangent.numpy()
                 model._check_datum(tangent, linear.variables[0].numpy())
             if norm <= atol:
-                return base.numpy().copy(), count, outer
+                return base, count, outer
             if not np.isfinite(norm) or outer == max_outer:
                 break
             count += linear.solve_device(norm, atol * 0.05, maxiter)

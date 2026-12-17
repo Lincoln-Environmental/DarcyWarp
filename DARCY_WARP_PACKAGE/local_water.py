@@ -37,6 +37,7 @@ class LocalMesh:
     plan: Plan
     idomain: np.ndarray
     thickness: np.ndarray
+    bottom: np.ndarray
     active: np.ndarray
     prescribed: np.ndarray
     left: np.ndarray
@@ -57,6 +58,7 @@ class LocalMesh:
             plan,
             model._idomain,
             model._thickness,
+            _readonly(model.bottom.reshape(model.shape)),
             _readonly(model.active),
             _readonly(model.fixed),
             _readonly(model.faces.left),
@@ -79,6 +81,8 @@ class LocalWaterReceipt:
     head_end: np.ndarray
     saturated_thickness_start: np.ndarray
     saturated_thickness_end: np.ndarray
+    hydraulic_thickness_start: np.ndarray
+    hydraulic_thickness_end: np.ndarray
     face_rate: np.ndarray
     injection_rate: np.ndarray
     extraction_rate: np.ndarray
@@ -141,6 +145,12 @@ def record_water(model, result, previous, dt, entries, streams):
         )
         return _readonly(np.where(mesh.active, thickness.reshape(shape), 0.0))
 
+    def hydraulic(head):
+        from .local_flow import _saturation
+
+        fraction, _ = _saturation(head.ravel(), model.bottom, model.dz, model.convertible)
+        return _readonly(np.where(mesh.active, fraction.reshape(shape) * mesh.thickness, 0.0))
+
     return LocalWaterReceipt(
         mesh=mesh,
         dt=dt,
@@ -148,6 +158,8 @@ def record_water(model, result, previous, dt, entries, streams):
         head_end=_readonly(result.head),
         saturated_thickness_start=saturated(start),
         saturated_thickness_end=saturated(result.head),
+        hydraulic_thickness_start=hydraulic(start),
+        hydraulic_thickness_end=hydraulic(result.head),
         face_rate=_readonly(result.face_flow),
         injection_rate=_readonly(incoming),
         extraction_rate=_readonly(outgoing),

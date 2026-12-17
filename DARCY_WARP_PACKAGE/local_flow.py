@@ -113,6 +113,8 @@ class LocalFlowSolver:
         self._thickness.setflags(write=False)
         self._record_water_receipts = False
         self._water_mesh = None
+        self._token = object()
+        self._k = np.stack([a.ravel() for a in (kx, ky, kz)])
         self.faces = LeafFaces(grid, domain, dz, kx, ky, kz)
         self.linear = LocalLinear(
             self.faces, self.free, self.convertible, self.bottom, self.dz, device, matrix_layout
@@ -120,6 +122,12 @@ class LocalFlowSolver:
         self.matrix_layout = self.linear.layout
         self._step = LocalStep(self.linear, self.free)
         self._labels = self._components(np.ones(len(self.faces.left), dtype=bool))
+
+    def adjoint(self, result, objective):
+        """Differentiate a scalar objective with the supplied native dJ/dhead."""
+        from .refined_adjoint import flow_adjoint
+
+        return flow_adjoint(self, result, objective)
 
     def enable_water_receipts(self, enabled=True):
         """Record accepted subface and package transfers for solute and heat."""
@@ -139,7 +147,9 @@ class LocalFlowSolver:
     def _components(self, wet):
         f = self.faces
         n = self.free.size
-        adjacency = sparse.csr_matrix((np.ones(wet.sum()), (f.left[wet], f.right[wet])), shape=(n, n))
+        adjacency = sparse.csr_matrix(
+            (np.ones(wet.sum()), (f.left[wet], f.right[wet])), shape=(n, n)
+        )
         return sparse.csgraph.connected_components(adjacency, directed=False)[1]
 
     def _check_datum(self, tangent, scale):
@@ -243,7 +253,9 @@ class LocalFlowSolver:
             raise ValueError("Invalid local solver controls")
         if self.fixed.any() and prescribed is None:
             raise ValueError("Supply prescribed heads")
-        if (dt is None) != (head_prev is None) or (dt is not None and (not np.isfinite(dt) or dt <= 0)):
+        if (dt is None) != (head_prev is None) or (
+            dt is not None and (not np.isfinite(dt) or dt <= 0)
+        ):
             raise ValueError("A transient step requires head_prev and positive dt together")
         free, fixed = self.free, self.fixed.ravel()
         n = free.size
@@ -257,13 +269,15 @@ class LocalFlowSolver:
         previous = _field(0.0 if dt is None else head_prev, self.shape, "head_prev").ravel()
         if initial_head is None:
             initial_head = (
-                previous.reshape(self.shape) if dt is not None else (bottom + dz).reshape(self.shape)
+                previous.reshape(self.shape)
+                if dt is not None
+                else (bottom + dz).reshape(self.shape)
             )
         head = _field(initial_head, self.shape, "initial head").flatten()
         head[~self.active.ravel()] = 0.0
         if fixed.any():
             head[fixed] = _field(prescribed, self.shape, "prescribed heads").ravel()[fixed]
-        old, _ = _saturation(previous, bottom, dz, self.convertible)
+        old, ds_old = _saturation(previous, bottom, dz, self.convertible)
         volume = np.tile(self.grid.areas, self.shape[0]) * dz
         capacity = np.where(free, volume / (dt or 1.0), 0.0)
         w, rates = self._entries(wel_entries, "WEL", 1)
@@ -333,6 +347,10 @@ class LocalFlowSolver:
         np.add.at(tangent, r, rc * (h[r] > bed))
         np.add.at(budget["DRN"], d, drain_rates)
         np.add.at(tangent, d, dc * (h[d] > elev))
+        # The forward preconditioner adds a local channel slope. The
+        # adjoint needs the downstream response as well, so retain the
+        # pre-channel diagonal separately.
+        base_tangent = tangent.copy() if streams else tangent
         routed = self._stream_budget(streams, tangent, budget)
         residual = sum(budget.values()) - self.faces.incidence.T @ flow
         budget["CHD"] = np.where(fixed, -residual, 0.0)
@@ -352,6 +370,12 @@ class LocalFlowSolver:
             self._accepted_states(streams, routed),
         )
 
+        result._owner = self._token
+        result._tangent = base_tangent
+        result._streams = tuple(streams)
+        result._previous = capacity * (
+            ss * (old + ds_old * (previous - bottom - dz * old)) + sy * ds_old
+        )
         if self._record_water_receipts:
             from .local_water import record_water
 

@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Native-order scalar transport on accepted DIS and rectangular DISV flows."""
 
+from copy import copy
 from dataclasses import dataclass
 
 import numpy as np
 from scipy import sparse
 
 from ._heat import HeatBudget, _field
+from ._transport_core.transport.dispersion import hydrodynamic_dispersion
 from ._transport_core.transport.result import TransportBudget
 from .local_water import LocalWaterReceipt, Plan
 from .physics.inputs_3d import positive_integer
 from .solvers.local_faces import LeafFaces
+from .solvers.refined_flux import FluxLimiter, Reconstruction, tensor_field
 from .solvers.transport_faces import ScalarEquation
 from .transport_receipts import AcceptedWaterReceipt
 
@@ -119,13 +122,17 @@ class _Domain:
             or not np.array_equal(self.active, water.active)
             or any(
                 not np.array_equal(a, b)
-                for a, b in zip(self.geometry, (water.dx, water.dy, water.z_interfaces), strict=True)
+                for a, b in zip(
+                    self.geometry, (water.dx, water.dy, water.z_interfaces), strict=True
+                )
             )
         ):
             raise ValueError("Structured groundwater geometry changed")
         rates = np.empty(self.faces.left.size)
         for (indices, cell), array in zip(
-            self.sources, (water.qx_rate[..., 1:], water.qy_rate[:, 1:], water.qz_rate[1:]), strict=True
+            self.sources,
+            (water.qx_rate[..., 1:], water.qy_rate[:, 1:], water.qz_rate[1:]),
+            strict=True,
         ):
             rates[indices] = array[cell]
         return rates
@@ -145,6 +152,17 @@ class _Trial:
     error: float
     residual: float
     iterations: int
+    retained: np.ndarray
+    linearization: tuple | None
+
+
+def _stored_volume(water, pore_area, endpoint):
+    # STO-SY uses the Newton saturation, including its interior slope.
+    # Keep geometric saturation separate for conductivity and dispersion.
+    depth = getattr(water, "hydraulic_thickness_" + endpoint, None)
+    if depth is None:
+        depth = getattr(water, "saturated_thickness_" + endpoint)
+    return np.where(water.active, pore_area * depth, 0.0)
 
 
 class _Replay:
@@ -167,6 +185,9 @@ class _Replay:
         use_graph=True,
         matrix_layout="auto",
         advection="upwind",
+        bounded=False,
+        dispersion_tensor_m2_s=None,
+        dispersivities_m=None,
     ):
         self.domain = _Domain(water)
         self.shape, self.active = self.domain.shape, self.domain.active
@@ -178,17 +199,41 @@ class _Replay:
             or self.unit <= 0
             or min(self.water_atol, self.water_rtol) < 0
         ):
-            raise ValueError("Require a positive time unit and finite, nonnegative water tolerances")
-        if storage not in ("mobile", "equilibrated"):
-            raise ValueError("storage must be mobile or equilibrated")
-        if advection != "upwind":
-            raise ValueError("Refined transport supports implicit upwind advection")
+            raise ValueError(
+                "Require a positive time unit and finite, nonnegative water tolerances"
+            )
+        if storage not in ("mobile", "equilibrated", "mf6"):
+            raise ValueError("storage must be mobile, equilibrated or mf6")
+        if advection not in ("upwind", "muscl", "tvd"):
+            raise ValueError("Choose upwind or muscl advection")
+        self.bounded = bool(bounded or advection != "upwind")
+        self.tensor = tensor_field(dispersion_tensor_m2_s, self.shape)
+        self.dispersivities = None
+        if dispersivities_m is not None:
+            if len(dispersivities_m) != 2 or self.tensor is not None:
+                raise ValueError(
+                    "Choose a tensor or a pair of longitudinal and transverse dispersivities"
+                )
+            self.dispersivities = tuple(
+                _field(a, self.shape, "dispersivity").copy() for a in dispersivities_m
+            )
+            if any((a < 0.0).any() for a in self.dispersivities):
+                raise ValueError("Require nonnegative dispersivities")
+        self.reconstruction = self.limiter = self._material = None
         self.advection = advection
         self.storage = storage
         self.porosity = _field(porosity, self.shape, "porosity").copy()
         if np.any((self.porosity <= 0.0) | (self.porosity > 1.0)):
             raise ValueError("Require 0 < porosity <= 1")
-        self.maximum_iterations = positive_integer(value=maximum_iterations, name="maximum_iterations")
+        self.maximum_iterations = positive_integer(
+            value=maximum_iterations, name="maximum_iterations"
+        )
+        self._options = {
+            "device": device,
+            "matrix_layout": matrix_layout,
+            "restart": restart,
+            "use_graph": use_graph,
+        }
         self.equation = ScalarEquation(
             self.domain.faces,
             self.active,
@@ -200,11 +245,13 @@ class _Replay:
         self.device = self.equation.device
         self.matrix_layout = self.equation.linear.layout
         self.solid = np.zeros(self.shape)
+        self._retained = np.zeros(self.shape)
         self._state = np.where(self.active, _field(initial, self.shape, "initial"), 0.0)
         self._inventory = self._last_head = self.budget = None
         self.iterations = 0
         self.face_flux = None
         self._owner = object()
+        self._linearization = None
 
     @property
     def graph_status(self):
@@ -220,6 +267,8 @@ class _Replay:
             self.budget,
             self.iterations,
             self.face_flux,
+            self._retained,
+            self._linearization,
         )
 
     def restore(self, saved):
@@ -234,7 +283,34 @@ class _Replay:
             self.budget,
             self.iterations,
             self.face_flux,
+            self._retained,
+            self._linearization,
         ) = saved
+
+    def pore_velocity(self, water):
+        """Reconstruct cell-average x east, y north and z up seepage in m/s."""
+        f = self.domain.faces
+        q = self.domain.rates(water) / self.unit
+        # Each side contributes one half of the centre velocity. Sum all
+        # subfaces before averaging, with zero velocity at no-flow walls.
+        if self.domain.mesh is None:
+            q[f.axis == 1] *= -1.0
+        q[f.axis == 2] *= -1.0
+        rates = np.zeros((self.active.size, 3))
+        for cells in (f.left, f.right):
+            np.add.at(rates, (cells, f.axis), q)
+        volume = (self.porosity * self.domain.area * water.saturated_thickness_end).ravel()
+        rates = np.divide(
+            rates, 2.0 * volume[:, None], out=np.zeros_like(rates), where=volume[:, None] > 0.0
+        )
+        rates[:, :2] *= np.tile(self.domain.plan.widths, (self.shape[0], 1))
+        rates[:, 2] *= water.saturated_thickness_end.ravel()
+        return rates.reshape((*self.shape, 3))
+
+    def _dispersion_tensor(self, water):
+        if self.dispersivities is not None:
+            return hydrodynamic_dispersion(self.pore_velocity(water), *self.dispersivities)
+        return self.tensor
 
     def _theta(self, water):
         thickness = self.domain.volume / self.domain.area
@@ -294,13 +370,38 @@ class _Replay:
             external = _field(value, self.shape, name).ravel()[cells]
             if factor is None and np.any(external < 0.0):
                 raise ValueError("Negative dispersive boundary concentration")
-            conductance = 2.0 * area * diffusivity.ravel()[cells] / width
+            axis = "xyz".index(name[0])
+            normal = (
+                diffusivity if diffusivity.ndim == len(self.shape) else diffusivity[..., axis, axis]
+            )
+            conductance = 2.0 * area * normal.ravel()[cells] / width
             yield cells, conductance, conductance * external
         for name, value in flux.items():
             cells, area, _ = self.domain.side(name)
             yield cells, 0.0, area * _field(value, self.shape, name).ravel()[cells] / factor
 
-    def _step(self, water, seconds, incoming, loading, diffusivity, fixed=None, flux=None, factor=None):
+    def _operator(self, material):
+        """Build the special face stencil once per change in wet material."""
+        if self._material is None or not np.array_equal(self._material, material):
+            if self.reconstruction is None:
+                self.reconstruction = Reconstruction(self.domain)
+            self._low, self._high = self.reconstruction.operator(material)
+            f = copy(self.domain.faces)
+            f.weights = (
+                sparse.diags(self._low, shape=self._high.shape, format="csr")
+                if self.bounded
+                else self._high
+            )
+            f.weights.eliminate_zeros()
+            self.equation = ScalarEquation(f, self.active, **self._options)
+            if self.bounded:
+                self.limiter = FluxLimiter(f, self.equation)
+            self._material = material.copy()
+        return self.equation.faces.weights
+
+    def _step(
+        self, water, seconds, incoming, loading, diffusivity, fixed=None, flux=None, factor=None
+    ):
         faces = self.domain.faces
         q = self.domain.rates(water) / self.unit
         if (
@@ -317,7 +418,10 @@ class _Replay:
         divergence = (faces.incidence.T @ q).reshape(self.shape)
         defect = injection - extraction - divergence - storage
         gross = (
-            injection + extraction + abs(storage) + (abs(faces.incidence).T @ abs(q)).reshape(self.shape)
+            injection
+            + extraction
+            + abs(storage)
+            + (abs(faces.incidence).T @ abs(q)).reshape(self.shape)
         )
         if (
             not np.isfinite(defect).all()
@@ -327,32 +431,39 @@ class _Replay:
         ):
             raise ValueError("Accepted water transfers do not balance")
         pore_area = self.porosity * self.domain.area
-        physical_start = np.where(self.active, pore_area * water.saturated_thickness_start, 0.0)
-        physical_end = np.where(self.active, pore_area * water.saturated_thickness_end, 0.0)
-        start = physical_start if self._inventory is None else self._inventory
+        mobile_start = _stored_volume(water, pore_area, "start")
+        mobile_end = _stored_volume(water, pore_area, "end")
+        start = mobile_start if self._inventory is None else self._inventory
         dt = 1.0 if seconds is None else seconds
         if self.storage == "mobile":
             if np.any(
-                abs(start - physical_start)
-                > self.water_atol * dt + self.water_rtol * abs(physical_start)
+                abs(start - mobile_start)
+                > self.water_atol * dt + self.water_rtol * abs(mobile_start)
             ):
                 raise ValueError("Discontinuous mobile water inventory")
-            change = (physical_end - start) / dt
+            change = (mobile_end - start) / dt
             if np.any(
                 abs(change - storage)
                 > self.water_atol + self.water_rtol * np.maximum(abs(change), abs(storage))
             ):
                 raise ValueError("Hydraulic storage differs from mobile pore-volume change")
-            end = physical_end
+            end = mobile_end
             storage = change
+        elif self.storage == "mf6":
+            # USGS 6.6.2 gwt-mst and gwe-est reconstruct the beginning
+            # of each interval from its final saturation and STO terms.
+            end = mobile_end
+            start = end - dt * storage
+            if np.any(start < -self.water_atol * dt):
+                raise ValueError("MF6 starting pore volume would be negative")
         else:
             end = start + dt * storage
+            roundoff = 32 * np.finfo(float).eps * np.maximum(start, np.abs(dt * storage))
+            end = np.where(np.abs(end) <= roundoff, 0.0, end)
         if not np.isfinite(end).all() or np.any(end < 0.0):
             raise ValueError("Invalid water inventory")
         capacity = end + self.solid
-        if np.any(capacity[self.active] <= 0.0):
-            raise ValueError("Refined solute transport requires wet active cells")
-        source = incoming + loading
+        source = incoming + loading + self._retained / dt
         sink = extraction.copy()
         sides = list(self._boundaries(diffusivity, fixed, flux, factor))
         for cells, conductance, offset in sides:
@@ -367,28 +478,72 @@ class _Replay:
                     "Steady heat needs inflow or fixed temperature in each connected component"
                 )
         inverse = 0.0 if seconds is None else 1.0 / dt
+        # A dry cell with outflow still has a well-defined exit concentration.
+        # Pin isolated, empty rows and park new loads until water returns.
+        dry = self.active & (capacity == 0.0)
+        retained = np.zeros(self.shape)
+        if dry.any():
+            outgoing = np.bincount(
+                np.where(q >= 0.0, faces.left, faces.right), weights=abs(q), minlength=dry.size
+            ).reshape(self.shape)
+            parked = dry & (outgoing + sink == 0.0)
+            retained[parked] = (start * self._state + dt * source)[parked]
+            source = source - retained / dt
+            # Identity for the increment only. The true mass balance below
+            # still includes the parked inventory on both endpoints.
+        else:
+            parked = dry
         old = self._state.ravel()
+        special = self.bounded or diffusivity.ndim != len(self.shape)
+        if special:
+            material = (
+                diffusivity.ravel()
+                if diffusivity.ndim == len(self.shape)
+                else diffusivity.reshape(-1, 3, 3)
+            )
+            weights = self._operator(material)
+            coefficient = np.ones_like(old)
+        else:
+            weights = faces.weights
+            coefficient = diffusivity.ravel()
+        diagonal = (capacity * inverse + sink + parked).ravel()
         delta, iterations = self.equation.increment(
             old,
             q,
-            diffusivity.ravel(),
+            coefficient,
             source.ravel(),
             (sink + storage).ravel(),
-            (capacity * inverse + sink).ravel(),
+            diagonal,
             self.maximum_iterations,
         )
         state = (old + delta).reshape(self.shape)
 
         # Independent endpoint audit using one signed flux on every connection.
         l, r = faces.left, faces.right
-        a, b = diffusivity.ravel()[l], diffusivity.ravel()[r]
+        a, b = coefficient[l], coefficient[r]
         p = faces.fraction
-        k = np.divide(a * b, p * b + (1.0 - p) * a, out=np.zeros_like(a), where=(a > 0.0) & (b > 0.0))
-        flux = q * state.ravel()[np.where(q >= 0.0, l, r)] + k * (
-            faces.weights @ (faces.incidence @ state.ravel())
+        k = np.divide(
+            a * b, p * b + (1.0 - p) * a, out=np.zeros_like(a), where=(a > 0.0) & (b > 0.0)
         )
+        flux = q * state.ravel()[np.where(q >= 0.0, l, r)] + k * (
+            weights @ (faces.incidence @ state.ravel())
+        )
+        if self.bounded and seconds is not None:
+            # Conservative predictor/corrector. Subtract precisely the rate
+            # added to the other endpoint. Include implicit withdrawals and
+            # boundary terms in the correction capacity, not just pore water.
+            raw = self.reconstruction.correction(
+                state.ravel(), q, self._high, self._low, self.advection != "upwind"
+            )
+            limited = self.limiter.limit(old, state.ravel(), diagonal, raw)
+            flux += limited
+            delta -= np.divide(
+                faces.incidence.T @ limited, diagonal, out=np.zeros_like(old), where=diagonal > 0.0
+            )
+            state = (old + delta).reshape(self.shape)
         uptake = capacity * delta.reshape(self.shape) * inverse + storage * self._state
         removed = extraction * state
+        uptake += (retained - self._retained) * inverse
         net = uptake + removed - incoming - loading
         boundary_in = boundary_out = 0.0
         for cells, conductance, offset in sides:
@@ -398,9 +553,9 @@ class _Replay:
             boundary_out += float(np.maximum(-inflow, 0.0).sum())
         residual = net + (faces.incidence.T @ flux).reshape(self.shape)
         norm = float(np.linalg.norm(residual.ravel()))
-        scale = np.linalg.norm((abs(source) + abs(sink * state) + abs(uptake)).ravel()) + np.linalg.norm(
-            flux
-        )
+        scale = np.linalg.norm(
+            (abs(source) + abs(sink * state) + abs(uptake)).ravel()
+        ) + np.linalg.norm(flux)
         error = float(net.sum())
         if not np.isfinite(norm) or max(norm, abs(error)) > 1.0e-10 * max(1.0e-13, scale) * np.sqrt(
             len(old)
@@ -421,10 +576,29 @@ class _Replay:
             error,
             norm,
             iterations,
+            retained,
+            None
+            if self.bounded or dry.any()
+            else (diagonal, (start + self.solid).ravel() * inverse, q, k, weights),
         )
 
+    def advance_many(self, receipt, *, steps, duration_s, **forcing):
+        """Repeat constant forcing on steady water. Roll back the entire batch on failure."""
+        from .solvers.resident_transport import repeat
+
+        count = positive_integer(value=steps, name="steps")
+        return repeat(self, receipt, count, duration_s, forcing)
+
+    def adjoint(self, objective):
+        """Return sensitivities of the most recently accepted implicit step."""
+        from .refined_adjoint import scalar_adjoint
+
+        return scalar_adjoint(self, objective)
+
     def _commit(self, water, seconds, trial, budget, scale):
-        self._state = trial.state
+        self._linearization = trial.linearization
+        self._state = np.where((trial.water + self.solid) > 0.0, trial.state, 0.0)
+        self._retained = trial.retained
         self._inventory = trial.water
         self._last_head = water.head_end
         self.iterations = trial.iterations
@@ -437,7 +611,8 @@ class _Replay:
 class DarcyTransport(_Replay):
     """FP64 solute transport in native (layer, leaf) or (layer, row, column) order.
 
-    Dispersion is isotropic in m²/s. The default mobile convention requires
+    Use isotropic dispersion, a physical tensor or dispersivities in m.
+    The default mobile convention requires
     hydraulic uptake to match the mobile pore-volume change. Explicitly choose
     storage="equilibrated" to include accepted elastic storage in local mixing.
     """
@@ -466,6 +641,11 @@ class DarcyTransport(_Replay):
             raise ValueError("Initial concentration and dispersion must be nonnegative")
 
     @property
+    def retained_mass(self):
+        """Undissolved mass in dry cells, released when mobile water returns."""
+        return self._retained.copy()
+
+    @property
     def concentration(self):
         return self._state.copy()
 
@@ -487,24 +667,32 @@ class DarcyTransport(_Replay):
         seconds = self._duration(receipt, duration_s)
         if seconds is None:
             raise ValueError("Specify duration_s for steady groundwater")
-        incoming = self._inflow(receipt, package_concentrations, injection_concentration, signed=False)
+        incoming = self._inflow(
+            receipt, package_concentrations, injection_concentration, signed=False
+        )
         loading = _field(mass_loading, self.shape, "mass_loading")
         if np.any(loading < 0.0) or np.any(loading[~self.active]):
             raise ValueError("Require nonnegative mass loading in active cells")
         theta = self._theta(receipt)
+        k = theta * self.dispersion
+        tensor = self._dispersion_tensor(receipt)
+        if tensor is not None:
+            k = k[..., None, None] * np.eye(3) + theta[..., None, None] * tensor
         trial = self._step(
             receipt,
             seconds,
             incoming,
             loading / seconds,
-            theta * self.dispersion,
+            k,
             fixed=dispersion_boundaries,
         )
         start = self._inventory
         if start is None:
-            start = self.porosity * self.domain.area * receipt.saturated_thickness_start
-        initial = float(np.sum(start * self._state))
-        final = float(np.sum(trial.water * trial.state))
+            start = _stored_volume(receipt, self.porosity * self.domain.area, "start")
+        if self.storage == "mf6":
+            start = trial.water - seconds * receipt.storage_uptake_rate / self.unit
+        initial = float(np.sum(start * self._state + self._retained))
+        final = float(np.sum(trial.water * trial.state + trial.retained))
         injected, extracted = trial.injected * seconds, trial.extracted * seconds
         loaded = float(loading.sum())
         entering, leaving = trial.boundary_in * seconds, trial.boundary_out * seconds
@@ -530,14 +718,16 @@ class LeafHeat(_Replay):
     """Local thermal balance with solid storage and pore-water heat advection."""
 
     def __init__(self, receipt, properties, initial, *, time_unit_seconds, **options):
+        conductivity = options.pop("conductivity_tensor_w_m_k", None)
         super().__init__(
             receipt,
             properties.porosity,
             initial,
             time_unit_seconds=time_unit_seconds,
-            storage="equilibrated",
+            storage=options.pop("storage", "equilibrated"),
             **options,
         )
+        self.conductivity = tensor_field(conductivity, self.shape)
         self.cw = float(properties.water_capacity)
         solid = _field(properties.solid_capacity, self.shape, "solid_capacity")
         if (
@@ -578,7 +768,15 @@ class LeafHeat(_Replay):
         seconds = self._duration(receipt, duration_s)
         incoming = self._inflow(receipt, package_temperatures, injection_temperature, signed=True)
         power = _field(power_w, self.shape, "power_w")
-        k = self.dry + self.slope * self._theta(receipt)
+        theta = self._theta(receipt)
+        k = self.dry + self.slope * theta
+        tensor = self._dispersion_tensor(receipt)
+        if tensor is not None or self.conductivity is not None:
+            k = k[..., None, None] * np.eye(3)
+            if tensor is not None:
+                k += theta[..., None, None] * tensor
+            if self.conductivity is not None:
+                k += self.conductivity / self.cw
         trial = self._step(
             receipt,
             seconds,

@@ -3,6 +3,7 @@
 import numpy as np
 
 from ._heat import HeatBudget, HeatProperties, HeatSolver
+from ._refined_transport import LeafHeat as RefinedHeat
 from ._transport_core.mesh import StructuredGrid3D
 from ._transport_core.particles.native_darcywarp import (
     _cells,
@@ -11,7 +12,7 @@ from ._transport_core.particles.native_darcywarp import (
 )
 from .local_water import LocalWaterReceipt
 
-__all__ = ["DarcyHeat", "HeatBudget", "HeatProperties", "HeatSolver"]
+__all__ = ["DarcyHeat", "RefinedHeat", "HeatBudget", "HeatProperties", "HeatSolver"]
 
 
 class DarcyHeat:
@@ -20,8 +21,8 @@ class DarcyHeat:
     Structured thermal fields follow ascending physical (z,y,x). Local cells
     keep (layer, leaf) order. Package temperatures are in native order.
     Structured 2D needs an explicit total model thickness in metres.
-    The initial water-equivalent volume is the physical pore-water volume.
-    Subsequent storage changes follow the accepted hydraulic equation.
+    Local storage follows the hydraulic saturation. Structured heat starts
+    with physical pore-water volume. Subsequent changes use accepted storage.
     """
 
     def __init__(
@@ -42,11 +43,9 @@ class DarcyHeat:
         self.dimension = receipt.dimension
         self._local = isinstance(receipt, LocalWaterReceipt)
         if self._local:
-            from ._refined_transport import LeafHeat
-
             if thickness_m is not None or row_order != "increasing_y":
                 raise ValueError("Local heat uses native (layer, leaf) order and the hydraulic thickness")
-            self.heat = LeafHeat(
+            self.heat = RefinedHeat(
                 receipt, properties, initial_temperature,
                 time_unit_seconds=self.time_unit_seconds, **options
             )
