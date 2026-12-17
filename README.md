@@ -15,6 +15,12 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
+The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
+routes surface runoff and run-on, computes irrigation from soil moisture,
+and passes delayed recharge, withdrawals and reach inflows to the 3D solver.
+Run `python -m examples.integrated_hydrology` for a self-contained CPU example
+or `python -m examples.integrated_uncertainty` for a paired ensemble.
+
 The current package release adds explicit 2D/3D WEL and native 3D DRN/RIV to
 the fast `mf6_6_6_2_npf` formulation, together with sparse multi-entry
 boundaries, accepted exchange/source budgets and independent transient source
