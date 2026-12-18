@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install warp-lang==1.17.0 numpy scipy pandas matplotlib flopy pytest filelock
+      - run: python -m pip install '.[test]' matplotlib
       - name: Install pinned MODFLOW 6.6.2
         run: |
           mf6_dir="$RUNNER_TEMP/darcywarp-mf6"
