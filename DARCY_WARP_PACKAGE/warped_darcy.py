@@ -3883,6 +3883,7 @@ def update_secant_sy_storage_kernel(
     top: wp.array(dtype=WP_FLOAT, ndim=2),
     active: wp.array(dtype=wp.int32, ndim=2),
     bc_mask: wp.array(dtype=wp.int32, ndim=2),
+    source: wp.array(dtype=WP_FLOAT, ndim=2),
     sy: WP_FLOAT,
     ss: WP_FLOAT,
     dx: WP_FLOAT,
@@ -3914,33 +3915,27 @@ def update_secant_sy_storage_kernel(
     sat_ref_zero = wp.min(wp.max(head_ref[j, i] - bottom[j, i], WP_FLOAT(0.0)), full)
     dh = head_ref[j, i] - head_prev[j, i]
 
+    lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+    hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
     sy_coeff = WP_FLOAT(0.0)
     if wp.abs(dh) > eps:
-        sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
+        sy_coeff = sy * ((hi - lo) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
+    elif dh == WP_FLOAT(0.0):
+        # Only inward forcing mobilises specific yield at a contact.
+        if head_ref[j, i] == bottom[j, i] and source[j, i] > WP_FLOAT(0.0):
+            sy_coeff = sy
+        if head_ref[j, i] == top[j, i] and source[j, i] < WP_FLOAT(0.0):
+            sy_coeff = sy
 
     sy_coeff = wp.min(wp.max(sy_coeff, WP_FLOAT(0.0)), sy)
 
-    rel_old = head_prev[j, i] - bottom[j, i]
-    rel_ref = head_ref[j, i] - bottom[j, i]
-    phi_old = WP_FLOAT(0.0)
-    phi_ref = WP_FLOAT(0.0)
-    if rel_old > WP_FLOAT(0.0) and rel_old < full:
-        phi_old = WP_FLOAT(0.5) * ss * rel_old * rel_old
-    elif rel_old >= full:
-        phi_old = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_old - full)
-    if rel_ref > WP_FLOAT(0.0) and rel_ref < full:
-        phi_ref = WP_FLOAT(0.5) * ss * rel_ref * rel_ref
-    elif rel_ref >= full:
-        phi_ref = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_ref - full)
-
-    ss_coeff = WP_FLOAT(0.0)
+    ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        ss_coeff = (phi_ref - phi_old) / dh
-    else:
-        sat_ref_ss = wp.min(wp.max(rel_ref, WP_FLOAT(0.0)), full)
-        ss_coeff = ss * sat_ref_ss
+        partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
+        above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
+        ss_coeff = ss * (partial + full * above) / dh
     ss_coeff = wp.max(ss_coeff, WP_FLOAT(0.0))
     storage_coeff = sy_coeff + ss_coeff
     storage_diag = storage_coeff * dx * dx / dt
@@ -3962,6 +3957,7 @@ def update_secant_sy_storage_block_kernel(
     top: wp.array(dtype=WP_FLOAT, ndim=2),
     active: wp.array(dtype=wp.int32, ndim=2),
     bc_mask: wp.array(dtype=wp.int32, ndim=2),
+    source: wp.array(dtype=WP_FLOAT, ndim=2),
     sy: WP_FLOAT,
     ss: WP_FLOAT,
     dx: WP_FLOAT,
@@ -4003,32 +3999,26 @@ def update_secant_sy_storage_block_kernel(
     sat_ref_zero = wp.min(wp.max(head_ref[j, i] - bottom[j, i], WP_FLOAT(0.0)), full)
     dh = head_ref[j, i] - head_prev[j, i]
 
+    lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+    hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
     sy_coeff = WP_FLOAT(0.0)
     if wp.abs(dh) > eps:
-        sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
+        sy_coeff = sy * ((hi - lo) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
+    elif dh == WP_FLOAT(0.0):
+        # Only inward forcing mobilises specific yield at a contact.
+        if head_ref[j, i] == bottom[j, i] and source[j, i] > WP_FLOAT(0.0):
+            sy_coeff = sy
+        if head_ref[j, i] == top[j, i] and source[j, i] < WP_FLOAT(0.0):
+            sy_coeff = sy
     sy_coeff = wp.min(wp.max(sy_coeff, WP_FLOAT(0.0)), sy)
 
-    rel_old = head_prev[j, i] - bottom[j, i]
-    rel_ref = head_ref[j, i] - bottom[j, i]
-    phi_old = WP_FLOAT(0.0)
-    phi_ref = WP_FLOAT(0.0)
-    if rel_old > WP_FLOAT(0.0) and rel_old < full:
-        phi_old = WP_FLOAT(0.5) * ss * rel_old * rel_old
-    elif rel_old >= full:
-        phi_old = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_old - full)
-    if rel_ref > WP_FLOAT(0.0) and rel_ref < full:
-        phi_ref = WP_FLOAT(0.5) * ss * rel_ref * rel_ref
-    elif rel_ref >= full:
-        phi_ref = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_ref - full)
-
-    ss_coeff = WP_FLOAT(0.0)
+    ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        ss_coeff = (phi_ref - phi_old) / dh
-    else:
-        sat_ref_ss = wp.min(wp.max(rel_ref, WP_FLOAT(0.0)), full)
-        ss_coeff = ss * sat_ref_ss
+        partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
+        above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
+        ss_coeff = ss * (partial + full * above) / dh
     ss_coeff = wp.max(ss_coeff, WP_FLOAT(0.0))
     storage_coeff = sy_coeff + ss_coeff
     storage_diag = storage_coeff * dx * dx / dt
@@ -5247,6 +5237,56 @@ class WarpDarcySolver(NativeTransportMethods):
     # -------------------------------------------------------------------------
     # Build and upload
     # -------------------------------------------------------------------------
+    def _build_fine_diagonal(self, *, device, level_name):
+        """Construct the fine inverse diagonal once on the selected backend."""
+        self._stage_M0_host = self._stage_M0 = None
+        self.M_inv_wp = wp.empty((int(self.ny), int(self.nx)), dtype=WP_FLOAT, device=device)
+        fine_backend = self._select_diag_preconditioner_backend(
+            T_wp=self.T_wp,
+            active_wp=self.active_wp,
+            bc_mask_wp=self.bc_mask_wp,
+            gh_mask_wp=self.gh_mask_wp,
+            ghb_factor_wp=self.ghb_factor_wp,
+        )
+        if fine_backend == "device":
+            self._update_diag_preconditioner_device(
+                T_wp=self.T_wp,
+                active_wp=self.active_wp,
+                bc_mask_wp=self.bc_mask_wp,
+                gh_mask_wp=self.gh_mask_wp,
+                ghb_factor_wp=self.ghb_factor_wp,
+                M_inv_wp=self.M_inv_wp,
+                nx=int(self.nx),
+                ny=int(self.ny),
+                use_ghb=bool(self.use_ghb),
+                storage_diag_wp=getattr(self, "storage_diag_wp", None),
+            )
+            self._validate_device_diag_preconditioner(
+                level_name=level_name,
+                T_field=self.T_field_host,
+                active=self.active_host,
+                bc_mask=self.bc_mask_host,
+                gh_mask=self.gh_mask_host if self.use_ghb else None,
+                ghb_factor=self.ghb_factor_host if self.use_ghb else None,
+                dx=float(self.dx) if self.use_ghb else None,
+                M_inv_wp=self.M_inv_wp,
+                storage_diag=self.storage_diag_host,
+            )
+            return
+
+        M_inv_host = build_diag_preconditioner(
+            T_field=self.T_field_host,
+            active=self.active_host,
+            bc_mask=self.bc_mask_host,
+            gh_mask=self.gh_mask_host if self.use_ghb else None,
+            ghb_factor=self.ghb_factor_host if self.use_ghb else None,
+            dx=float(self.dx) if self.use_ghb else None,
+            storage_diag=self.storage_diag_host,
+        )
+        self._stage_M0_host = M_inv_host
+        self._stage_M0 = wp.array(M_inv_host, dtype=WP_FLOAT, device="cpu", copy=False)
+        wp.copy(self.M_inv_wp, self._stage_M0)
+
     def build_from_truth_inputs(
         self,
         T_truth,
@@ -5345,54 +5385,7 @@ class WarpDarcySolver(NativeTransportMethods):
         # Mark operator dirty (because T changed)
         self._operator_dirty = True
 
-        M_inv_host = build_diag_preconditioner(
-            T_field=self.T_field_host,
-            active=self.active_host,
-            bc_mask=self.bc_mask_host,
-            gh_mask=self.gh_mask_host if self.use_ghb else None,
-            ghb_factor=self.ghb_factor_host if self.use_ghb else None,
-            dx=float(self.dx) if self.use_ghb else None,
-            storage_diag=self.storage_diag_host,
-        )
-        self.M_inv_wp = wp.empty((int(self.ny), int(self.nx)), dtype=WP_FLOAT, device=device)
-        fine_backend = self._select_diag_preconditioner_backend(
-            T_wp=self.T_wp,
-            active_wp=self.active_wp,
-            bc_mask_wp=self.bc_mask_wp,
-            gh_mask_wp=self.gh_mask_wp,
-            ghb_factor_wp=self.ghb_factor_wp,
-        )
-        if fine_backend == "device":
-            self._update_diag_preconditioner_device(
-                T_wp=self.T_wp,
-                active_wp=self.active_wp,
-                bc_mask_wp=self.bc_mask_wp,
-                gh_mask_wp=self.gh_mask_wp,
-                ghb_factor_wp=self.ghb_factor_wp,
-                M_inv_wp=self.M_inv_wp,
-                nx=int(self.nx),
-                ny=int(self.ny),
-                use_ghb=bool(self.use_ghb),
-                storage_diag_wp=getattr(self, "storage_diag_wp", None),
-            )
-            self._validate_device_diag_preconditioner(
-                level_name="fine_build_from_truth_inputs",
-                T_field=self.T_field_host,
-                active=self.active_host,
-                bc_mask=self.bc_mask_host,
-                gh_mask=self.gh_mask_host if self.use_ghb else None,
-                ghb_factor=self.ghb_factor_host if self.use_ghb else None,
-                dx=float(self.dx) if self.use_ghb else None,
-                M_inv_wp=self.M_inv_wp,
-                storage_diag=self.storage_diag_host,
-            )
-        else:
-            wp.copy(self.M_inv_wp, wp.array(M_inv_host, dtype=WP_FLOAT, device="cpu"))
-
-        # CPU-stage for M_inv (wrap host memory for in-place copies later)
-        self._stage_M0_host = M_inv_host
-        self._stage_M0 = wp.array(self._stage_M0_host, dtype=WP_FLOAT, device="cpu")
-
+        self._build_fine_diagonal(device=device, level_name="fine_build_from_truth_inputs")
         self._ensure_pcg_buffers_fine(device=device)
 
         self._build_two_level_cache()
@@ -5566,53 +5559,7 @@ class WarpDarcySolver(NativeTransportMethods):
 
         self._operator_dirty = True
 
-        M_inv_host = build_diag_preconditioner(
-            T_field=self.T_field_host,
-            active=self.active_host,
-            bc_mask=self.bc_mask_host,
-            gh_mask=self.gh_mask_host if self.use_ghb else None,
-            ghb_factor=self.ghb_factor_host if self.use_ghb else None,
-            dx=float(self.dx) if self.use_ghb else None,
-            storage_diag=self.storage_diag_host,
-        )
-        self.M_inv_wp = wp.empty((int(self.ny), int(self.nx)), dtype=WP_FLOAT, device=device)
-        fine_backend = self._select_diag_preconditioner_backend(
-            T_wp=self.T_wp,
-            active_wp=self.active_wp,
-            bc_mask_wp=self.bc_mask_wp,
-            gh_mask_wp=self.gh_mask_wp,
-            ghb_factor_wp=self.ghb_factor_wp,
-        )
-        if fine_backend == "device":
-            self._update_diag_preconditioner_device(
-                T_wp=self.T_wp,
-                active_wp=self.active_wp,
-                bc_mask_wp=self.bc_mask_wp,
-                gh_mask_wp=self.gh_mask_wp,
-                ghb_factor_wp=self.ghb_factor_wp,
-                M_inv_wp=self.M_inv_wp,
-                nx=int(self.nx),
-                ny=int(self.ny),
-                use_ghb=bool(self.use_ghb),
-                storage_diag_wp=getattr(self, "storage_diag_wp", None),
-            )
-            self._validate_device_diag_preconditioner(
-                level_name="fine_build_from_fields",
-                T_field=self.T_field_host,
-                active=self.active_host,
-                bc_mask=self.bc_mask_host,
-                gh_mask=self.gh_mask_host if self.use_ghb else None,
-                ghb_factor=self.ghb_factor_host if self.use_ghb else None,
-                dx=float(self.dx) if self.use_ghb else None,
-                M_inv_wp=self.M_inv_wp,
-                storage_diag=self.storage_diag_host,
-            )
-        else:
-            wp.copy(self.M_inv_wp, wp.array(M_inv_host, dtype=WP_FLOAT, device="cpu"))
-
-        self._stage_M0_host = M_inv_host
-        self._stage_M0 = wp.array(self._stage_M0_host, dtype=WP_FLOAT, device="cpu")
-
+        self._build_fine_diagonal(device=device, level_name="fine_build_from_fields")
         self._ensure_pcg_buffers_fine(device=device)
 
         self._build_two_level_cache()

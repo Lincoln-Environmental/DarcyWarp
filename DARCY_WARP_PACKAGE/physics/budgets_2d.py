@@ -342,6 +342,14 @@ def compute_mass_balance_budget(
     if component_budgets:
         labels, count = _free_components(cell_is_interior, cond_e, cond_s)
         row["component_count"] = int(count)
+        if local_flow_scale:
+            # External conductance before adding the internal face diagonals.
+            grounded = diagonal > 0.
+            grounded[:, :-1] |= (cond_e > 0.) & bc[:, 1:]
+            grounded[:, 1:] |= (cond_e > 0.) & bc[:, :-1]
+            grounded[:-1, :] |= (cond_s > 0.) & bc[1:, :]
+            grounded[1:, :] |= (cond_s > 0.) & bc[:-1, :]
+            row["grounded"] = grounded
         if count > 1:
             # Sum each boundary separately. Opposing flows in the same cell
             # still both contribute to its gross external exchange.
@@ -470,14 +478,21 @@ def _rounded_cell_balances_close(*, residual, free, head, budget, local_limit, r
 
 def evaluate_picard_transient_balance(
     *, model, head, previous, conductivity, bottom, top, min_sat, dt, sy, ss,
-    storage_coeff, head_tolerance, relative_tolerance=1e-3, local_head_tolerance=None, sfr_rates=None,
+    storage_coeff, head_tolerance, relative_tolerance=1e-3, local_head_tolerance=None,
+    sfr_rates=None, absolute_tolerance=0., require_datum=False,
 ):
-    """Evaluate the returned head with the physical recharge, faces and storage."""
+    """Evaluate recharge, faces and storage at the returned heads.
+
+    A missing previous state denotes steady flow. The absolute tolerance is
+    a volumetric rate, applied independently per cell, component and model.
+    """
+    from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
     from DARCY_WARP_PACKAGE.physics.storage_2d import exact_unconfined_storage_terms
 
     h = np.asarray(head, dtype=np.float64)
     old = h if previous is None else np.asarray(previous, dtype=np.float64)
     free = (model.active_host != 0) & (model.bc_mask_host == 0)
+    valid_heads = not np.any(invalid_head_values(head=h[model.active_host != 0]))
     cap = np.maximum(top - bottom, min_sat) if top is not None else None
     saturation = np.clip(h - bottom, min_sat, cap)
     if previous is None:
@@ -501,7 +516,7 @@ def evaluate_picard_transient_balance(
         active=model.active_host, bc_mask=model.bc_mask_host, bc_values=model.bc_values_host,
         dx=model.dx, wel_entries=model.wel_entries,
         recharge_field=model._recharge_input_host if model.wel_entries is not None else None,
-        ghb_factor=model.ghb_factor_host, return_cells=True, component_budgets=True, local_flow_scale=local_head_tolerance is not None,
+        ghb_factor=model.ghb_factor_host, return_cells=True, component_budgets=True, local_flow_scale=require_datum or local_head_tolerance is not None,
         sfr_rates=sfr_rates,
         **model._head_dependent_boundary_fields(),
     )
@@ -538,7 +553,7 @@ def evaluate_picard_transient_balance(
         component_floor = 32.0 * eps * (
             component_acceptance_flow + budget["component_operand"] + _component_sum(labels, storage_operand)
         )
-        limits = np.maximum(component_floor, relative_tolerance * component_acceptance_flow)
+        limits = np.maximum(component_floor, absolute_tolerance + relative_tolerance * component_acceptance_flow)
         components_ok = np.all(np.abs(net) <= limits)
         component_balances = [
             dict(external_net=float(external), storage_uptake=float(uptake),
@@ -547,6 +562,20 @@ def evaluate_picard_transient_balance(
         ]
         ratios = np.divide(np.abs(net), component_throughflow, out=np.zeros_like(net), where=component_throughflow > 0)
         worst_component_pct = float(100.0 * np.max(ratios))
+    datum_ok = True
+    if require_datum and budget["component_count"]:
+        # At an exact contact of a Sy-only layer the storage potential
+        # has a flat side. A zero defect alone cannot select a unique head.
+        datum = budget["grounded"]
+        if previous is not None:
+            if storage_coeff is None:
+                datum |= (h > bottom) & ((ss > 0.) | ((sy > 0.) & (h < top)))
+            else:
+                datum |= storage_diagonal > 0.
+        if budget["component_count"] > 1:
+            datum_ok = bool(np.all(_component_sum(budget["component_labels"], datum) > 0))
+        else:
+            datum_ok = bool(np.any(datum & free))
     local_ok = True
     if local_head_tolerance is not None:
         # A cell-centred balance is evaluated with physical face differences.
@@ -554,7 +583,7 @@ def evaluate_picard_transient_balance(
         local_scale = 0.5 * (budget["local_acceptance_flow"] + np.abs(storage_volume))
         field_epsilon = np.finfo(model.T_field_host.dtype).eps
         local_roundoff = 4.0 * field_epsilon * (budget["local_head_operand"] + storage_operand)
-        local_limit = relative_tolerance * local_scale
+        local_limit = absolute_tolerance + relative_tolerance * local_scale
         if previous is not None:
             # At a pumped or recharged cell, unresolved water over the step
             # can become a head error even when neighbouring cells are highly
@@ -591,8 +620,9 @@ def evaluate_picard_transient_balance(
             residual=residual, free=free, head=h, budget=budget,
             local_limit=local_limit, roundoff=local_roundoff, epsilon=field_epsilon,
         )
-    balance_accepted = bool(local_ok and components_ok and np.isfinite([imbalance, floor]).all()
-                            and abs(imbalance) <= max(floor, relative_tolerance * acceptance_throughflow))
+    balance_accepted = bool(valid_heads and datum_ok and local_ok and components_ok
+                            and np.isfinite([imbalance, floor]).all()
+                            and abs(imbalance) <= max(floor, absolute_tolerance + relative_tolerance * acceptance_throughflow))
     return dict(accepted=bool(balance_accepted and np.isfinite([head_rms, flow_rms]).all()
                               and head_rms <= head_tolerance),
         balance_accepted=balance_accepted, local_balance_accepted=local_ok,
@@ -601,7 +631,8 @@ def evaluate_picard_transient_balance(
         physical_throughflow=throughflow, acceptance_throughflow=acceptance_throughflow,
         percent_discrepancy=discrepancy, component_count=budget["component_count"],
         worst_component_percent_discrepancy=worst_component_pct, component_balances=component_balances,
-        flow_roundoff_floor=floor, relative_tolerance=relative_tolerance,
+        flow_roundoff_floor=floor, relative_tolerance=relative_tolerance, absolute_tolerance=absolute_tolerance,
+        component_balance_accepted=bool(components_ok), datum_valid=datum_ok, active_heads_valid=valid_heads,
     )
 
 

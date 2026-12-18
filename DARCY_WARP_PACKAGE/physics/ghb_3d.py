@@ -114,16 +114,27 @@ def npf_ghb_component_anchor(*, conductance, active, fixed, left=None, right=Non
             shape=(cell_count, cell_count)).tocsr()
         component_count, flat_labels = connected_components(csgraph=graph, directed=False)
         labels = flat_labels.reshape(active_grid.shape)
+    return _component_anchor_from_labels(
+        conductance=conductance, active_grid=active_grid, fixed_grid=fixed_grid,
+        labels=labels, component_count=component_count,
+        background=face_conductance is None, return_layout=return_layout)
+
+
+def _component_anchor_from_labels(*, conductance, active_grid, fixed_grid,
+                                  labels, component_count, background=False,
+                                  return_layout=False):
+    """Use validated boolean masks and component labels on the same grid.
+
+    Only ndimage.label reserves zero for background. A sparse graph may
+    have a real aquifer in component zero.
+    """
     flat_labels = labels.ravel()
     active_flat = active_grid.ravel()
     sizes = np.bincount(flat_labels[active_flat], minlength=component_count)
     eligible = np.ones(component_count, dtype=np.float64)
-    if face_conductance is None:
+    if background:
         eligible[0] = 0.
     eligible[flat_labels[fixed_grid.ravel()]] = 0.
-    weights = np.zeros(active_grid.size, dtype=np.float64)
-    selected = active_flat & (sizes[flat_labels] > 0)
-    weights[selected] = eligible[flat_labels[selected]] / sizes[flat_labels[selected]]
     anchor = None
     if conductance is not None and np.any(conductance):
         c = np.broadcast_to(conductance, active_grid.shape).ravel()
@@ -138,5 +149,8 @@ def npf_ghb_component_anchor(*, conductance, active, fixed, left=None, right=Non
             anchor = average[flat_labels].reshape(active_grid.shape)
             anchor[~active_grid] = 0.
     if return_layout:
+        weights = np.zeros(active_grid.size, dtype=np.float64)
+        selected = active_flat & (sizes[flat_labels] > 0)
+        weights[selected] = eligible[flat_labels[selected]] / sizes[flat_labels[selected]]
         return anchor, labels.astype(np.int32, copy=False), weights.reshape(active_grid.shape)
     return anchor

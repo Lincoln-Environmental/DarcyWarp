@@ -323,7 +323,7 @@ class NonlinearOperator2D:
                 head, self._head_prev_wp, self._K_wp, self._zbot_wp,
                 self._has_ztop, self._ztop_wp, float(self._min_sat),
                 float(self._sy), float(self._ss), float(self._area), float(self._inv_dt),
-                self._active_wp, self._free_mask_wp,
+                self._active_wp, self._free_mask_wp, self._R_field_wp,
                 self._pic_T_wp, self._pic_sy_wp, self._pic_ss_wp, self._pic_diag_wp,
                 self._nx, self._ny,
             ],
@@ -507,11 +507,8 @@ class NonlinearOperator2D:
     def frozen_picard_operator(self, head: Any) -> FrozenPicardOperator2D:
         """Return the production Picard linearisation coefficients at ``head``.
 
-        Provides ``T(h)`` (``min_sat``-floored), the MF6 secant Sy coefficient,
-        the secant Ss coefficient (``min_sat``-floored saturation, matching the
-        production linearisation), and the resulting storage diagonal -- without
-        running the Picard algorithm.  Read back to host because this is a
-        compatibility/diagnostic bridge, not a hot solver primitive.
+        Return the flow transmissivity, both physical storage secants
+        and the resulting storage diagonal as host arrays.
         """
         self._stage_head(head)
         wp.launch(
@@ -521,7 +518,7 @@ class NonlinearOperator2D:
                 self._head_wp, self._head_prev_wp, self._K_wp, self._zbot_wp,
                 self._has_ztop, self._ztop_wp, float(self._min_sat),
                 float(self._sy), float(self._ss), float(self._area), float(self._inv_dt),
-                self._active_wp, self._free_mask_wp,
+                self._active_wp, self._free_mask_wp, self._R_field_wp,
                 self._pic_T_wp, self._pic_sy_wp, self._pic_ss_wp, self._pic_diag_wp,
                 self._nx, self._ny,
             ],

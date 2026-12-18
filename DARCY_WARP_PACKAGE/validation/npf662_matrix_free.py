@@ -13,7 +13,9 @@ from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
     balanced_nullspace_components, exact_zero_equation_rows, final_tolerances,
     stable_rms, stable_sum, acceptance_head_rms, local_balance_valid,
 )
-from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
+from DARCY_WARP_PACKAGE.physics.ghb_3d import (
+    _component_anchor_from_labels, npf_ghb_component_anchor,
+)
 from DARCY_WARP_PACKAGE.validation.npf662_reference import quadratic_saturation_derivative, reference_pass_through_faces
 from DARCY_WARP_PACKAGE.physics.drn_riv_3d import (csr_entry_terms,
     csr_from_boundary_field, reducing_wel_roundoff_scale, validate_drn_fields, validate_riv_fields)
@@ -45,6 +47,7 @@ class NPF662MatrixFreeReference:
                 if riv_c is not None else None))
         ids = np.arange(case.active.size).reshape(self.shape)
         left = []; right = []; axes = []; coefficients = []
+        thickness = case.thicknesses
         for axis, field in ((2, case.kx), (1, case.ky), (0, case.kz)):
             lower = [slice(None)]*3; upper = [slice(None)]*3
             lower[axis] = slice(None, -1); upper[axis] = slice(1, None)
@@ -52,8 +55,8 @@ class NPF662MatrixFreeReference:
             mask = (case.active[lower] != 0)&(case.active[upper] != 0)
             kl = np.asarray(field[lower][mask], dtype=np.longdouble)
             kr = np.asarray(field[upper][mask], dtype=np.longdouble)
-            tl = np.asarray(case.thicknesses[lower][mask], dtype=np.longdouble)
-            tr = np.asarray(case.thicknesses[upper][mask], dtype=np.longdouble)
+            tl = np.asarray(thickness[lower][mask], dtype=np.longdouble)
+            tr = np.asarray(thickness[upper][mask], dtype=np.longdouble)
             dl, dr, width = face_metrics(case.dx, case.dy, axis, self.shape, lower, upper, mask)
             resistance = (.5*dl/kl/tl+.5*dr/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
             coefficient = np.asarray(width/resistance, dtype=float)
@@ -61,7 +64,7 @@ class NPF662MatrixFreeReference:
                 raise ValueError('Unrepresentable physical full-thickness conductance')
             owners, neighbours = ids[lower][mask], ids[upper][mask]
             if case.hfb_entries is not None:
-                coefficient = audit_barrier_faces(entries=case.hfb_entries, thickness=case.thicknesses,
+                coefficient = audit_barrier_faces(entries=case.hfb_entries, thickness=thickness,
                     axis=axis, left=owners, right=neighbours, width=width, coefficients=coefficient)
                 positive = coefficient > 0.
                 if np.any(~np.isfinite(coefficient)) or np.any(coefficient < 0.):
@@ -176,12 +179,12 @@ class NPF662MatrixFreeReference:
         edges = conductance > 0.
         # Graph connectivity is a topology check, not a physical flow matrix.
         graph = sparse.coo_matrix((np.ones(shape=int(edges.sum())), (self.left[edges], self.right[edges])), shape=(n, n)).tocsr()
-        unused, labels = connected_components(csgraph=graph, directed=False)
+        component_count, labels = connected_components(csgraph=graph, directed=False)
         dry_zero = exact_zero_equation_rows(case=case, head=head, free=self.free,
             diagonal=diagonal, residual=residual, boundary_throughput=boundary_gross)
-        active_labels = set(labels[(case.active.ravel() != 0) & ~dry_zero.ravel()])
+        active_labels = set(np.unique(labels[(case.active.ravel() != 0) & ~dry_zero.ravel()]))
         grounded_mask = (case.active.ravel() != 0) & ((case.fixed.ravel() != 0) | (boundary_tangent.ravel() > 0.))
-        grounded_labels = set(labels[grounded_mask])
+        grounded_labels = set(np.unique(labels[grounded_mask]))
         ungrounded_labels = active_labels-grounded_labels
         nullspaces = balanced_nullspace_components(labels=labels, active=case.active,
             grounded=grounded_mask, source=case.source,
@@ -231,9 +234,13 @@ class NPF662MatrixFreeReference:
             (rms <= physical_tolerance or relative <= relative_tolerance))
         result['local_balance_valid'] = None
         if result['independent_accepted'] or roundoff_acceptance:
-            component_anchor = npf_ghb_component_anchor(conductance=boundary_tangent,
-                active=case.active, fixed=case.fixed, left=self.left, right=self.right,
-                face_conductance=conductance)
+            # The graph above uses the current positive faces between active
+            # endpoints, including dry splits and pass-through connections.
+            if np.any(~np.isfinite(conductance)) or np.any(conductance < 0.):
+                raise ValueError("Current face conductances must be finite and nonnegative")
+            component_anchor = _component_anchor_from_labels(
+                conductance=boundary_tangent, active_grid=active, fixed_grid=case.fixed != 0,
+                labels=labels.reshape(self.shape), component_count=component_count)
             result['local_balance_valid'] = local_balance_valid(case=case, free=self.free, left=self.left, right=self.right,
                 head=head, residual=residual, flux=flux, conductance=conductance, ghb_conductance=boundary_tangent,
                 ghb_exchange=boundary_exchange, thresholds=thresholds,

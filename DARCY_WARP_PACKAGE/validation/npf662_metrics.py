@@ -77,6 +77,8 @@ def balanced_nullspace_components(*, labels, active, grounded, source,
     active_labels = set(np.unique(labels[active]))
     grounded_labels = set(np.unique(labels[active & grounded]))
     candidates = active_labels - grounded_labels
+    if not candidates:
+        return {}
     # Residual size belongs to final acceptance. A balanced isolated system
     # can have a nonzero local residual while Newton is solving it; that does
     # not remove its constant-head nullspace.
@@ -270,7 +272,9 @@ def stable_sum(*, values):
     scale = float(np.max(np.abs(selected))) if selected.size else 0.
     if scale == 0.:
         return 0.
-    return scale * math.fsum(selected / scale)
+    # A 1-D float64 buffer feeds fsum Python floats in the same order,
+    # avoiding construction of a NumPy scalar for every budget entry.
+    return scale * math.fsum(memoryview(selected / scale))
 
 
 def stable_rms(*, values):

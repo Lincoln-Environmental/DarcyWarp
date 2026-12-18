@@ -243,19 +243,18 @@ def compare_storage_budgets(
             },
         }
 
-    diff_direct = mf6_total - warp_total_raw
-    diff_negated = mf6_total + warp_total_raw
-    rmse_direct = float(np.sqrt(np.mean(diff_direct[:, free] * diff_direct[:, free])))
-    rmse_negated = float(np.sqrt(np.mean(diff_negated[:, free] * diff_negated[:, free])))
-    sign = -1.0 if rmse_negated < rmse_direct else 1.0
-    storage_sign_used = (
-        "warp_storage_multiplied_by_-1_before_mf6_minus_warp_comparison"
-        if sign < 0.0
-        else "warp_storage_multiplied_by_+1_before_mf6_minus_warp_comparison"
-    )
-    warp_total = sign * warp_total_raw
-    warp_sy = sign * warp_sy_raw
-    warp_ss = sign * warp_ss_raw
+    # The 2D storage terms are positive for accumulation per unit area
+    # and time. MF6 STO is a volumetric rate, positive for release. Fix
+    # the convention independently of the observed errors.
+    dx = float(np.asarray(artifact["dx"]).reshape(()))
+    if not math.isfinite(dx) or dx <= 0:
+        raise ValueError("Expected a positive, finite cell width for the storage comparison")
+    cell_area = dx * dx
+    warp_total = -cell_area * warp_total_raw
+    warp_sy = -cell_area * warp_sy_raw
+    warp_ss = -cell_area * warp_ss_raw
+    squared_error = 0.0
+    squared_reference = 0.0
 
     rows: list[dict] = []
     class_summary: dict[str, dict[str, float]] = {}
@@ -269,10 +268,16 @@ def compare_storage_budgets(
         diff = mf6_period - warp_period
         diff_free = diff[free]
         abs_free = np.abs(diff_free)
+        reference = mf6_period[free]
+        error_sq = float(np.dot(diff_free, diff_free))
+        reference_sq = float(np.dot(reference, reference))
+        squared_error += error_sq
+        squared_reference += reference_sq
         rows.append(
             {
                 "period": int(period_index + 1),
                 "storage_rmse": float(np.sqrt(np.mean(diff_free * diff_free))),
+                "storage_relative_l2": math.sqrt(error_sq / reference_sq) if reference_sq else None,
                 "storage_max_abs": float(np.max(abs_free)),
                 "storage_mean_bias": float(np.mean(diff_free)),
                 "storage_p95_abs": float(np.percentile(abs_free, 95.0)),
@@ -347,8 +352,10 @@ def compare_storage_budgets(
         "selected_mf6_storage_record": scalar_string(
             mf6_budget.get("selected_storage_record_name", "")
         ),
-        "warp_storage_sign": float(sign),
-        "storage_sign_used": storage_sign_used,
+        "warp_storage_sign": -1.0,
+        "storage_cell_area": cell_area,
+        "storage_sign_used": "negative_cell_area_times_storage_depth_rate_for_mf6_release",
+        "storage_relative_l2": math.sqrt(squared_error / squared_reference) if squared_reference else None,
         "rows": rows,
         "worst_period": int(worst_period_index + 1),
         "worst_period_index_zero_based": int(worst_period_index),

@@ -234,9 +234,8 @@ def nonlinear_residual_host(head: np.ndarray, ctx: Any) -> np.ndarray:
 def frozen_picard_operator_host(head: np.ndarray, ctx: Any) -> dict[str, np.ndarray]:
     """Host replication of ``picard_unconfined._storage_from_picard_head``.
 
-    Returns T(h), secant sy_coeff, secant ss_coeff (min_sat-floored Ss sat) and
-    storage_diag, matching the production linearisation exactly.  Used to prove
-    the device ``frozen_picard_operator`` reproduces the Picard coefficients.
+    Return flow transmissivity, the physical Sy and Ss secants and the
+    storage diagonal for comparison with the device operator.
     """
     h = np.asarray(head, dtype=np.float64)
     b = np.asarray(ctx.flow.zbot, dtype=np.float64)
@@ -257,22 +256,15 @@ def frozen_picard_operator_host(head: np.ndarray, ctx: Any) -> dict[str, np.ndar
     sy_coeff = np.zeros(shape, dtype=np.float64)
     ss_coeff = np.zeros(shape, dtype=np.float64)
     storage_diag = np.zeros(shape, dtype=np.float64)
-    if sto.transient:
+    if sto.transient and ctx.flow.ztop is not None:
         hp = np.asarray(sto.head_prev, dtype=np.float64)
-        sat_ref_zero = np.clip(h - b, 0.0, full_thickness)
-        sat_old_zero = np.clip(hp - b, 0.0, full_thickness)
-        sat_ref_ss = np.clip(h - b, ms, full_thickness)
-        dh = h - hp
-        moving = np.abs(dh) > 1.0e-12
-        sy_coeff[moving] = float(sto.sy) * (sat_ref_zero[moving] - sat_old_zero[moving]) / dh[moving]
-        if ctx.flow.ztop is not None:
-            top = np.asarray(ctx.flow.ztop, dtype=np.float64)
-            fallback = (~moving) & (h < top) & (h > b)
-        else:
-            fallback = (~moving) & (h > b)
-        sy_coeff[fallback] = float(sto.sy)
-        sy_coeff = np.clip(sy_coeff, 0.0, float(sto.sy))
-        ss_coeff[:, :] = float(sto.ss) * sat_ref_ss
+        top = np.asarray(ctx.flow.ztop, dtype=np.float64)
+        fields = dict(head_ref=h, head_old=hp, bottom=b, top=top)
+        sy_coeff = storage_2d.secant_specific_yield_coeff(**fields, specific_yield=sto.sy)
+        rate = np.asarray(ctx.sources.R_field, dtype=np.float64)
+        inward = ((h == b) & (rate > 0.)) | ((h == top) & (rate < 0.))
+        sy_coeff[(top > b) & (h == hp) & inward] = float(sto.sy)
+        ss_coeff = storage_2d.secant_specific_storage_coeff(**fields, specific_storage=sto.ss)
         area = float(ctx.grid.area)
         storage_diag = (sy_coeff + ss_coeff) * area / float(sto.dt)
 

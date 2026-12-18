@@ -112,7 +112,7 @@ class HistorySources:
                                else np.array(model._recharge_rate, copy=True))
         if rates is not None:
             self.base = model._source_with_recharge(0.0)
-            self.receivers = surface_recharge_cells(model._active, model._bc_mask)
+            self.receivers = self.budget_receivers
         if wells is not None:
             if rates is not None:
                 # Both components are replaced: the scaling base keeps the

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from DARCY_WARP_PACKAGE.physics.budgets_2d import evaluate_picard_transient_balance
-from DARCY_WARP_PACKAGE.physics.storage_2d import secant_specific_storage_coeff
+from DARCY_WARP_PACKAGE.physics.storage_2d import secant_specific_storage_coeff, secant_specific_yield_coeff
+
+from DARCY_WARP_PACKAGE.solvers.picard_band import solve_strip
+from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 
 from typing import Any
 
@@ -213,6 +216,14 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         h_iter = np.asarray(initial_head, dtype=NP_FLOAT).copy()
         if h_iter.shape != shape0:
             raise ValueError(f"initial_head must have shape {shape0}, got {h_iter.shape}.")
+    if np.any(invalid_head_values(head=h_iter[active_mask])):
+        raise ValueError("Active initial heads must be finite and cannot be reserved head markers.")
+    if transient and (head_prev is None or np.shape(head_prev) != shape0):
+        raise ValueError("Transient Picard requires previous heads on the model grid.")
+    if transient and np.any(
+        invalid_head_values(head=np.asarray(head_prev)[active_mask])
+    ):
+        raise ValueError("Active previous heads must be finite and cannot be reserved head markers.")
     h_iter[bc_mask0] = bc_values0[bc_mask0]
     h_iter[~active_mask] = NP_FLOAT(0.0)
     if not np.all(np.isfinite(h_iter)):
@@ -274,19 +285,16 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         head_ref64 = np.asarray(head_ref_arr, dtype=np.float64)
         if ztop_arr is None:
             raise ValueError("ztop_field is required for current Picard storage.")
-        full_thickness = np.maximum(ztop_arr - zbot_arr, 0.0)
         head_old64 = np.asarray(head_prev, dtype=np.float64)
-        sat_ref_zero = np.clip(head_ref64 - zbot_arr, 0.0, full_thickness)
-        sat_old_zero = np.clip(head_old64 - zbot_arr, 0.0, full_thickness)
-        sat_ref_ss = np.clip(head_ref64 - zbot_arr, 0.0, full_thickness)
-        sy_coeff = np.zeros(shape0, dtype=np.float64)
+        sy_coeff = secant_specific_yield_coeff(
+            head_ref=head_ref64, head_old=head_old64, bottom=zbot_arr,
+            top=ztop_arr, specific_yield=sy_f,
+        )
         ss_coeff = np.zeros(shape0, dtype=np.float64)
-        dh_ref = head_ref64 - head_old64
-        moving = np.abs(dh_ref) > 1.0e-12
-        sy_coeff[moving] = sy_f * ((sat_ref_zero[moving] - sat_old_zero[moving]) / dh_ref[moving])
-        fallback = (~moving) & (head_ref64 < ztop_arr) & (head_ref64 > zbot_arr)
-        sy_coeff[fallback] = sy_f
-        sy_coeff = np.clip(sy_coeff, 0.0, sy_f)
+        # At a storage contact only an inward source can mobilise Sy.
+        inward = ((head_ref64 == zbot_arr) & (self.R_field_host > 0.)) | (
+            (head_ref64 == ztop_arr) & (self.R_field_host < 0.))
+        sy_coeff[(head_ref64 == head_old64) & inward] = sy_f
         if ss_f:
             ss_coeff = secant_specific_storage_coeff(
                 head_ref=head_ref64, head_old=head_old64, bottom=zbot_arr,
@@ -299,20 +307,10 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         ss_coeff = ss_coeff.astype(np.float64, copy=False)
         sy_coeff[~free_mask0] = 0.0
         ss_coeff[~free_mask0] = 0.0
-        sat_ref_zero = sat_ref_zero.astype(np.float64, copy=False)
-        sat_old_zero = sat_old_zero.astype(np.float64, copy=False)
-        sat_ref_ss = sat_ref_ss.astype(np.float64, copy=False)
-        sat_ref_zero[~free_mask0] = 0.0
-        sat_old_zero[~free_mask0] = 0.0
-        sat_ref_ss[~free_mask0] = 0.0
         return {
             "storage": storage,
             "sy_coeff": sy_coeff,
             "ss_coeff": ss_coeff,
-            "sat_ref_zero": sat_ref_zero,
-            "sat_old_zero": sat_old_zero,
-            "sat_ref_ss": sat_ref_ss,
-            "full_thickness": full_thickness.astype(np.float64, copy=False),
             "head_ref": head_ref64.astype(np.float64, copy=False),
         }
 
@@ -323,11 +321,31 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
 
     def evaluate_candidate(*, head, tolerance):
         return evaluate_picard_transient_balance(
-            model=self, head=head, previous=head_prev, conductivity=K_arr,
+            model=self, head=head, previous=head_prev if transient else None, conductivity=K_arr,
             bottom=zbot_arr, top=ztop_arr, min_sat=min_sat, dt=dt,
             sy=sy_f, ss=ss_f, storage_coeff=None if current_picard_storage else storage_coeff,
             head_tolerance=tolerance,
+            relative_tolerance=1.e-3 if transient else 1.e-6,
+            absolute_tolerance=0. if transient else 1.e-8,
+            local_head_tolerance=tolerance if transient else 0., require_datum=True,
         )
+
+    # K-cycle has no useful two-axis hierarchy on thin domains. Solve
+    # only the frozen linear equations here. The outer physical test is shared.
+    band_solves = 0
+
+    def linear_step(**options):
+        nonlocal band_solves
+        if min(shape0) > 6:
+            return self.solve_multigrid_kcycle(**options)
+        if not transient:
+            self._require_grounded_steady_components()
+        result = solve_strip(model=self, head=options["initial_head"],
+            previous=head_prev if transient else None, storage=options["storage_coeff"], dt=dt)
+        band_solves += 1
+        if options["return_info"]:
+            return result, dict(converged=True, solver_type="banded_cholesky", cycles=0)
+        return result
 
     if startup_mode == "confined_pre_solve":
         sat_startup = h_iter.astype(np.float64, copy=False) - zbot_arr
@@ -344,7 +362,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             else storage_coeff
         )
 
-        h_startup = self.solve_multigrid_kcycle(
+        h_startup = linear_step(
             max_cycles=int(max_cycles),
             initial_head=h_iter,
             return_info=False,
@@ -390,7 +408,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
                 if current_picard_storage
                 else storage_coeff
             )
-            h_pre = self.solve_multigrid_kcycle(
+            h_pre = linear_step(
                 max_cycles=int(max_cycles),
                 initial_head=h_pre,
                 return_info=False,
@@ -549,7 +567,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             storage_diag_change_max = None
             storage_diag_change_rms = None
 
-        head_lin, info_lin = self.solve_multigrid_kcycle(
+        head_lin, info_lin = linear_step(
             max_cycles=int(inner_max_cycles),
             initial_head=h_iter,
             return_info=True,
@@ -706,9 +724,9 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
                 trial_measure = 0.0
                 trial_rms = 0.0
 
-        if not np.all(np.isfinite(h_trial)):
+        if np.any(invalid_head_values(head=h_trial[active_mask])):
             chebyshev_resets += 1
-            raise FloatingPointError("unconfined nonlinear update produced non-finite heads.")
+            raise FloatingPointError("unconfined nonlinear update produced invalid active heads.")
 
         if np.isfinite(previous_measure) and trial_measure > rejection_factor_f * previous_measure:
             omega_current = max(omega_min_f, 0.5 * omega_current)
@@ -841,7 +859,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
                 and np.isfinite(float(storage_diag_change_rms))
                 and float(storage_diag_change_rms) <= practical_storage_diag_change_rms_tol_f
             )
-        if transient and (strict_picard_convergence_passed or practical_picard_acceptance_passed):
+        if strict_picard_convergence_passed or practical_picard_acceptance_passed:
             candidate_balance = evaluate_candidate(head=h_iter, tolerance=inner_head_residual_tol_f)
             strict_picard_convergence_passed &= candidate_balance["accepted"]
             practical_picard_acceptance_passed &= candidate_balance["accepted"]
@@ -852,14 +870,11 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             outer_history[-1]["strict_picard_convergence_passed"] = bool(strict_picard_convergence_passed)
             outer_history[-1]["practical_picard_acceptance_passed"] = bool(practical_picard_acceptance_passed)
             outer_history[-1]["production_acceptance_passed"] = bool(production_acceptance_passed)
-        # Diagnostic opt-in (default off): accept the Picard update on head
-        # change alone, treating the inner-residual / inner_usable_for_picard
-        # gate as a guardrail rather than a hard failure criterion. When False
-        # this is identical to ``and inner_usable_for_picard``.
+        # The optional head-only iteration test never bypasses the physical budget.
         if production_acceptance_passed:
             break
 
-    if transient and not production_acceptance_passed:
+    if not production_acceptance_passed:
         candidate_balance = evaluate_candidate(head=h_iter, tolerance=inner_head_residual_tol_f)
 
     final_sat = h_iter.astype(np.float64, copy=False) - zbot_arr
@@ -889,6 +904,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             "max_head_change_per_outer_iteration": float(max_update_f),
             "final_max_abs_head_change": float(final_max_abs_head_change),
             "physical_period_balance": candidate_balance,
+            "band_solves": band_solves,
             "final_head_residual_rms": final_h_rms_end if candidate_balance is None else candidate_balance["head_residual_rms"],
             "final_flow_residual_rms": None if candidate_balance is None else candidate_balance["flow_residual_rms"],
             "final_residual": None if final_residual is None else float(final_residual),
@@ -905,9 +921,9 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             "inner_head_residual_tol_min": float(inner_head_residual_tol_min_f),
             "inner_head_residual_tol_max": float(inner_head_residual_tol_max_f),
             "nonlinear_convergence_basis": (
-                "head_change_only"
+                "head_change_and_physical_balance"
                 if bool(accept_on_head_change_only)
-                else "head_change_and_inner_usable_for_picard"
+                else "head_change_and_inner_usable_and_physical_balance"
             ),
             "accept_on_head_change_only": bool(accept_on_head_change_only),
             "residual_floor_tol": None if residual_floor_tol_f is None else float(residual_floor_tol_f),
@@ -972,7 +988,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             "transmissivity": np.array(final_T, dtype=np.float64, copy=True),
             "storage_rate": storage_rate,
         }
-    return (h_iter, info_out) if return_info else h_iter
+    from DARCY_WARP_PACKAGE.solvers.acceptance import accepted_head_result
+    return accepted_head_result(head=h_iter, info=info_out, return_info=return_info)
 
 
 class UnconfinedPicardKCycleBackend:

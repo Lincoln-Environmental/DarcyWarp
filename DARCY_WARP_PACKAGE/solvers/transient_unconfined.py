@@ -94,6 +94,8 @@ def solve_transient_unconfined_backend(
         if arr.shape != h0.shape:
             raise ValueError(f"{name} shape {arr.shape} expected {h0.shape}")
 
+    if np.any(invalid_head_values(head=h0[active_i != 0])):
+        raise ValueError("Active initial heads must be finite and cannot be reserved head markers.")
     from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
     rates = floating_field(value=recharge_rates, name="recharge_rates", dtype=NP_FLOAT).reshape(-1)
     if rates.size < 1:
@@ -418,7 +420,7 @@ def solve_transient_unconfined_backend(
                     kernel=update_secant_sy_storage_block_kernel,
                     dim=dim2d,
                     inputs=[
-                        head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp,
+                        head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp, self.R_wp,
                         sy_f, ss_f, dx_f, dt_value, min_sat_f, 1.0e-12, self.nx, self.ny,
                         storage_change_block_span, storage_coeff_wp, sy_coeff_wp, ss_coeff_wp,
                         storage_diag_wp, storage_diag_prev_wp, storage_change_sum_sq_partials,
@@ -439,7 +441,7 @@ def solve_transient_unconfined_backend(
                 kernel=update_secant_sy_storage_kernel,
                 dim=dim2d,
                 inputs=[
-                    head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp,
+                    head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp, self.R_wp,
                     sy_f, ss_f, dx_f, dt_value, min_sat_f, 1.0e-12, self.nx, self.ny,
                     storage_coeff_wp, sy_coeff_wp, ss_coeff_wp, storage_diag_wp, storage_diag_prev_wp,
                     storage_change_sum_sq_buf, storage_change_max_buf,
@@ -916,6 +918,8 @@ def solve_transient_unconfined_backend(
                     bottom=bottom, top=top, min_sat=min_sat_f, dt=substep_dt,
                     sy=float(sy), ss=float(ss), storage_coeff=None,
                     head_tolerance=strict_head_residual_tol_f if strict else practical_head_residual_tol_f,
+                    local_head_tolerance=strict_head_residual_tol_f if strict else practical_head_residual_tol_f,
+                    require_datum=True,
                 )
                 strict &= balance["accepted"]
                 practical &= balance["accepted"]

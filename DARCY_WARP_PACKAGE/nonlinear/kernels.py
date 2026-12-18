@@ -28,9 +28,8 @@ operator so the two agree bit-for-bit when transmissivity is head-independent:
 The floating-point dtype is resolved from the same ``DARCY_FLOAT`` environment
 variable as ``warped_darcy`` so device and host stay consistent.  All residual
 arithmetic is carried out in ``wp.float64`` (matching the production residual
-kernels) and only the stored field is cast to ``WP_FLOAT``.  Following the
-repository convention there are no ``@wp.func`` helpers; storage/face maths are
-inlined per kernel and validated against the host reference for consistency.
+kernels) and only the stored field is cast to ``WP_FLOAT``.
+The storage kernels share the same clipped path between the two heads.
 """
 
 from __future__ import annotations
@@ -119,6 +118,17 @@ def nl_flow_transmissivity_kernel(
     sat_out[j, i] = WP_FLOAT(flow_sat)
 
 
+@wp.func
+def _storage_path(h: wp.float64, old: wp.float64, bottom: wp.float64, top: wp.float64) -> wp.vec2d:
+    """Return the clipped head change and integrated saturated thickness."""
+    a = wp.min(wp.max(old, bottom), top)
+    b = wp.min(wp.max(h, bottom), top)
+    step = b - a
+    partial = wp.float64(0.5) * ((b - bottom) + (a - bottom)) * step
+    full = (top - bottom) * (wp.max(h, top) - wp.max(old, top))
+    return wp.vec2d(step, partial + full)
+
+
 @wp.kernel
 def nl_exact_storage_kernel(
     head: wp.array(dtype=WP_FLOAT, ndim=2),
@@ -165,47 +175,16 @@ def nl_exact_storage_kernel(
     h = wp.float64(head[j, i])
     hp = wp.float64(head_prev[j, i])
     b = wp.float64(zbot[j, i])
-    ss_f = wp.float64(ss)
-
-    thk = wp.float64(0.0)
+    upper = b
     if has_ztop != 0:
-        thk_raw = wp.float64(ztop[j, i]) - b
-        thk = thk_raw if thk_raw > wp.float64(0.0) else wp.float64(0.0)
-
-    # Physical storage saturation: zero-to-full-thickness clipping.
-    sat_new = h - b
-    sat_old = hp - b
-    if sat_new < wp.float64(0.0):
-        sat_new = wp.float64(0.0)
-    if sat_new > thk:
-        sat_new = thk
-    if sat_old < wp.float64(0.0):
-        sat_old = wp.float64(0.0)
-    if sat_old > thk:
-        sat_old = thk
-
-    sat_phys_out[j, i] = WP_FLOAT(sat_new)
-
+        upper = wp.max(b, wp.float64(ztop[j, i]))
+    sat_phys_out[j, i] = WP_FLOAT(wp.min(wp.max(h, b), upper) - b)
     sy_term = wp.float64(0.0)
     ss_term = wp.float64(0.0)
     if has_storage != 0:
-        sy_term = wp.float64(sy) * (sat_new - sat_old) * wp.float64(area) * wp.float64(inv_dt)
-        # phi(h) - phi(h_prev), with phi the exact specific-storage potential.
-        rel_new = h - b
-        phi_new = wp.float64(0.0)
-        if rel_new > wp.float64(0.0):
-            if rel_new < thk:
-                phi_new = wp.float64(0.5) * ss_f * rel_new * rel_new
-            else:
-                phi_new = wp.float64(0.5) * ss_f * thk * thk + ss_f * thk * (rel_new - thk)
-        rel_old = hp - b
-        phi_old = wp.float64(0.0)
-        if rel_old > wp.float64(0.0):
-            if rel_old < thk:
-                phi_old = wp.float64(0.5) * ss_f * rel_old * rel_old
-            else:
-                phi_old = wp.float64(0.5) * ss_f * thk * thk + ss_f * thk * (rel_old - thk)
-        ss_term = (phi_new - phi_old) * wp.float64(area) * wp.float64(inv_dt)
+        path = _storage_path(h, hp, b, upper)
+        sy_term = sy * path[0] * area * inv_dt
+        ss_term = ss * path[1] * area * inv_dt
 
     sy_out[j, i] = WP_FLOAT(sy_term)
     ss_out[j, i] = WP_FLOAT(ss_term)
@@ -428,48 +407,23 @@ def nl_residual_kernel(
     storage_restraint = wp.float64(0.0)
     if has_storage != 0:
         hp = wp.float64(head_prev[j, i])
-        ss_f = wp.float64(ss)
-        thk = wp.float64(0.0)
+        upper = bC
         if has_ztop != 0:
-            thk_raw = wp.float64(ztop[j, i]) - bC
-            thk = thk_raw if thk_raw > wp.float64(0.0) else wp.float64(0.0)
-        sat_new = hC - bC
-        sat_old = hp - bC
-        if sat_new < wp.float64(0.0):
-            sat_new = wp.float64(0.0)
-        if sat_new > thk:
-            sat_new = thk
-        if sat_old < wp.float64(0.0):
-            sat_old = wp.float64(0.0)
-        if sat_old > thk:
-            sat_old = thk
-        sy_term = wp.float64(sy) * (sat_new - sat_old) * wp.float64(area) * wp.float64(inv_dt)
-        rel_new = hC - bC
-        phi_new = wp.float64(0.0)
-        if rel_new > wp.float64(0.0):
-            if rel_new < thk:
-                phi_new = wp.float64(0.5) * ss_f * rel_new * rel_new
-            else:
-                phi_new = wp.float64(0.5) * ss_f * thk * thk + ss_f * thk * (rel_new - thk)
-        rel_old = hp - bC
-        phi_old = wp.float64(0.0)
-        if rel_old > wp.float64(0.0):
-            if rel_old < thk:
-                phi_old = wp.float64(0.5) * ss_f * rel_old * rel_old
-            else:
-                phi_old = wp.float64(0.5) * ss_f * thk * thk + ss_f * thk * (rel_old - thk)
-        ss_term = (phi_new - phi_old) * wp.float64(area) * wp.float64(inv_dt)
-        storage_flux = sy_term + ss_term
+            upper = wp.max(bC, wp.float64(ztop[j, i]))
+        path = _storage_path(hC, hp, bC, upper)
+        storage_flux = sy * path[0] * area * inv_dt + ss * path[1] * area * inv_dt
         if streams.enabled != 0:
+            thk = upper - bC
+            rel_new = hC - bC
             capacity = (sy + ss * thk) * area * inv_dt
             storage_operand = capacity * (wp.abs(hC) + wp.abs(hp))
             if hC != hp:
                 storage_diagonal = storage_flux / (hC - hp)
             else:
                 storage_diagonal = capacity
-            if rel_new > wp.float64(0.) and rel_new < thk:
+            if hC > bC and hC < upper:
                 storage_restraint = (sy + ss * rel_new) * area * inv_dt
-            elif rel_new > thk:
+            elif hC >= upper:
                 storage_restraint = ss * thk * area * inv_dt
 
     # Sources: signed recharge/well field + GHB external-head inflow + gated
@@ -568,6 +522,7 @@ def nl_picard_freeze_kernel(
     inv_dt: wp.float64,
     active: wp.array(dtype=wp.int32, ndim=2),
     free_mask: wp.array(dtype=wp.int32, ndim=2),
+    source: wp.array(dtype=WP_FLOAT, ndim=2),
     T_out: wp.array(dtype=WP_FLOAT, ndim=2),
     sy_coeff_out: wp.array(dtype=WP_FLOAT, ndim=2),
     ss_coeff_out: wp.array(dtype=WP_FLOAT, ndim=2),
@@ -577,20 +532,8 @@ def nl_picard_freeze_kernel(
 ):
     """Freeze the production Picard linearisation at ``head`` (secant storage).
 
-    Replicates ``picard_unconfined._storage_from_picard_head`` *exactly* so the
-    coefficients returned here are the ones the trusted Picard backend would
-    assemble at this head -- without invoking the Picard algorithm:
-
-    * ``T = K * flow_sat(head)``                            (min_sat floor)
-    * ``full_thickness = max(top - bottom, min_sat)``
-    * ``sy_coeff = clip(Sy * (sat_ref_zero - sat_old_zero) / dh, 0, Sy)``  (zero-floor sat)
-    * ``ss_coeff = Ss * clip(head - bottom, min_sat, full_thickness)``     (min_sat-floor sat)
-    * ``storage_diag = (sy_coeff + ss_coeff) * area / dt``
-
-    The Ss branch intentionally uses the ``min_sat`` floor (an ellipticity
-    convenience inherited from the production linearisation); the authoritative
-    ``nl_exact_storage_kernel`` uses the zero-floor physical potential instead.
-    The two reconcile as ``dh -> 0`` (see module docstring and tests).
+    Use min_sat only for flow. Divide the physical storage change by
+    the head change, with the inward derivative at a stationary contact.
     """
     j, i = wp.tid()
     if j >= ny or i >= nx:
@@ -624,48 +567,23 @@ def nl_picard_freeze_kernel(
         storage_diag_out[j, i] = WP_FLOAT(0.0)
         return
 
-    sy_f = wp.float64(sy)
-    ss_f = wp.float64(ss)
-
-    sat_ref_zero = hC - bC
-    sat_old_zero = wp.float64(head_prev[j, i]) - bC
-    if sat_ref_zero < wp.float64(0.0):
-        sat_ref_zero = wp.float64(0.0)
-    if sat_ref_zero > full_thickness:
-        sat_ref_zero = full_thickness
-    if sat_old_zero < wp.float64(0.0):
-        sat_old_zero = wp.float64(0.0)
-    if sat_old_zero > full_thickness:
-        sat_old_zero = full_thickness
-
-    sat_ref_ss = hC - bC
-    if sat_ref_ss < ms:
-        sat_ref_ss = ms
-    if sat_ref_ss > full_thickness:
-        sat_ref_ss = full_thickness
-
-    dh = hC - wp.float64(head_prev[j, i])
-    secant_eps = wp.float64(1.0e-12)
     sy_coeff = wp.float64(0.0)
-    if wp.abs(dh) > secant_eps:
-        sy_coeff = sy_f * (sat_ref_zero - sat_old_zero) / dh
-    else:
-        in_unsat = False
-        if has_ztop != 0:
-            if hC < top_val and hC > bC:
-                in_unsat = True
+    ss_coeff = wp.float64(0.0)
+    if inv_dt > wp.float64(0.) and has_ztop != 0 and top_val > bC:
+        hp = wp.float64(head_prev[j, i])
+        dh = hC - hp
+        if wp.abs(dh) > wp.float64(1.e-12):
+            path = _storage_path(hC, hp, bC, top_val)
+            sy_coeff = wp.min(sy, wp.max(wp.float64(0.), sy * (path[0] / dh)))
+            ss_coeff = wp.max(wp.float64(0.), ss * path[1] / dh)
         else:
-            if hC > bC:
-                in_unsat = True
-        if in_unsat:
-            sy_coeff = sy_f
-    # clip to [0, Sy]
-    if sy_coeff < wp.float64(0.0):
-        sy_coeff = wp.float64(0.0)
-    if sy_coeff > sy_f:
-        sy_coeff = sy_f
-
-    ss_coeff = ss_f * sat_ref_ss
+            if hC > bC and hC < top_val:
+                sy_coeff = sy
+            elif dh == wp.float64(0.):
+                rate = wp.float64(source[j, i])
+                if (hC == bC and rate > wp.float64(0.)) or (hC == top_val and rate < wp.float64(0.)):
+                    sy_coeff = sy
+            ss_coeff = ss * (wp.min(wp.max(hC, bC), top_val) - bC)
 
     diag = (sy_coeff + ss_coeff) * wp.float64(area) * wp.float64(inv_dt)
     sy_coeff_out[j, i] = WP_FLOAT(sy_coeff)
@@ -889,19 +807,14 @@ def nl_jacobian_vector_kernel(
     # saturation.  The Ss potential remains linear above aquifer top, as in
     # the Stage-1 residual, so its derivative there is Ss*full_thickness.
     if has_storage != 0:
-        thk = wp.float64(0.0)
+        upper = b_c
         if has_ztop != 0:
-            thk_raw = wp.float64(ztop[j, i]) - b_c
-            thk = thk_raw if thk_raw > wp.float64(0.0) else wp.float64(0.0)
-        rel = h_c - b_c
+            upper = wp.max(b_c, wp.float64(ztop[j, i]))
         ds_phys = wp.float64(0.0)
-        if rel > wp.float64(0.0) and rel < thk:
+        if h_c > b_c and h_c < upper:
             ds_phys = wp.float64(1.0)
-        dphi = wp.float64(0.0)
-        if rel > wp.float64(0.0) and rel < thk:
-            dphi = wp.float64(ss) * rel
-        elif rel > thk and thk > wp.float64(0.0):
-            dphi = wp.float64(ss) * thk
+        # Unlike Sy, the elastic derivative is continuous at the top.
+        dphi = wp.float64(ss) * (wp.min(wp.max(h_c, b_c), upper) - b_c)
         result = result + (wp.float64(sy) * ds_phys + dphi) * wp.float64(area) * wp.float64(inv_dt) * v_c
 
     Jv_out[j, i] = WP_FLOAT(result)
