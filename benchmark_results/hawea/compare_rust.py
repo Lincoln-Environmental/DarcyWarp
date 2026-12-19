@@ -17,12 +17,16 @@ def check_heads(h):
 
 
 def steps_for(run, model):
-    steps = pd.read_csv(run / "steps.csv", float_precision="round_trip")
+    steps = pd.read_csv(
+        run / "steps.csv", float_precision="round_trip", dtype={"retries": "string"}
+    )
     expected = [
         (p, s) for p, (_, ts) in enumerate(model.periods) for s in range(len(ts))
     ]
     if len(expected) != 1807 or list(zip(steps.period, steps.step)) != expected:
         raise ValueError("Missing, out-of-order or repeated time step")
+    if "fgmres" in steps and "independent_accepted" not in steps:
+        raise ValueError("Missing iterative acceptance diagnostics")
     if "independent_accepted" in steps:
         if not steps.independent_accepted.eq(True).all():
             raise ValueError("Independent acceptance failed")
@@ -49,6 +53,8 @@ def compare(run, inputs, model_dir, reference):
     model = PreparedSetup(path=(inputs / "model.dw").resolve()).model
     active = model.active
     steps = steps_for(run, model)
+    if reference is not None:
+        steps_for(reference, model)
     budget = pd.read_csv(model_dir / "hawea.bud.csv")
     times = np.cumsum([dt for _, ts in model.periods for dt in ts])
     np.testing.assert_allclose(budget.time, times, rtol=0, atol=1e-7)
@@ -65,6 +71,8 @@ def compare(run, inputs, model_dir, reference):
             heads.get_times(), times[[0, *range(5, 1807, 7)]], rtol=0, atol=1e-7
         )
         np.testing.assert_array_equal(old["active"], active)
+        if sum(k.startswith("p") for k in old.files) != 23:
+            raise ValueError("Incomplete restart reference")
         count = int(active[0].sum())
         bed = model.interfaces[1][active[0]]
         rows = []

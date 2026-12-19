@@ -32,6 +32,15 @@ The input and derived output data credit Otago Regional Council. The model was c
 
 ## Saved results
 
+| Workflow | Elapsed (s) | Process CPU (s) | Native solve calls (s) |
+| --- | ---: | ---: | ---: |
+| MODFLOW 6.6.2 | 637.46 | 611.69 | — |
+| Native Rust, 4 threads requested | 545.60 | 481.84 | 314.02 |
+| Native Rust, 1 thread | 507.48 | 496.87 | 289.94 |
+| Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
+
+The [single-thread run](results/rust_cpu/native_1_timing.json) took 507.48 s including acceptance and routing checks. This was 20.4% less wall time than MF6 on this machine. The [thread comparison](results/rust_cpu/threads.csv) records CPU use and a digest of all saved heads. Rust produced byte-identical snapshots and identical iteration counts for both worker counts. Each digest covers the boolean mask, then the float64 `p` and `end` vectors in period order, concatenated in C order without file headers.
+
 The [four-thread configuration](results/rust_cpu/native_4_timing.json) finished in 545.60 s, including independent checks. The [native solve calls](results/rust_cpu/native_4_steps.csv) account for 314.02 s of that time. The [MF6 process](results/rust_cpu/mf6_timing.json) took 637.46 s. The runs shared a CPU quota with other work. MF6 includes its own input and output. The DarcyWarp timers begin after loading the model and seed. Compare these times as measurements of the supplied workflows.
 
 All 1,807 native steps passed. The maximum independently evaluated relative imbalance was 1.79e-6 and the maximum head residual RMS was 9.43e-7 m. Across [259 saved states](results/rust_cpu/native_4_weekly.csv) the head differences from MF6 were 0.376 mm RMS and 5.659 mm maximum. All 8,400,924 active-cell comparisons were included. The top-layer wet and dry classifications agreed throughout. The [comparison](results/rust_cpu/native_4_comparison.json) also covers the 23 previously archived DarcyWarp states.
