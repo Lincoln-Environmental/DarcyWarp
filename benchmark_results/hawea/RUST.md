@@ -16,6 +16,7 @@ The baseline advances the published three-layer model continuously over 1,807 st
 | Rust with native checks, 4 threads | 266.33 | 264.20 | 258.58 |
 | Published Warp CPU runner with SuperLU | 1,666.74 | 1,651.47 | — |
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
+| Rust development kernels with iterative solves | 3,893.69 | — | — |
 
 The [one-thread run](results/rust_cpu/native_1_timing.json) and [four-thread repeat](results/rust_cpu/native_4_repeat_timing.json) each used about 0.98 CPU cores on average. Their elapsed times differed by 1.6%. The grid has 32,436 active cells. The Rust solver starts parallel matrix actions and vector reductions at 65,536 unknowns. Face setup can still use the extra workers.
 
@@ -28,6 +29,10 @@ The optional one-thread replay used Rust's own convergence tests during the run.
 The [four-thread replay](results/rust_cpu/native_replay_4_timing.json) took 266.33 s and averaged 0.99 cores. Its post-run comparison took 1.05 s. The independent runs overlapped the original Warp benchmark. Both replays ran after that benchmark finished. Changes in CPU load may account for part of the timing difference.
 
 The [published Warp CPU benchmark](results/rust_cpu/warp_timing.json) took 2.61 times as long as MF6. Its timer includes 14.52 s of first-use Warp kernel compilation. The process CPU figure also includes Python startup. The [original step diagnostics](results/rust_cpu/warp_steps.csv) reproduced all archived Newton counts, and [all 259 head comparisons](results/rust_cpu/warp_weekly.csv) agree with the archived MF6 differences to reporting precision. The original benchmark uses the SuperLU override in `run_dw.py`. The [stock CPU Krylov check](results/solver_check.csv) in the earlier work covers one transient step.
+
+The [older Rust development path](results/rust_cpu/dev_steps.csv) accepted 1,807 steps, with 0 steps retried and 0 sparse recovery solves. Its [MF6 comparison](results/rust_cpu/dev_weekly.csv) gave 0.3763 mm RMS. The [dispatch counts](results/rust_cpu/dev_kernels.json) record work submitted to Rust by the Python driver. The `direct_batches` counter refers to kernel dispatch. The sparse solve count is in `dev_steps.csv`.
+
+The development path had [one wet or dry disagreement](results/rust_cpu/dev_wet_mismatch.csv) with MF6 at period 98, layer 0, row 68, column 105 using zero-based indices. The development result fell 0.00015 mm below the cell bottom and the MF6 result was 0.00382 mm above it. The native solver and the original Warp CPU run both classified this cell as wet.
 
 ## Numerical checks
 

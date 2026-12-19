@@ -1,0 +1,7 @@
+{
+  "elapsed_s": 3893.691875806,
+  "threads": 4,
+  "backend": "rust-dev",
+  "method": "FGMRES",
+  "steps": 1807
+}
