@@ -1,0 +1,9 @@
+{
+  "steps": 1807,
+  "elapsed_s": 1666.74,
+  "process_wall_s": 1670.282348523,
+  "process_cpu_s": 1651.473435,
+  "threads": 1,
+  "backend": "Warp CPU with published SuperLU override",
+  "kernel_compilation_s": 14.520370000000002
+}
