@@ -9,9 +9,11 @@ The baseline advances the published three-layer model continuously over 1,807 st
 | Workflow | Elapsed (s) | Process CPU (s) | Native solve calls (s) |
 | --- | ---: | ---: | ---: |
 | MODFLOW 6.6.2 | 637.46 | 611.69 | — |
-| Native Rust, 4 threads requested | 545.60 | 481.84 | 314.02 |
-| Native Rust, 1 thread | 507.48 | 496.87 | 289.94 |
-| Native Rust, 4 threads requested, repeat | 499.26 | 491.41 | 287.29 |
+| Rust with independent checks, 4 threads, first run | 545.60 | 481.84 | 314.02 |
+| Rust with independent checks, 1 thread | 507.48 | 496.87 | 289.94 |
+| Rust with independent checks, 4 threads, repeat | 499.26 | 491.41 | 287.29 |
+| Rust with native checks, 1 thread | 265.74 | 262.78 | 257.94 |
+| Rust with native checks, 4 threads | 266.33 | 264.20 | 258.58 |
 | Published Warp CPU runner with SuperLU | 1,666.74 | 1,651.47 | — |
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 
@@ -19,11 +21,17 @@ The [one-thread run](results/rust_cpu/native_1_timing.json) and [four-thread rep
 
 The [first four-thread run](results/rust_cpu/native_4_timing.json) overlapped compilation and tests. The one-thread run and repeat used the same driver back to back while the other comparisons continued. These are individual measurements under a shared four-core quota. DarcyWarp elapsed time starts after input and seed loading. Native solve calls exclude forcing updates, independent groundwater and reach checks, and snapshot writes. The [MF6 process](results/rust_cpu/mf6_timing.json) includes input, solution and output with the supplied solver settings.
 
+The optional one-thread replay used Rust's own convergence tests during the run. The measured 265.74 s includes forcing updates and output. An exact comparison with the independently checked run took another 1.09 s. All 1,807 step records matched on step lengths, iteration counts, trials, linear residual and relative imbalance. Both saved vectors in each of 259 periods matched exactly. The replay used the same inputs and tolerances.
+
+[Replay timing](results/rust_cpu/native_replay_timing.json) · [Per-step times](results/rust_cpu/native_replay_times.csv) · [MF6 and Warp comparisons](results/rust_cpu/native_replay_comparison.json)
+
+The [four-thread replay](results/rust_cpu/native_replay_4_timing.json) took 266.33 s and averaged 0.99 cores. Its post-run comparison took 1.05 s. The independent runs overlapped the original Warp benchmark. Both replays ran after that benchmark finished. Changes in CPU load may account for part of the timing difference.
+
 The [published Warp CPU benchmark](results/rust_cpu/warp_timing.json) took 2.61 times as long as MF6. Its timer includes 14.52 s of first-use Warp kernel compilation. The process CPU figure also includes Python startup. The [original step diagnostics](results/rust_cpu/warp_steps.csv) reproduced all archived Newton counts, and [all 259 head comparisons](results/rust_cpu/warp_weekly.csv) agree with the archived MF6 differences to reporting precision. The original benchmark uses the SuperLU override in `run_dw.py`. The [stock CPU Krylov check](results/solver_check.csv) in the earlier work covers one transient step.
 
 ## Numerical checks
 
-All three native runs reproduced identical step diagnostics apart from elapsed times. The [thread comparison](results/rust_cpu/threads.csv) gives the SHA-256 of the active mask followed by each period's `p` and `end` head vectors in order, using the raw little-endian NumPy array bytes in C order. Each saved head file also matched byte for byte.
+All three native runs with independent verification reproduced identical step diagnostics apart from elapsed times. The [thread comparison](results/rust_cpu/threads.csv) gives the SHA-256 of the active mask followed by each period's `p` and `end` head vectors in order, using the raw little-endian NumPy array bytes in C order. Each saved head file also matched byte for byte.
 
 [Full native step log](results/rust_cpu/native_4_steps.csv) · [Single-thread step times](results/rust_cpu/native_1_times.csv) · [Four-thread repeat times](results/rust_cpu/native_4_repeat_times.csv)
 
@@ -49,6 +57,8 @@ python run_rust.py --out dw_output/rust --threads 4
 
 For the one-thread run, set `DARCYWARP_CPU_THREADS=1` and pass `--threads 1`. The output directory must be new. Each accepted step writes a row to `steps.csv`. The files `p000.npy` through `p258.npy` hold the steady solution and the fifth step of each week to match MF6 output control. Files named `endNNN.npy` hold the last step of each period. All are in NumPy boolean indexing order over `active.npy`.
 
+In the native Krylov solver the unscaled Arnoldi estimate can pass before the true scaled residual is small enough. Reusing the same estimate threshold can end each restart after a single vector. The solver now tightens that threshold after a failed true-residual check. The acceptance tolerances stay fixed.
+
 The native solver uses Newton and FGMRES with a vertical line multigrid V-cycle, current face coefficients, a linear tolerance of 1e-5, restart length 40 and at most 1,500 Krylov iterations. Independent acceptance checks the groundwater equations. A second check compares depth, outflow, exchange and upstream inflow at every reach with the original Python routing calculation on the same heads. The runner blocks SciPy sparse direct factorisation and recovery.
 
 Run [compare_rust.py](compare_rust.py) after both simulations to validate the step sequence and MF6 times and write `weekly.csv` and `comparison.json`. Supply `--warp dw_output` to compare with a completed original run as well.
@@ -58,6 +68,14 @@ python compare_rust.py --run dw_output/rust --model-dir model --pack dw_output/h
 ```
 
 [Lossless native snapshots](results/rust_cpu/heads) include both the MF6 output times and true period ends. Each block contains the active mask and float64 vectors keyed by zero-based period. For example, the last block contains `p258` for the MF6 comparison and `end258` for the final state at day 1,807. Reconstruct a grid by assigning the vector to `grid[active]`. The checksums cover the compressed files.
+
+### Time the solver without independent Python checks during the run
+
+Use the optional replay to time native convergence with the same model, tolerances and file outputs. The default runner above performs independent checks every step. Replay reads the archived step log and heads only after the last solve. It requires exact agreement before reporting a successful result. Because floating-point behaviour can vary across platforms, use the default independent run for new systems or solver revisions.
+
+```bash
+DARCYWARP_CPU_THREADS=1 python run_rust.py --threads 1 --replay --out dw_output/replay
+```
 
 ## Other CPU paths
 

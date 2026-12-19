@@ -66,7 +66,48 @@ def check_step(info, pkg, head, active, fixed):
     return float(np.max(abs(actual[:, 2] - route.exchange)))
 
 
-def run(inputs, out, threads):
+def verify_replay(out):
+    """Compare only after the final step. No archive value enters the solve."""
+    records = Path(__file__).resolve().parent / "results" / "rust_cpu"
+    with (
+        (records / "native_4_steps.csv").open() as ref,
+        (out / "steps.csv").open() as test,
+    ):
+        expected, actual = list(csv.DictReader(ref)), list(csv.DictReader(test))
+    if len(expected) != 1807 or len(actual) != 1807:
+        raise ValueError("Incomplete Hāwea replay")
+    for a, b in zip(expected, actual, strict=True):
+        if a["independent_accepted"] != "True" or b["native_accepted"] != "True":
+            raise ValueError("Unaccepted step in reference or replay")
+        for field in (
+            "period",
+            "step",
+            "dt_days",
+            "newton",
+            "fgmres",
+            "trials",
+            "linear_relative",
+            "relative_imbalance",
+        ):
+            if float(a[field]) != float(b[field]):
+                raise ValueError(
+                    f"Replay differs at period {a['period']} step {a['step']} in {field}"
+                )
+    mask = np.load(out / "active.npy")
+    for start in range(0, 259, 40):
+        end = min(start + 40, 259)
+        with np.load(records / "heads" / f"heads_{start:03}_{end - 1:03}.npz") as saved:
+            np.testing.assert_array_equal(mask, saved["active"])
+            for p in range(start, end):
+                for stem in ("p", "end"):
+                    name = f"{stem}{p:03}"
+                    np.testing.assert_array_equal(
+                        saved[name], np.load(out / (name + ".npy"))
+                    )
+    return {"matching_steps": len(actual), "matching_head_vectors": 2 * 259}
+
+
+def run(inputs, out, threads, replay=False):
     setup = PreparedSetup(path=(inputs / "model.dw").resolve())
     m = setup.model
     assert m.shape == (3, 235, 170) and m.active.sum() == 32436
@@ -141,11 +182,9 @@ def run(inputs, out, threads):
                     max_cycles=1500,
                     npf_final_relative_tolerance=2e-6,
                     npf_final_head_tolerance_m=1e-6,
-                    acceptance_mode="independent",
+                    acceptance_mode="native" if replay else "independent",
                     **storage,
                 )
-                error = check_step(info, pkg, head, m.active, forcing["bc_mask"])
-                audit = info["independent_acceptance"]
                 row = {
                     "period": p,
                     "step": s,
@@ -155,13 +194,28 @@ def run(inputs, out, threads):
                     "trials": info["trials"],
                     "linear_relative": info["true_linear_relative"],
                     "relative_imbalance": info["relative_cell_imbalance"],
-                    "audit_imbalance": audit["relative_cell_imbalance"],
-                    "head_residual_m": audit["acceptance_head_residual_rms"],
-                    "independent_accepted": audit["independent_accepted"],
-                    "max_exchange_error_m3_day": error,
-                    "native_s": info["seconds"],
-                    "seconds": time.perf_counter() - t,
                 }
+                if replay:
+                    if not (
+                        info["backend"] == "rust"
+                        and info["converged"]
+                        and info["krylov_method"] == "FGMRES"
+                        and info["independent_acceptance"] is None
+                        and np.isfinite(head[m.active]).all()
+                        and abs(head[m.active]).max() < 1e5
+                    ):
+                        raise RuntimeError("Invalid native replay step")
+                    row["native_accepted"] = True
+                else:
+                    error = check_step(info, pkg, head, m.active, forcing["bc_mask"])
+                    audit = info["independent_acceptance"]
+                    row.update(
+                        audit_imbalance=audit["relative_cell_imbalance"],
+                        head_residual_m=audit["acceptance_head_residual_rms"],
+                        independent_accepted=audit["independent_accepted"],
+                        max_exchange_error_m3_day=error,
+                    )
+                row.update(native_s=info["seconds"], seconds=time.perf_counter() - t)
                 if p == s == 0:
                     writer = csv.DictWriter(log, fieldnames=row)
                     writer.writeheader()
@@ -179,6 +233,11 @@ def run(inputs, out, threads):
         "method": "FGMRES",
         "linear_tolerance": 1e-5,
     }
+    if replay:
+        summary["acceptance_mode"] = "native"
+        started = time.perf_counter()
+        summary.update(verify_replay(out))
+        summary["post_run_check_s"] = time.perf_counter() - started
     (out / "rust.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(summary)
 
@@ -188,5 +247,10 @@ if __name__ == "__main__":
     parser.add_argument("--inputs", type=Path, default=Path("."))
     parser.add_argument("--out", type=Path, default=Path("dw_output/rust"))
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Time native acceptance, then require exact agreement with the checked-in reference",
+    )
     args = parser.parse_args()
-    run(args.inputs, args.out, args.threads)
+    run(args.inputs, args.out, args.threads, replay=args.replay)

@@ -25,7 +25,11 @@ def steps_for(run, model):
     ]
     if len(expected) != 1807 or list(zip(steps.period, steps.step)) != expected:
         raise ValueError("Missing, out-of-order or repeated time step")
-    if "fgmres" in steps and "independent_accepted" not in steps:
+    if "native_accepted" in steps:
+        from run_rust import verify_replay
+
+        verify_replay(run)
+    elif "fgmres" in steps and "independent_accepted" not in steps:
         raise ValueError("Missing iterative acceptance diagnostics")
     if "independent_accepted" in steps:
         if not steps.independent_accepted.eq(True).all():
@@ -112,10 +116,17 @@ def compare(run, inputs, model_dir, reference):
             max_audit_imbalance=float(steps.audit_imbalance.max()),
             max_head_residual_m=float(steps.head_residual_m.max()),
         )
-    if "native_s" in steps:
+    if "native_accepted" in steps:
         result.update(
-            native_s=float(steps.native_s.sum()),
-            max_exchange_error_m3_day=float(steps.max_exchange_error_m3_day.max()),
+            native_accepted=int(steps.native_accepted.sum()),
+            fgmres=int(steps.fgmres.sum()),
+            replay_matched=True,
+        )
+    if "native_s" in steps:
+        result["native_s"] = float(steps.native_s.sum())
+    if "max_exchange_error_m3_day" in steps:
+        result["max_exchange_error_m3_day"] = float(
+            steps.max_exchange_error_m3_day.max()
         )
     if "retries" in steps:
         result.update(

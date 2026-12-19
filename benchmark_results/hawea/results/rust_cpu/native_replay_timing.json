@@ -1,0 +1,12 @@
+{
+  "elapsed_s": 265.7366229399995,
+  "process_cpu_s": 262.784445721,
+  "backend": "rust",
+  "threads": 1,
+  "method": "FGMRES",
+  "linear_tolerance": 1e-05,
+  "acceptance_mode": "native",
+  "matching_steps": 1807,
+  "matching_head_vectors": 518,
+  "post_run_check_s": 1.086603556999762
+}
