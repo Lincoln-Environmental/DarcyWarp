@@ -1,0 +1,6 @@
+{
+  "steps": 1807,
+  "elapsed_s": 1481.83,
+  "threads": 1,
+  "backend": "Rust kernels with published SuperLU override"
+}

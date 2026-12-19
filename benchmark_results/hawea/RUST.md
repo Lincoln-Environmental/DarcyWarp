@@ -29,3 +29,17 @@ To reproduce the older Rust kernel dispatch path, use a separate environment wit
 For the original CPU benchmark, put the root of this repository on `PYTHONPATH`, set `DARCYWARP_CPU_BACKEND=warp` and run [run_dw.py](run_dw.py) from here. That published baseline uses the [SuperLU override](direct.py) for linear solves. For MODFLOW, unpack [hawea-mf6.zip](hawea-mf6.zip) here and run the official MODFLOW 6.6.2 executable from `model/`.
 
 The input and derived output data credit Otago Regional Council. The model was converted to MODFLOW 6 and DarcyWarp and rerun to produce these results. See [original terms](ORC-LICENSE.txt) and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Saved results
+
+The [four-thread configuration](results/rust_cpu/native_4_timing.json) finished in 545.60 s, including independent checks. The [native solve calls](results/rust_cpu/native_4_steps.csv) account for 314.02 s of that time. The [MF6 process](results/rust_cpu/mf6_timing.json) took 637.46 s. The runs shared a CPU quota with other work. MF6 includes its own input and output. The DarcyWarp timers begin after loading the model and seed. Compare these times as measurements of the supplied workflows.
+
+All 1,807 native steps passed. The maximum independently evaluated relative imbalance was 1.79e-6 and the maximum head residual RMS was 9.43e-7 m. Across [259 saved states](results/rust_cpu/native_4_weekly.csv) the head differences from MF6 were 0.376 mm RMS and 5.659 mm maximum. All 8,400,924 active-cell comparisons were included. The top-layer wet and dry classifications agreed throughout. The [comparison](results/rust_cpu/native_4_comparison.json) also covers the 23 previously archived DarcyWarp states.
+
+[Environment and input hashes](results/rust_cpu/environment.json) · [MF6 step starts and budgets](results/rust_cpu/mf6_steps.csv) · [Earlier Rust kernel run with SuperLU](results/rust_cpu/previous_direct_steps.csv)
+
+Run [compare_rust.py](compare_rust.py) after both simulations to validate the step sequence and MF6 times and write `weekly.csv` and `comparison.json`. Supply `--warp dw_output` to compare with a completed original run as well.
+
+```bash
+python compare_rust.py --run dw_output/rust --model-dir model --pack dw_output/heads
+```

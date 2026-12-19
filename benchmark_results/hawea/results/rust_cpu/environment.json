@@ -1,0 +1,24 @@
+{
+  "data_revision": "e745c282f824f7390f51f314d8f350a52aeabc5c",
+  "rust_revision": "1c1afeb496da683714c2d435e6f4164018b6a404",
+  "older_rust_revision": "6361c08d64f9209fc70b9b1558aa8a49555a6e84",
+  "os": "Linux x86_64",
+  "cpu": "AMD EPYC 9V74, shared VM, four-core CPU quota",
+  "rustc": "1.100.1",
+  "python": "3.12.14",
+  "precision": "float64",
+  "numpy": "2.3.5",
+  "scipy": "1.17.0",
+  "pandas": "2.2.3",
+  "flopy": "3.12.0",
+  "warp-lang": "1.17.0",
+  "blas_threads": 1,
+  "mf6": "6.6.2 Linux",
+  "sha256": {
+    "model.dw": "3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e",
+    "steady_seed.npz": "c07b7f2b29f524f9f979c3124a49a625dfdb7e5069845e115275b9eb5a7980bc",
+    "restarts.npz": "4bfa8bcf4de1a9cc853d93a9e7962d4c176e40e13b5d07158c5a2195d8d01061",
+    "hawea-mf6.zip": "22f98ca7ee30ffd9ca71e009520596e46f371422e26f91f357bc3063c54c5f37",
+    "mf6": "9acdb07cae589555355b5d25b5ec1a7af7a0127ff95339ee14971ec7df6641ab"
+  }
+}

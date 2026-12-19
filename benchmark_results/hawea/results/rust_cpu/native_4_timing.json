@@ -1,0 +1,8 @@
+{
+  "elapsed_s": 545.6010480770001,
+  "process_cpu_s": 481.83722394200004,
+  "backend": "rust",
+  "threads": 4,
+  "method": "FGMRES",
+  "linear_tolerance": 1e-05
+}

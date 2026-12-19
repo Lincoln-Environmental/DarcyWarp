@@ -1,0 +1,15 @@
+{
+  "steps": 1807,
+  "periods": 259,
+  "active_cells": 32436,
+  "newton": 5017,
+  "max_relative_imbalance": 1.9986724096392886e-06,
+  "mf6_max_abs_budget_pct": 0.01047449497511169,
+  "mf6_wet_mismatch": 0,
+  "mf6_values": 8400924,
+  "mf6_rmse_m": 0.0003764263302226015,
+  "mf6_max_m": 0.00566086834021462,
+  "restart_values": 746028,
+  "restart_rmse_m": 1.357383750355246e-14,
+  "restart_max_m": 3.410605131648481e-13
+}

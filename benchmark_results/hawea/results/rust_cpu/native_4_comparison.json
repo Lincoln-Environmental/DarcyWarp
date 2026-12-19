@@ -1,0 +1,21 @@
+{
+  "steps": 1807,
+  "periods": 259,
+  "active_cells": 32436,
+  "newton": 9235,
+  "max_relative_imbalance": 1.7904601629106421e-06,
+  "mf6_max_abs_budget_pct": 0.01047449497511169,
+  "mf6_wet_mismatch": 0,
+  "independent_accepted": 1807,
+  "fgmres": 142170,
+  "max_audit_imbalance": 1.7904601628728803e-06,
+  "max_head_residual_m": 9.433076445535894e-07,
+  "native_s": 314.016802611055,
+  "max_exchange_error_m3_day": 9.094947017729282e-13,
+  "mf6_values": 8400924,
+  "mf6_rmse_m": 0.00037618700937880713,
+  "mf6_max_m": 0.005658974969946939,
+  "restart_values": 746028,
+  "restart_rmse_m": 6.650513754020202e-06,
+  "restart_max_m": 0.001446938712319934
+}
