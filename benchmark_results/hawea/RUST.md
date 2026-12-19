@@ -43,3 +43,5 @@ Run [compare_rust.py](compare_rust.py) after both simulations to validate the st
 ```bash
 python compare_rust.py --run dw_output/rust --model-dir model --pack dw_output/heads
 ```
+
+[Lossless native snapshots](results/rust_cpu/heads) include both the MF6 output times and true period ends. Each block contains the active mask and float64 vectors keyed by zero-based period. For example, the last block contains `p258` for the MF6 comparison and `end258` for the final state at day 1,807. Reconstruct a grid by assigning the vector to `grid[active]`. The checksums cover the compressed files.
